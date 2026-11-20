@@ -581,6 +581,8 @@ target_sources(xrGame PRIVATE
     first_bullet_controller.h
     flare.cpp
     flare.h
+    Flashlight.cpp
+    Flashlight.h
     FoodItem.cpp
     FoodItem.h
     FryupZone.cpp

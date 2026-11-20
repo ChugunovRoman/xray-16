@@ -1322,6 +1322,59 @@ CScriptGameObject* CScriptGameObject::item_in_slot(u32 slot_id) const
     return (result ? result->object().lua_game_object() : 0);
 }
 
+bool CScriptGameObject::move_to_slot(CScriptGameObject* item, u32 slot_id)
+{
+    CInventoryOwner* inventory_owner = smart_cast<CInventoryOwner*>(&object());
+    if (!inventory_owner || !item)
+    {
+        GEnv.ScriptEngine->script_log(LuaMessageType::Error, "CInventoryOwner : cannot access class member move_to_slot!");
+        return false;
+    }
+
+    if (pSettingsOpenXRay->read_if_exists<bool>("compatibility", "minus_one_slot_ordering", ShadowOfChernobylMode || ClearSkyMode))
+        ++slot_id;
+
+    CInventoryItem* inv_item = smart_cast<CInventoryItem*>(&item->object());
+    CInventory& inv = inventory_owner->inventory();
+    if (!inv_item || inv_item->m_pInventory != &inv || slot_id >= SLOTS_COUNT)
+        return false;
+    if (!inv.CanPutInSlot(inv_item, (u16)slot_id))
+        return false;
+    return inv.Slot((u16)slot_id, inv_item);
+}
+
+static CCustomDetector* detector_in_slot(CScriptGameObject* self, pcstr method)
+{
+    CInventoryOwner* inventory_owner = smart_cast<CInventoryOwner*>(&self->object());
+    if (!inventory_owner)
+    {
+        GEnv.ScriptEngine->script_log(LuaMessageType::Error, "CInventoryOwner : cannot access class member %s!", method);
+        return nullptr;
+    }
+    // The detector logic (ToggleDetector) works with the HUD of the player: the actor only
+    if (&self->object() != Actor())
+        return nullptr;
+    return smart_cast<CCustomDetector*>(inventory_owner->inventory().ItemFromSlot(DETECTOR_SLOT));
+}
+
+bool CScriptGameObject::show_detector(bool fast)
+{
+    CCustomDetector* det = detector_in_slot(this, "show_detector");
+    if (!det || det->GetState() != CHUDState::eHidden)
+        return false;
+    det->ShowDetector(fast ? CCustomDetector::eFast : CCustomDetector::eNone);
+    return true;
+}
+
+bool CScriptGameObject::hide_detector(bool fast)
+{
+    CCustomDetector* det = detector_in_slot(this, "hide_detector");
+    if (!det || (det->GetState() != CHUDState::eIdle && det->GetState() != CHUDState::eWpnZoomEnd))
+        return false;
+    det->HideDetector(fast ? CCustomDetector::eFast : CCustomDetector::eNone);
+    return true;
+}
+
 void CScriptGameObject::GiveTaskToActor(CGameTask* t, u32 dt, bool bCheckExisting, u32 t_timer)
 {
     Level().GameTaskManager().GiveGameTaskToActor(t, dt, bCheckExisting, t_timer);

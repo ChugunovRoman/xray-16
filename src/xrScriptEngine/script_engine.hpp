@@ -64,8 +64,14 @@ public:
     typedef AssociativeVector<ScriptProcessor, CScriptProcess*> CScriptProcessStorage;
     static const char* const GlobalNamespace;
 
+    // Generation of the main Lua state: grows when a state is made or closed (init, the destructor). A C++ object tied
+    // to Lua (a luabind wrapper) remembers it when made and checks it before it touches Lua again: an object that
+    // outlived its state (a UI window adopted by the engine) must not release references into a closed lua_State
+    static u32 LuaStateGeneration();
+
 private:
     static Lock stateMapLock;
+    static u32 s_lua_state_generation;
     static xr_unordered_map<lua_State*, CScriptEngine*> stateMap;
     lua_State* m_virtual_machine;
     CScriptThread* m_current_thread;

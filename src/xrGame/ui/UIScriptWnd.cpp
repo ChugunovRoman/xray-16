@@ -2,6 +2,7 @@
 #include "UIScriptWnd.h"
 #include "Common/object_broker.h"
 #include "xrUICore/Callbacks/callback_info.h"
+#include "xrScriptEngine/script_engine.hpp"
 
 #if defined(XR_PLATFORM_WINDOWS) && defined(_MSC_VER)
 namespace
@@ -24,8 +25,22 @@ IC bool ui_dialog_script_callback_seh(CScriptCallbackEx<void>* fn)
 } // namespace
 #endif
 
-CUIDialogWndEx::CUIDialogWndEx() : CUIDialogWnd("CUIDialogWndEx") {}
-CUIDialogWndEx::~CUIDialogWndEx() { delete_data(m_callbacks); }
+CUIDialogWndEx::CUIDialogWndEx()
+    : CUIDialogWnd("CUIDialogWndEx"), m_lua_generation(CScriptEngine::LuaStateGeneration()) {}
+
+CUIDialogWndEx::~CUIDialogWndEx()
+{
+    if (LuaStateAlive())
+    {
+        delete_data(m_callbacks);
+        return;
+    }
+    // The callbacks hold luabind objects of a closed lua_State: deleting them would call luaL_unref on freed memory.
+    // Their records are leaked on purpose (a window that outlived a restart of the scripts, rare and small)
+    xr_new<CALLBACKS>()->swap(m_callbacks);
+}
+
+bool CUIDialogWndEx::LuaStateAlive() const { return m_lua_generation == CScriptEngine::LuaStateGeneration(); }
 
 void CUIDialogWndEx::Register(CUIWindow* pChild) { pChild->SetMessageTarget(this); }
 void CUIDialogWndEx::Register(CUIWindow* pChild, pcstr name)
@@ -36,6 +51,9 @@ void CUIDialogWndEx::Register(CUIWindow* pChild, pcstr name)
 
 void CUIDialogWndEx::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
 {
+    if (!LuaStateAlive())
+        return inherited::SendMessage(pWnd, msg, pData);
+
     const auto it = std::find_if(m_callbacks.begin(), m_callbacks.end(), event_comparer{ pWnd, msg });
     if (it == m_callbacks.end())
         return inherited::SendMessage(pWnd, msg, pData);

@@ -346,6 +346,9 @@ luabind::class_<CScriptGameObject>& script_register_game_object1(luabind::class_
         .def("active_detector", &CScriptGameObject::active_detector)
         .def("active_slot", &CScriptGameObject::active_slot)
         .def("activate_slot", &CScriptGameObject::activate_slot)
+        .def("move_to_slot", &CScriptGameObject::move_to_slot)
+        .def("show_detector", &CScriptGameObject::show_detector)
+        .def("hide_detector", &CScriptGameObject::hide_detector)
 
 #ifdef DEBUG
         .def("debug_planner", &CScriptGameObject::debug_planner)

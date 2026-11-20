@@ -703,6 +703,12 @@ public:
     CScriptGameObject* active_detector() const;
     u32 active_slot();
     void activate_slot(u32 slot_id);
+    // Inventory owner: puts its item into a slot (the slot numbering of item_in_slot); false - not possible
+    bool move_to_slot(CScriptGameObject* item, u32 slot_id);
+    // Inventory owner: shows / hides the device of the detector slot (a detector, a D_FLALIT light); fast - the fast
+    // animations (anm_show_fast / anm_hide_fast). False when the slot has no device or it is not in the right state
+    bool show_detector(bool fast);
+    bool hide_detector(bool fast);
 
 #ifdef DEBUG
     void debug_planner(const script_planner* planner);

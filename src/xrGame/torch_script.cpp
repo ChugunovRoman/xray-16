@@ -5,6 +5,7 @@
 #include "SimpleDetector.h"
 #include "EliteDetector.h"
 #include "AdvancedDetector.h"
+#include "Flashlight.h"
 
 void CTorch::script_register(lua_State* luaState)
 {
@@ -23,6 +24,9 @@ void CTorch::script_register(lua_State* luaState)
         class_<CAdvancedDetector, CGameObject>("CAdvancedDetector")
             .def(constructor<>()),
         class_<CSimpleDetector, CGameObject>("CSimpleDetector")
+            .def(constructor<>()),
+        // D_FLALIT hand-held light device (glowsticks); script class for cs_register / addons.register_class
+        class_<CFlashlight, CGameObject>("CFlashlight")
             .def(constructor<>())
     ];
 }

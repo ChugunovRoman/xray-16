@@ -43,8 +43,31 @@ struct CUIDialogWndExWrapperBase final : public CUIDialogWndEx, public luabind::
     typedef CUIDialogWndEx inherited;
     typedef CUIDialogWndExWrapperBase self_type;
 
+    // A window that outlived its Lua state (CUIDialogWndEx::LuaStateAlive: the engine kept a window it adopted, e.g. the
+    // PDA tab pager of gw_registry, after a restart of the scripts) no longer calls Lua and drops its luabind references
+    // without touching Lua: their release crashed in luaL_unref of the closed lua_State when the PDA was destroyed
+    bool LuaAlive() const { return LuaStateAlive(); }
+
+    ~CUIDialogWndExWrapperBase() override
+    {
+        if (LuaAlive())
+            return; // luabind releases its references into the living state as usual
+
+        Msg("! CUIScriptWnd [%s] outlived its Lua state: its Lua references are dropped without a release",
+            WindowName().c_str());
+        // Releasing the references would read the closed lua_State: their small records are leaked on purpose. The
+        // swaps leave the members of wrap_base empty (LUA_NOREF, no impl), so its destructor does not touch Lua
+        auto& self = luabind::detail::wrap_access::ref(*this);
+        auto* strong = new luabind::detail::lua_reference(self.m_strong_ref.state());
+        strong->swap(self.m_strong_ref);
+        auto* weak = new luabind::weak_ref();
+        weak->swap(self);
+    }
+
     bool OnKeyboardAction(int dik, EUIMessages keyboard_action) override
     {
+        if (!LuaAlive())
+            return inherited::OnKeyboardAction(dik, keyboard_action);
         try
         {
             try
@@ -69,6 +92,11 @@ struct CUIDialogWndExWrapperBase final : public CUIDialogWndEx, public luabind::
     {
         PERF_INC(ui_script_wnd_calls);
         PERF_SCOPE(ui_script_wnd);
+        if (!LuaAlive())
+        {
+            inherited::Update();
+            return;
+        }
         try
         {
             try
@@ -96,6 +124,8 @@ struct CUIDialogWndExWrapperBase final : public CUIDialogWndEx, public luabind::
 
     bool Dispatch(int cmd, int param) override
     {
+        if (!LuaAlive())
+            return inherited::Dispatch(cmd, param);
         try
         {
             try
@@ -118,6 +148,8 @@ struct CUIDialogWndExWrapperBase final : public CUIDialogWndEx, public luabind::
 
     bool NeedCursor() const override
     {
+        if (!LuaAlive())
+            return inherited::NeedCursor();
         try
         {
             try
@@ -143,6 +175,8 @@ struct CUIDialogWndExWrapperBase final : public CUIDialogWndEx, public luabind::
 
     bool FillDebugTree(const CUIDebugState& debugState) override
     {
+        if (!LuaAlive())
+            return inherited::FillDebugTree(debugState);
         if (UiDebuggerEnabled)
         {
             ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnDoubleClick | ImGuiTreeNodeFlags_OpenOnArrow;
@@ -210,6 +244,8 @@ struct CUIDialogWndExWrapperBase final : public CUIDialogWndEx, public luabind::
     void FillDebugInfo() override
     {
         inherited::FillDebugInfo();
+        if (!LuaAlive())
+            return;
 
         const auto& wrap_ref = luabind::detail::wrap_access::ref(*this);
 

@@ -232,6 +232,9 @@ static void xrSentry_AppendLuaStackFromGEnv(xr_string& out)
 
 const char* const CScriptEngine::GlobalNamespace = SCRIPT_GLOBAL_NAMESPACE;
 Lock CScriptEngine::stateMapLock;
+u32 CScriptEngine::s_lua_state_generation = 0;
+
+u32 CScriptEngine::LuaStateGeneration() { return s_lua_state_generation; }
 xr_unordered_map<lua_State*, CScriptEngine*> CScriptEngine::stateMap;
 
 string4096 CScriptEngine::g_ca_stdout;
@@ -253,6 +256,7 @@ void CScriptEngine::reinit()
         UnregisterState(m_virtual_machine);
     }
     m_virtual_machine = lua_newstate(lua_alloc, nullptr);
+    ++s_lua_state_generation; // the objects made in the previous state (if any) are stale from now on
     if (!m_virtual_machine)
     {
         Log("! ERROR : Cannot initialize script virtual machine!");
@@ -863,6 +867,7 @@ CScriptEngine::~CScriptEngine()
     {
         xray::script_wrapper_cache::OnStateReset();
         lua_close(m_virtual_machine);
+        ++s_lua_state_generation;
     }
     while (!m_script_processes.empty())
         remove_script_process(m_script_processes.begin()->first);

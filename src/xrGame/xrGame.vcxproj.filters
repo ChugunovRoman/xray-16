@@ -1573,6 +1573,9 @@
     <Filter Include="Core\Client\Objects\items &amp; weapons\Devices\Torch">
       <UniqueIdentifier>{aba5d59b-9d45-48d4-824e-ac2e133ad875}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Core\Client\Objects\items &amp; weapons\Devices\Flashlight">
+      <UniqueIdentifier>{6f2b7c1e-3d4a-4b8e-9a51-2c7d0e9f4a63}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Core\Client\Objects\items &amp; weapons\Devices\flare">
       <UniqueIdentifier>{8b5e7495-9945-41d5-92ad-ee33ee7900f9}</UniqueIdentifier>
     </Filter>
@@ -5343,6 +5346,9 @@
     <ClInclude Include="Torch.h">
       <Filter>Core\Client\Objects\items &amp; weapons\Devices\Torch</Filter>
     </ClInclude>
+    <ClInclude Include="Flashlight.h">
+      <Filter>Core\Client\Objects\items &amp; weapons\Devices\Flashlight</Filter>
+    </ClInclude>
     <ClInclude Include="flare.h">
       <Filter>Core\Client\Objects\items &amp; weapons\Devices\flare</Filter>
     </ClInclude>
@@ -8574,6 +8580,9 @@
     </ClCompile>
     <ClCompile Include="torch_script.cpp">
       <Filter>Core\Client\Objects\items &amp; weapons\Devices\Torch</Filter>
+    </ClCompile>
+    <ClCompile Include="Flashlight.cpp">
+      <Filter>Core\Client\Objects\items &amp; weapons\Devices\Flashlight</Filter>
     </ClCompile>
     <ClCompile Include="flare.cpp">
       <Filter>Core\Client\Objects\items &amp; weapons\Devices\flare</Filter>
