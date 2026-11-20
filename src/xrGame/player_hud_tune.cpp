@@ -28,6 +28,16 @@ extern int g_3d_scope_type;
 
 class CUIArtefactDetectorElite;
 
+namespace
+{
+// Lookup without operator[]: that one inserted null slots into the weapon's slot map
+addon_slot* find_addon_slot(const CWeapon* wpn, const shared_str& key)
+{
+    const auto it = wpn->m_addon_slots.find(key);
+    return it != wpn->m_addon_slots.end() ? it->second : nullptr;
+}
+} // namespace
+
 CHudTuner::CHudTuner()
 {
     ImGui::SetCurrentContext(Device.GetImGuiContext());
@@ -95,7 +105,7 @@ void CHudTuner::ApplyAddonWeaponTunes(CWeapon* wpn)
         if (item->parent_id != 0)
             continue;
 
-        addon_slot* slot = wpn->m_addon_slots[item->slot];
+        addon_slot* slot = find_addon_slot(wpn, item->slot);
         if (!slot)
             continue;
 
@@ -119,6 +129,8 @@ bool CHudTuner::is_active() const
 
 void CHudTuner::ResetToDefaultValues()
 {
+    m_weapon_slots.clear(); // drop the slots of the previous weapon
+
     if (current_hud_item)
     {
         current_hud_item->reload_measures();
@@ -226,17 +238,22 @@ void CHudTuner::ResetToDefaultValues()
             {
                 if (slot == nullptr)
                     continue;
-                SlotTransform t;
-                t.pos = slot->transform.c;
-                t.pos_2 = slot->transform_2.c;
+                // The slots of the weapon in hands are already here: only add the world transform to them, the
+                // hand-weapon (HUD) transforms must not be replaced by the ones of the weapon on the ground
+                const bool known = m_weapon_slots.find(slot_key) != m_weapon_slots.end();
+                SlotTransform& t = m_weapon_slots[slot_key];
+                if (!known)
+                {
+                    t.pos = slot->transform.c;
+                    t.pos_2 = slot->transform_2.c;
+                    slot->transform.getHPB(t.rot.x, t.rot.y, t.rot.z);
+                    slot->transform_2.getHPB(t.rot_2.x, t.rot_2.y, t.rot_2.z);
+                    t.type = slot->slot_type;
+                    t.bone_name = slot->bone_name;
+                    t.bone_2_name = slot->bone_2_name;
+                }
                 t.pos_w = slot->transform_world.c;
-                slot->transform.getHPB(t.rot.x, t.rot.y, t.rot.z);
-                slot->transform_2.getHPB(t.rot_2.x, t.rot_2.y, t.rot_2.z);
                 slot->transform_world.getHPB(t.rot_w.x, t.rot_w.y, t.rot_w.z);
-                t.type = slot->slot_type;
-                t.bone_name = slot->bone_name;
-                t.bone_2_name = slot->bone_2_name;
-                m_weapon_slots[slot_key] = t;
             }
         }
     }
@@ -255,17 +272,17 @@ void CHudTuner::UpdateValues()
         {
             target_wpn->bAttachmentSystemOffsetOnWorldModel.c.set(world_addons_pos);
             for (auto& [slot_key, data] : m_weapon_slots)
-                if (target_wpn->m_addon_slots[slot_key])
+                if (addon_slot* slot = find_addon_slot(target_wpn, slot_key))
                 {
                     Fmatrix transform_world;
                     transform_world.setHPB(data.rot_w.x, data.rot_w.y, data.rot_w.z);
                     transform_world.c.set(data.pos_w);
-                    target_wpn->m_addon_slots[slot_key]->transform_world = transform_world;
+                    slot->transform_world = transform_world;
                 }
             for (auto& [addon_id, item] : target_wpn->m_addon_items)
                 if (item->parent_id == 0)
                 {
-                    addon_slot* slot = target_wpn->m_addon_slots[item->slot];
+                    addon_slot* slot = find_addon_slot(target_wpn, item->slot);
                     if (!slot)
                         continue;
 
@@ -301,17 +318,17 @@ void CHudTuner::UpdateValues()
             {
                 for (auto& [slot_key, data] : m_weapon_slots)
                 {
-                    if (wpn->m_addon_slots[slot_key])
+                    if (addon_slot* slot = find_addon_slot(wpn, slot_key))
                     {
                         Fmatrix transform;
                         transform.setHPB(data.rot.x, data.rot.y, data.rot.z);
                         transform.c.set(data.pos);
-                        wpn->m_addon_slots[slot_key]->transform = transform;
+                        slot->transform = transform;
 
                         Fmatrix transform_2;
                         transform_2.setHPB(data.rot_2.x, data.rot_2.y, data.rot_2.z);
                         transform_2.c.set(data.pos_2);
-                        wpn->m_addon_slots[slot_key]->transform_2 = transform_2;
+                        slot->transform_2 = transform_2;
                     }
                 }
             }   
@@ -320,7 +337,7 @@ void CHudTuner::UpdateValues()
                 for (auto& [addon_id, item] : wpn->m_addon_items)
                     if (item->parent_id == 0)
                     {
-                        addon_slot* slot = wpn->m_addon_slots[item->slot];
+                        addon_slot* slot = find_addon_slot(wpn, item->slot);
                         if (!slot)
                             continue;
 
@@ -358,7 +375,14 @@ void CHudTuner::on_tool_frame()
         return columnCount;
     };
 
-    auto hud_item = g_player_hud[current_hud_idx]->attached_item();
+    // The off-hand HUD may not exist: selecting "Off hand item" dereferenced a null player_hud
+    player_hud* hud = g_player_hud[current_hud_idx];
+    if (!hud)
+    {
+        current_hud_idx = g_player_hud[MAIN_ITEM] ? MAIN_ITEM : OFFHAND_ITEM;
+        hud = g_player_hud[current_hud_idx];
+    }
+    auto hud_item = hud->attached_item();
     if (current_hud_item != hud_item)
     {
         current_hud_item = hud_item;
@@ -419,28 +443,36 @@ void CHudTuner::on_tool_frame()
 
             ImGui::NewLine();
 
-            ImGui::SliderFloat("Position step", &_delta_pos, 0.0000001f, 0.001f, "%.7f");
-            ImGui::SliderFloat("Rotation step", &_delta_rot, 0.000001f, 0.001f, "%.7f");
+            ImGui::SliderFloat("Position step", &_delta_pos, 0.0000001f, 0.001f, "%.7f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SliderFloat("Rotation step", &_delta_rot, 0.000001f, 0.001f, "%.7f", ImGuiSliderFlags_AlwaysClamp);
 
-            ImGui::DragFloat3(hud_adj_modes[HUD_POS], (float*)&new_measures.m_hands_attach[0], _delta_pos, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[HUD_ROT], (float*)&new_measures.m_hands_attach[1], _delta_rot, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[HUD_POS_AIM], (float*)&new_measures.m_hands_offset[0][1], _delta_pos, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[HUD_ROT_AIM], (float*)&new_measures.m_hands_offset[1][1], _delta_rot, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[HUD_POS_ALT_AIM], wpn ? (float*)&wpn->m_hands_offset[0][1] : (float*)&m_hands_new_offset[0][0], _delta_pos, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[HUD_ROT_ALT_AIM], wpn ? (float*)&wpn->m_hands_offset[1][1] : (float*)&m_hands_new_offset[0][0], _delta_rot, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[HUD_POS_COR_AIM], (float*)&new_measures.m_hands_offset[0][3], _delta_pos, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[HUD_ROT_COR_AIM], (float*)&new_measures.m_hands_offset[1][3], _delta_rot, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[HUD_ALT_POS_COR_AIM], (float*)&new_measures.m_hands_offset[0][4], _delta_pos, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[HUD_ALT_ROT_COR_AIM], (float*)&new_measures.m_hands_offset[1][4], _delta_rot, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[HUD_POS_GL], (float*)&new_measures.m_hands_offset[0][2], _delta_pos, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[HUD_ROT_GL], (float*)&new_measures.m_hands_offset[1][2], _delta_rot, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[ITEM_POS], (float*)&new_measures.m_item_attach[0], _delta_pos, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[ITEM_ROT], (float*)&new_measures.m_item_attach[1], _delta_rot, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[FIRE_POINT], (float*)&new_measures.m_fire_point_offset, _delta_pos, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[FIRE_POINT_2], (float*)&new_measures.m_fire_point2_offset, _delta_pos, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[SHELL_POINT], (float*)&new_measures.m_shell_point_offset, _delta_pos, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[ARTEFACT_POINT_POS], (float*)&m_artefact_map_p, _delta_pos, 0.f, 0.f, "%.7f");
-            ImGui::DragFloat3(hud_adj_modes[ARTEFACT_POINT_ROT], (float*)&m_artefact_map_r, _delta_pos, 0.f, 0.f, "%.7f");
+            // Bounded edit: an unbounded drag or a Ctrl+Click input could push a value to inf/NaN, which then poisons
+            // the HUD matrices. The bound is far above any sane HUD offset (metres) or angle.
+            static constexpr float tune_limit = 1000.f;
+            auto drag3 = [](pcstr label, float* v, float speed)
+            {
+                return ImGui::DragFloat3(label, v, speed, -tune_limit, tune_limit, "%.7f", ImGuiSliderFlags_AlwaysClamp);
+            };
+
+            drag3(hud_adj_modes[HUD_POS], (float*)&new_measures.m_hands_attach[0], _delta_pos);
+            drag3(hud_adj_modes[HUD_ROT], (float*)&new_measures.m_hands_attach[1], _delta_rot);
+            drag3(hud_adj_modes[HUD_POS_AIM], (float*)&new_measures.m_hands_offset[0][1], _delta_pos);
+            drag3(hud_adj_modes[HUD_ROT_AIM], (float*)&new_measures.m_hands_offset[1][1], _delta_rot);
+            drag3(hud_adj_modes[HUD_POS_ALT_AIM], wpn ? (float*)&wpn->m_hands_offset[0][1] : (float*)&m_hands_new_offset[0][0], _delta_pos);
+            drag3(hud_adj_modes[HUD_ROT_ALT_AIM], wpn ? (float*)&wpn->m_hands_offset[1][1] : (float*)&m_hands_new_offset[0][0], _delta_rot);
+            drag3(hud_adj_modes[HUD_POS_COR_AIM], (float*)&new_measures.m_hands_offset[0][3], _delta_pos);
+            drag3(hud_adj_modes[HUD_ROT_COR_AIM], (float*)&new_measures.m_hands_offset[1][3], _delta_rot);
+            drag3(hud_adj_modes[HUD_ALT_POS_COR_AIM], (float*)&new_measures.m_hands_offset[0][4], _delta_pos);
+            drag3(hud_adj_modes[HUD_ALT_ROT_COR_AIM], (float*)&new_measures.m_hands_offset[1][4], _delta_rot);
+            drag3(hud_adj_modes[HUD_POS_GL], (float*)&new_measures.m_hands_offset[0][2], _delta_pos);
+            drag3(hud_adj_modes[HUD_ROT_GL], (float*)&new_measures.m_hands_offset[1][2], _delta_rot);
+            drag3(hud_adj_modes[ITEM_POS], (float*)&new_measures.m_item_attach[0], _delta_pos);
+            drag3(hud_adj_modes[ITEM_ROT], (float*)&new_measures.m_item_attach[1], _delta_rot);
+            drag3(hud_adj_modes[FIRE_POINT], (float*)&new_measures.m_fire_point_offset, _delta_pos);
+            drag3(hud_adj_modes[FIRE_POINT_2], (float*)&new_measures.m_fire_point2_offset, _delta_pos);
+            drag3(hud_adj_modes[SHELL_POINT], (float*)&new_measures.m_shell_point_offset, _delta_pos);
+            drag3(hud_adj_modes[ARTEFACT_POINT_POS], (float*)&m_artefact_map_p, _delta_pos);
+            drag3(hud_adj_modes[ARTEFACT_POINT_ROT], (float*)&m_artefact_map_r, _delta_rot);
 
             collide::rq_result& RQ = HUD().GetCurrentRayQuery();
 
@@ -449,13 +481,13 @@ void CHudTuner::on_tool_frame()
                 CWeapon* target_wpn = smart_cast<CWeapon*>(RQ.O);
                 if (target_wpn)
                 {
-                    ImGui::DragFloat3(hud_adj_modes[ITEM_WRD_POS], (float*)&world_addons_pos, _delta_pos, 0.f, 0.f, "%.7f");
+                    drag3(hud_adj_modes[ITEM_WRD_POS], (float*)&world_addons_pos, _delta_pos);
                     for (auto& [slot_id, data] : m_weapon_slots)
                     {
                         if (pSettings->line_exist(target_wpn->m_section_id.c_str(), make_string("addon_%s_offset_world", slot_id.c_str()).c_str()))
                         {
-                            ImGui::DragFloat3(make_string("%s W Pos", slot_id.c_str()).c_str(), (float*)&data.pos_w, _delta_pos, 0.f, 0.f, "%.7f");
-                            ImGui::DragFloat3(make_string("%s W Rot", slot_id.c_str()).c_str(), (float*)&data.rot_w, _delta_pos, 0.f, 0.f, "%.7f");
+                            drag3(make_string("%s W Pos", slot_id.c_str()).c_str(), (float*)&data.pos_w, _delta_pos);
+                            drag3(make_string("%s W Rot", slot_id.c_str()).c_str(), (float*)&data.rot_w, _delta_rot);
                         }
                     }
                 }
@@ -467,13 +499,13 @@ void CHudTuner::on_tool_frame()
                 {
                     for (auto& [slot_id, data] : m_weapon_slots)
                     {
-                        ImGui::DragFloat3(make_string("%s Pos", slot_id.c_str()).c_str(), (float*)&data.pos, _delta_pos, 0.f, 0.f, "%.7f");
-                        ImGui::DragFloat3(make_string("%s Rot", slot_id.c_str()).c_str(), (float*)&data.rot, _delta_pos, 0.f, 0.f, "%.7f");
+                        drag3(make_string("%s Pos", slot_id.c_str()).c_str(), (float*)&data.pos, _delta_pos);
+                        drag3(make_string("%s Rot", slot_id.c_str()).c_str(), (float*)&data.rot, _delta_rot);
                         
                         if (data.bone_2_name.c_str() != nullptr && xr_strcmp(data.bone_2_name.c_str(), "") != 0)
                         {
-                            ImGui::DragFloat3(make_string("%s Pos 2", slot_id.c_str()).c_str(), (float*)&data.pos_2, _delta_pos, 0.f, 0.f, "%.7f");
-                            ImGui::DragFloat3(make_string("%s Rot 2", slot_id.c_str()).c_str(), (float*)&data.rot_2, _delta_pos, 0.f, 0.f, "%.7f");
+                            drag3(make_string("%s Pos 2", slot_id.c_str()).c_str(), (float*)&data.pos_2, _delta_pos);
+                            drag3(make_string("%s Rot 2", slot_id.c_str()).c_str(), (float*)&data.rot_2, _delta_rot);
                         }
                     }
                 }
@@ -492,19 +524,13 @@ void CHudTuner::on_tool_frame()
                                     _delta_pos,
                                     0.01f,
                                     10.f,
-                                    "%.4f"
+                                    "%.4f",
+                                    ImGuiSliderFlags_AlwaysClamp
                                 );
                             }
                             if (tune.has_offset)
                             {
-                                ImGui::DragFloat3(
-                                    make_string("%s_offset", addon_sect.c_str()).c_str(),
-                                    (float*)&tune.offset,
-                                    _delta_pos,
-                                    0.f,
-                                    0.f,
-                                    "%.7f"
-                                );
+                                drag3(make_string("%s_offset", addon_sect.c_str()).c_str(), (float*)&tune.offset, _delta_pos);
                             }
                         }
                     }
@@ -513,7 +539,9 @@ void CHudTuner::on_tool_frame()
 
             UpdateValues();
 
-            string128 selectable;
+            // A %f of a large value is up to ~47 chars, a line holds up to 6 of them plus a key: string128 overflowed
+            // (xr_sprintf aborts on overflow) when a value was dragged far away
+            string1024 selectable;
 
             if (current_hud_item)
             {
@@ -536,10 +564,13 @@ void CHudTuner::on_tool_frame()
                     ImGui::LogText("%s", selectable);
                     xr_sprintf(selectable, "aim_hud_offset_rot%s = %f,%f,%f\n", (is_16x9) ? "_16x9" : "", new_measures.m_hands_offset[1][1].x, new_measures.m_hands_offset[1][1].y, new_measures.m_hands_offset[1][1].z);
                     ImGui::LogText("%s", selectable);
-                    xr_sprintf(selectable, "aim_hud_offset_alt_pos%s = %f,%f,%f\n", (is_16x9) ? "_16x9" : "", wpn->m_hands_offset[0][1].x, wpn->m_hands_offset[0][1].y, wpn->m_hands_offset[0][1].z);
-                    ImGui::LogText("%s", selectable);
-                    xr_sprintf(selectable, "aim_hud_offset_alt_rot%s = %f,%f,%f\n", (is_16x9) ? "_16x9" : "", wpn->m_hands_offset[1][1].x, wpn->m_hands_offset[1][1].y, wpn->m_hands_offset[1][1].z);
-                    ImGui::LogText("%s", selectable);
+                    if (wpn)
+                    {
+                        xr_sprintf(selectable, "aim_hud_offset_alt_pos%s = %f,%f,%f\n", (is_16x9) ? "_16x9" : "", wpn->m_hands_offset[0][1].x, wpn->m_hands_offset[0][1].y, wpn->m_hands_offset[0][1].z);
+                        ImGui::LogText("%s", selectable);
+                        xr_sprintf(selectable, "aim_hud_offset_alt_rot%s = %f,%f,%f\n", (is_16x9) ? "_16x9" : "", wpn->m_hands_offset[1][1].x, wpn->m_hands_offset[1][1].y, wpn->m_hands_offset[1][1].z);
+                        ImGui::LogText("%s", selectable);
+                    }
                     xr_sprintf(selectable, "aim_hud_correct_offset_pos%s = %f,%f,%f\n", (is_16x9) ? "_16x9" : "", new_measures.m_hands_offset[0][3].x, new_measures.m_hands_offset[0][3].y, new_measures.m_hands_offset[0][3].z);
                     ImGui::LogText("%s", selectable);
                     xr_sprintf(selectable, "aim_hud_correct_offset_rot%s = %f,%f,%f\n", (is_16x9) ? "_16x9" : "", new_measures.m_hands_offset[1][3].x, new_measures.m_hands_offset[1][3].y, new_measures.m_hands_offset[1][3].z);
@@ -560,7 +591,7 @@ void CHudTuner::on_tool_frame()
                     ImGui::LogText("%s", selectable);
                     xr_sprintf(selectable, "fire_point = %f,%f,%f\n", new_measures.m_fire_point_offset.x, new_measures.m_fire_point_offset.y, new_measures.m_fire_point_offset.z);
                     ImGui::LogText("%s", selectable);
-                    xr_sprintf(selectable, "fire_point = %f,%f,%f\n", new_measures.m_fire_point2_offset.x, new_measures.m_fire_point2_offset.y, new_measures.m_fire_point2_offset.z);
+                    xr_sprintf(selectable, "fire_point2 = %f,%f,%f\n", new_measures.m_fire_point2_offset.x, new_measures.m_fire_point2_offset.y, new_measures.m_fire_point2_offset.z);
                     ImGui::LogText("%s", selectable);
                     xr_sprintf(selectable, "shell_point = %f,%f,%f\n", new_measures.m_shell_point_offset.x, new_measures.m_shell_point_offset.y, new_measures.m_shell_point_offset.z);
                     ImGui::LogText("%s", selectable);
@@ -711,81 +742,134 @@ void CHudTuner::on_tool_frame()
                     dbg_center.set(center);
                 }
 
-                // 1. Отображение костей оружия
-                if (draw_bones)
-                {
-                    CWeapon* wpn = smart_cast<CWeapon*>(current_hud_item->m_parent_hud_item);
-                    if (wpn)
-                    {
-                        IKinematics* ik = current_hud_item->m_model;
-                        for (const auto& [bone_name, bone_id] : *ik->LL_Bones())
-                        {
-                            Fmatrix m_res;
-                            // Стандартный mul_43 вместо mulB
-                            m_res.mul_43(current_hud_item->m_item_transform, ik->LL_GetTransform(bone_id));
+                // Bones are drawn in screen space on the ImGui foreground draw list, not with the debug renderer:
+                // - always on top: depth-tested debug lines were hidden by the HUD model (the scope when aiming);
+                //   a ZEnable(false) around CDebugRenderer::render() would not help - dxDebugRender::Render() sets the
+                //   wire shader, which resets the depth state;
+                // - no shared debug line buffer: its overflow flushed a draw call from FrameMove and hung the game.
+                // The positions are the ones the debug renderer used (HUD point moved into the world view), so they
+                // are projected with the main camera transform of the last presented frame (mFullTransformSaved: set
+                // after Present, stable here, unlike mFullTransform that render workers swap temporarily).
+                constexpr u32 bone_markers_max = 2000;
+                constexpr size_t bone_label_max_chars = 32;
+                constexpr float bone_marker_radius = 3.f;
+                u32 bone_markers_drawn = 0;
+                bool bone_markers_cut = false;
 
-                            Fvector pos = m_res.c;
+                // The main viewport explicitly: the tuner window itself may live in another (detached) viewport
+                ImGuiViewport* viewport = ImGui::GetMainViewport();
+                ImDrawList* overlay = ImGui::GetForegroundDrawList(viewport);
+                const Fmatrix view_proj = Device.mFullTransformSaved;
+
+                auto draw_bone_marker = [&](const Fvector& pos, pcstr label, ImU32 color) -> bool
+                {
+                    if (bone_markers_drawn >= bone_markers_max)
+                    {
+                        bone_markers_cut = true;
+                        return false;
+                    }
+                    if (!_valid(pos))
+                        return true; // broken bone matrix: skip the point, keep drawing the others
+
+                    Fvector4 clip;
+                    view_proj.transform(clip, pos);
+                    if (clip.w <= EPS || !_valid(clip.x) || !_valid(clip.y))
+                        return true; // behind the camera
+                    if (clip.x < -1.f || clip.x > 1.f || clip.y < -1.f || clip.y > 1.f)
+                        return true; // off screen
+
+                    const ImVec2 screen(viewport->Pos.x + (clip.x + 1.f) * 0.5f * viewport->Size.x,
+                        viewport->Pos.y + (1.f - clip.y) * 0.5f * viewport->Size.y);
+
+                    ++bone_markers_drawn;
+                    overlay->AddCircleFilled(screen, bone_marker_radius + 1.f, IM_COL32(0, 0, 0, 200));
+                    overlay->AddCircleFilled(screen, bone_marker_radius, color);
+
+                    const size_t label_len = label ? std::min(xr_strlen(label), bone_label_max_chars) : 0;
+                    if (label_len)
+                    {
+                        const ImVec2 text_pos(screen.x + bone_marker_radius + 3.f, screen.y - ImGui::GetFontSize() * 0.5f);
+                        overlay->AddText(ImVec2(text_pos.x + 1.f, text_pos.y + 1.f), IM_COL32(0, 0, 0, 220), label, label + label_len);
+                        overlay->AddText(text_pos, color, label, label + label_len);
+                    }
+                    return true;
+                };
+
+                // 1. Weapon bones
+                if (draw_bones && wpn && current_hud_item->m_model)
+                {
+                    IKinematics* ik = current_hud_item->m_model;
+                    const u16 bone_count = ik->LL_BoneCount();
+                    for (const auto& [bone_name, bone_id] : *ik->LL_Bones())
+                    {
+                        if (bone_id >= bone_count)
+                            continue;
+
+                        Fmatrix m_res;
+                        m_res.mul_43(current_hud_item->m_item_transform, ik->LL_GetTransform(bone_id));
+
+                        Fvector pos = m_res.c;
+                        current_hud_item->m_parent_hud_item->TransformPosFromWorldToHud(pos);
+
+                        if (!draw_bone_marker(pos, bone_name.c_str(), IM_COL32(255, 255, 0, 255)))
+                            break;
+                    }
+                }
+
+                // 2. Addon bones
+                if (draw_bones_addon && wpn && wpn->bUseAttachmentSystem)
+                {
+                    for (const auto& [addon_id, item] : wpn->m_addon_items)
+                    {
+                        if (!item || !item->addon_item_model)
+                            continue;
+
+                        // The HUD transform of the addon model, the same formula as in player_hud (render):
+                        // item transform * scale * parent bone of the weapon HUD model * slot offset.
+                        // item->addon_item_transform is not used: CWeapon::renderable_Render writes the world-model
+                        // transform into it as well (the actor's own weapon in the world), so it may hold that one.
+                        Fmatrix addon_root;
+                        addon_root.set(current_hud_item->m_item_transform);
+                        if (!fis_zero(item->scale))
+                        {
+                            Fmatrix m_scale;
+                            m_scale.scale(item->scale, item->scale, item->scale);
+                            addon_root.mulB_43(m_scale);
+                        }
+                        if (!item->bone_name.empty() && current_hud_item->m_model)
+                        {
+                            const u16 parent_bone = current_hud_item->m_model->LL_BoneID(item->bone_name.c_str());
+                            if (parent_bone != BI_NONE && parent_bone < current_hud_item->m_model->LL_BoneCount())
+                                addon_root.mulB_43(current_hud_item->m_model->LL_GetTransform(parent_bone));
+                        }
+                        addon_root.mulB_43(item->addon_item_pos);
+
+                        IKinematics* addon_model = item->addon_item_model;
+                        const u16 bone_count = addon_model->LL_BoneCount();
+
+                        bool budget_left = true;
+                        for (const auto& [bone_name, bone_id] : *addon_model->LL_Bones())
+                        {
+                            if (bone_id >= bone_count)
+                                continue;
+
+                            Fmatrix m_final;
+                            m_final.mul_43(addon_root, addon_model->LL_GetTransform(bone_id));
+
+                            Fvector pos = m_final.c;
                             current_hud_item->m_parent_hud_item->TransformPosFromWorldToHud(pos);
 
-                            // Рисуем точку
-                            render.draw_aabb(pos, debug_point_size, debug_point_size, debug_point_size, color_xrgb(255, 255, 0));
-
-                            Fvector text_pos = pos;
-                            text_pos.y += 0.01f;
-                            render.draw_debug_string(bone_name.c_str(), text_pos, 0.002f, color_xrgb(255, 255, 0));
+                            budget_left = draw_bone_marker(pos, bone_name.c_str(), IM_COL32(0, 255, 255, 255));
+                            if (!budget_left)
+                                break;
                         }
+                        if (!budget_left)
+                            break;
                     }
                 }
 
-                // 2. Отображение костей аттачментов
-                if (draw_bones_addon)
-                {
-                    CWeapon* wpn = smart_cast<CWeapon*>(current_hud_item->m_parent_hud_item);
-                    if (wpn && wpn->bUseAttachmentSystem)
-                    {
-                        for (auto [addon_id, item] : wpn->m_addon_items)
-                        {
-                            Fmatrix m_addon_visual_root;
-
-                            // 1. Определяем базовую трансформацию аддона
-                            if (item->bone_name.size() > 0)
-                            {
-                                u16 parent_id = current_hud_item->m_model->LL_BoneID(item->bone_name.c_str());
-                                Fmatrix m_parent_bone = current_hud_item->m_model->LL_GetTransform(parent_id);
-
-                                // ВАРИАНТ А: Наследуем ПОЛНУЮ трансформацию кости (с поворотами)
-                                // Это покажет, как кость addon_1 крутит весь прицел
-                                m_addon_visual_root.mul_43(current_hud_item->m_item_transform, m_parent_bone);
-                            }
-                            else
-                            {
-                                // ВАРИАНТ Б: Если кости нет, берем из конфига (как раньше)
-                                m_addon_visual_root.mul_43(current_hud_item->m_item_transform, item->addon_item_pos);
-                            }
-
-                            // 2. Рендерим кости внутри этой системы координат
-                            for (const auto& [bone_name, bone_id] : *item->addon_item_model->LL_Bones())
-                            {
-                                Fmatrix m_bone_local = item->addon_item_model->LL_GetTransform(bone_id);
-                                
-                                Fmatrix m_final;
-                                // Умножаем базу на локальную матрицу кости аддона
-                                m_final.mul_43(m_addon_visual_root, m_bone_local);
-
-                                Fvector pos = m_final.c;
-                                current_hud_item->m_parent_hud_item->TransformPosFromWorldToHud(pos);
-                                
-                                // Рендерим точку (Cyan для костей аддона)
-                                render.draw_aabb(pos, 0.002f, 0.002f, 0.002f, color_xrgb(0, 255, 255));
-                                
-                                // Рендерим текст
-                                Fvector text_p = pos;
-                                text_p.y += 0.005f;
-                                render.draw_debug_string(bone_name.c_str(), text_p, 0.002f, color_xrgb(0, 255, 255));
-                            }
-                        }
-                    }
-                }
+                if (bone_markers_cut)
+                    ImGui::TextColored(ImVec4(1.f, 0.6f, 0.f, 1.f), "Too many bones: the bone overlay is cut");
             }
 
             if (ImGui::Button("Reset to default values"))
@@ -810,13 +894,14 @@ void CHudTuner::on_tool_frame()
                         continue;
 
                     ImGui::TableNextColumn();
-                    bool visible = ik->LL_GetBoneVisible(bone_id);
-                    if (ImGui::RadioButton(bone_name.c_str(), visible)) { visible = !visible; };
+                    const bool visible = ik->LL_GetBoneVisible(bone_id);
+                    // Change visibility only on click: forcing it every frame overrode the weapon's own bone hiding
+                    if (ImGui::RadioButton(bone_name.c_str(), visible))
+                        ik->LL_SetBoneVisible(bone_id, !visible, FALSE);
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                     {
                         ImGui::SetTooltip("Bone Name = %s, ID: %i", bone_name.c_str(), bone_id);
                     }
-                    ik->LL_SetBoneVisible(bone_id, visible, FALSE);
                 }
                 ImGui::EndTable();
             }

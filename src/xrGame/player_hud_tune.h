@@ -111,15 +111,15 @@ private:
 
     struct SlotTransform
     {
-        u16 type;
+        u16 type{};
         shared_str bone_name;
         shared_str bone_2_name;
-        Fvector pos;
-        Fvector pos_2;
-        Fvector pos_w;
-        Fvector rot;
-        Fvector rot_2;
-        Fvector rot_w;
+        Fvector pos{};
+        Fvector pos_2{};
+        Fvector pos_w{};
+        Fvector rot{};
+        Fvector rot_2{};
+        Fvector rot_w{};
     };
     
     xr_map<shared_str, SlotTransform> m_weapon_slots;
