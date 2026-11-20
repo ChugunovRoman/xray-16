@@ -192,6 +192,13 @@ int g_hud_aim_transition_mode = 2;
 // Mode 2: fraction of the remaining way covered per zoom_rotate_time (xray-monolith uses 2.5).
 // Lower - slower and longer approach to the sight.
 float g_hud_aim_lerp_speed = 2.5f;
+// A27: weapon HUD pose near a wall (barrel raised) and a lowered weapon on sprint (weapons without anm_idle_sprint)
+int g_hud_nearwall_pose = 1;
+int g_hud_sprint_lower = 1;
+// A27: an aim / fire press during reload, draw and other pending animations is kept and replayed when the weapon is
+// ready, if the key is still held (0 - off, as before)
+int g_wpn_input_buffer = 1;
+int g_wpn_input_buffer_ms = 400;
 // Mode 2 curved path: rate multipliers of the X axis (lead) and Y axis (lag) when entering the aim,
 // swapped when leaving. 1.0 / 1.0 - straight line as in xray-monolith.
 float g_hud_aim_curve_lead = 1.6f;
@@ -4198,6 +4205,10 @@ void CCC_RegisterCommands()
     CMD4(CCC_Float, "hud_shot_aim_kick_fade", &g_hud_shot_aim_kick_fade, 0.f, 1000.f);
     CMD4(CCC_Integer, "hud_aim_transition_mode", &g_hud_aim_transition_mode, 0, 2);
     CMD4(CCC_Float, "hud_aim_lerp_speed", &g_hud_aim_lerp_speed, 0.5f, 10.f);
+    CMD4(CCC_Integer, "hud_nearwall_pose", &g_hud_nearwall_pose, 0, 1);
+    CMD4(CCC_Integer, "hud_sprint_lower", &g_hud_sprint_lower, 0, 1);
+    CMD4(CCC_Integer, "wpn_input_buffer", &g_wpn_input_buffer, 0, 1);
+    CMD4(CCC_Integer, "wpn_input_buffer_ms", &g_wpn_input_buffer_ms, 100, 2000);
     CMD4(CCC_Float, "hud_aim_curve_lead", &g_hud_aim_curve_lead, 0.2f, 5.f);
     CMD4(CCC_Float, "hud_aim_curve_lag", &g_hud_aim_curve_lag, 0.2f, 5.f);
     CMD4(CCC_Float, "hud_aim_arc_offset_x", &g_hud_aim_arc_offset.x, -0.1f, 0.1f);

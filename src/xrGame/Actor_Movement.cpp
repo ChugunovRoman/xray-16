@@ -219,13 +219,16 @@ void CActor::g_cl_CheckControls(u32 mstate_wf, Fvector& vControlAccel, float& Ju
 
         if (CanJump() && (mstate_wf & mcJump))
         {
+            // Apply the backpack factor to a local copy: multiplying m_fJumpSpeed itself
+            // compounded the factor on every jump.
+            float jump_speed = m_fJumpSpeed;
             CBackpack* backpack = GetBackpack();
             if (backpack)
-                m_fJumpSpeed *= backpack->m_fJumpSpeed;
+                jump_speed *= backpack->m_fJumpSpeed;
 
             mstate_real |= mcJump;
             m_bJumpKeyPressed = TRUE;
-            Jump = m_fJumpSpeed;
+            Jump = jump_speed;
             m_fJumpTime = s_fJumpTime;
 
             //уменьшить силу игрока из-за выполненого прыжка

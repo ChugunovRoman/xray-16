@@ -1351,6 +1351,10 @@ void CLevel::script_register(lua_State* luaState)
     module(luaState)
     [
         def("command_line", &command_line),
+        // GW: unix time of the engine error that ended the previous run (the crash mark, xrDebug::MarkCrash), 0 if
+        // the previous run did not end with an engine error. The same value for the whole process
+        def("engine_prev_crash_time", +[]() -> double
+            { return static_cast<double>(xrDebug::PreviousSessionCrashTime()); }),
         def("IsGameTypeSingle", (bool (*)())&IsGameTypeSingle),
         def("IsDynamicMusic", &IsDynamicMusic),
         def("render_get_dx_level", &render_get_dx_level),

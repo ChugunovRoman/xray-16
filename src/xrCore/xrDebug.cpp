@@ -20,7 +20,9 @@ pcstr s_sentry_command_line = nullptr;
 #include <csignal>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 
 #if defined(XR_PLATFORM_WINDOWS)
 #   include "Text/Utf8Utils.hpp"
@@ -35,6 +37,11 @@ pcstr s_sentry_command_line = nullptr;
 #   endif
 
 #   include "Debug/dxerr.h"
+#endif
+
+#if defined(XR_PLATFORM_LINUX) || defined(XR_PLATFORM_APPLE) || defined(XR_PLATFORM_BSD)
+#   include <fcntl.h> // crash mark
+#   include <unistd.h>
 #endif
 
 #if defined(XR_PLATFORM_LINUX) || defined(XR_PLATFORM_APPLE) || defined(XR_PLATFORM_BSD)
@@ -1279,6 +1286,8 @@ AssertionResult xrDebug::Fail(bool& ignoreAlways, const ErrorLocation& loc, cons
         default:
             if (dialogShown)
                 Msg("! [debug] fatal error: the user chose Exit at %s:%d", file, loc.Line);
+            // GW: the process goes down with an engine error - leave the mark for the next run
+            MarkCrash();
             FlushLog();
             // The capture above only queued the report; send it before the process goes down
             constexpr u32 kSentryExitFlushMs = 10000;
@@ -1326,6 +1335,8 @@ AssertionResult xrDebug::Fail(bool& ignoreAlways, const ErrorLocation& loc, cons
 void xrDebug::DoExit(const std::string& message)
 {
     ScopeLock lock(&failLock);
+
+    MarkCrash();
 
     // The window is changed only from its own thread (see s_window_thread)
     const bool dialogPrepared = begin_error_dialog(windowHandler);
@@ -1468,8 +1479,101 @@ void xrDebug::SetupExceptionHandler()
 #endif
 }
 
+// GW: crash mark (see xrDebug::MarkCrash). The path is resolved once the filesystem is up; the crash path only opens,
+// writes and closes the file: no allocations and no locks, so it is safe on a broken heap and in a signal handler.
+namespace
+{
+#if defined(XR_PLATFORM_WINDOWS)
+wchar_t s_crash_mark_path[sizeof(string_path)]{};
+#else
+string_path s_crash_mark_path{};
+#endif
+std::atomic<bool> s_crash_marked{ false };
+u64 s_previous_crash_time = 0;
+constexpr pcstr kCrashMarkFile = "crash.mark";
+
+// The mark of the previous run: remember its time and remove the file, so that one crash is reported once
+void read_previous_crash_mark()
+{
+#if defined(XR_PLATFORM_WINDOWS)
+    FILE* file = _wfopen(s_crash_mark_path, L"rb");
+#else
+    FILE* file = std::fopen(s_crash_mark_path, "rb");
+#endif
+    if (!file)
+        return;
+    char text[64]{};
+    const size_t read = std::fread(text, 1, sizeof(text) - 1, file);
+    std::fclose(file);
+    text[read] = 0;
+#if defined(XR_PLATFORM_WINDOWS)
+    _wremove(s_crash_mark_path);
+#else
+    std::remove(s_crash_mark_path);
+#endif
+    const long long value = std::atoll(text);
+    // A mark without a usable time (cut write) still tells that the previous run crashed
+    s_previous_crash_time = value > 0 ? static_cast<u64>(value) : 1;
+    Msg("~ [debug] the previous run ended with an engine error (crash mark, time %llu)",
+        static_cast<unsigned long long>(s_previous_crash_time));
+}
+
+void init_crash_mark()
+{
+    string_path path{};
+    if (!FS.update_path(path, "$app_data_root$", kCrashMarkFile, false) || !path[0])
+    {
+        Msg("! [debug] crash mark is disabled: $app_data_root$ is not resolved");
+        return;
+    }
+#if defined(XR_PLATFORM_WINDOWS)
+    const std::wstring wide = XRay::Utf8::ToWide(path);
+    if (wide.empty() || wide.size() >= std::size(s_crash_mark_path))
+    {
+        Msg("! [debug] crash mark is disabled: the path is too long [%s]", path);
+        return;
+    }
+    wcscpy_s(s_crash_mark_path, wide.c_str());
+#else
+    convert_path_separators(path);
+    xr_strcpy(s_crash_mark_path, path);
+#endif
+    read_previous_crash_mark();
+}
+} // namespace
+
+void xrDebug::MarkCrash()
+{
+    // Once per process: Fail with Exit goes on into the unhandled exception filter (DEBUG_BREAK)
+    if (!s_crash_mark_path[0] || s_crash_marked.exchange(true))
+        return;
+    char text[32];
+    const int len = std::snprintf(text, sizeof(text), "%lld\n", static_cast<long long>(std::time(nullptr)));
+    if (len <= 0)
+        return;
+#if defined(XR_PLATFORM_WINDOWS)
+    const HANDLE file =
+        CreateFileW(s_crash_mark_path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return;
+    DWORD written = 0;
+    WriteFile(file, text, static_cast<DWORD>(len), &written, nullptr);
+    CloseHandle(file);
+#else
+    const int fd = open(s_crash_mark_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return;
+    const ssize_t written = write(fd, text, static_cast<size_t>(len));
+    (void)written;
+    close(fd);
+#endif
+}
+
+u64 xrDebug::PreviousSessionCrashTime() { return s_previous_crash_time; }
+
 void xrDebug::OnFilesystemInitialized()
 {
+    init_crash_mark();
 #ifdef USE_BUG_TRAP
     string_path path{}, path2{};
     FS.update_path(path, "$logs$", "", false);
@@ -1537,6 +1641,8 @@ LONG WINAPI xrDebug::UnhandledFilter(EXCEPTION_POINTERS* exPtrs)
     // Read before anything else: every WinAPI call below overwrites the thread's last error.
     string256 errMsg{};
     FormatLastError(errMsg, sizeof(errMsg));
+    // After the last error is read: the mark is a file write
+    MarkCrash();
 
     // Reached only when Sentry is disabled or failed to start: with Crashpad running, its filter
     // is installed on top of this one and terminates the process before returning here.
@@ -1603,6 +1709,7 @@ LONG WINAPI xrDebug::UnhandledFilter(EXCEPTION_POINTERS* exPtrs)
 [[noreturn]]
 void xr_terminate()
 {
+    xrDebug::MarkCrash();
 #if defined(XR_PLATFORM_WINDOWS)
     if (strstr(GetCommandLine(), "-silent_error_mode"))
     {

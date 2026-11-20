@@ -770,6 +770,10 @@ bool CUIXmlInitBase::InitFont(const CUIXml& xml_doc, pcstr path, int index, u32&
         {
             pFnt = UI().Font().pFontArial14;
         }
+        else if (!xr_strcmp(font_name, "arial_12"))
+        {
+            pFnt = UI().Font().pFontArial12;
+        }
         else if (!xr_strcmp(font_name, MEDIUM_FONT_NAME))
         {
             pFnt = UI().Font().pFontMedium;

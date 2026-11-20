@@ -13,6 +13,7 @@
 #include "xrScriptEngine/script_callback_ex.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #include "addon_object_events.h"
+#include "xrCore/Threading/ScopeLock.hpp"
 
 struct FindLocationBySpotID
 {
@@ -156,7 +157,27 @@ void CMapManager::Destroy(CMapLocation* ml, const shared_str& spot_type)
     ml->MarkReleased();
     m_deffered_destroy_queue.push_back(ml);
     if (gw::addons::objevents::WantsMapSpotRemoved())
+    {
+        // Main (Update inside the bones prepass) and the game logic thread (Lua) may both get here
+        ScopeLock lock(&m_removed_spots_lock);
         m_removed_spots.emplace_back(ml->ObjectID(), spot_type);
+    }
+}
+
+// P38: map_spot_on_removed of the locations removed since the last call. Called from CLevel::OnFrame (the game logic
+// frame, where Lua may run) - never from Update, see m_removed_spots. Swapped out first: a handler may remove more
+// spots (they come with the next call)
+void CMapManager::DispatchRemovedSpots()
+{
+    xr_vector<std::pair<u16, shared_str>> removed;
+    {
+        ScopeLock lock(&m_removed_spots_lock);
+        if (m_removed_spots.empty())
+            return;
+        removed.swap(m_removed_spots);
+    }
+    for (const auto& [id, spot_type] : removed)
+        gw::addons::objevents::MapSpotRemoved(id, spot_type.c_str());
 }
 
 void CMapManager::OnUIReset()
@@ -335,15 +356,8 @@ void CMapManager::Update()
         PERF_SCOPE(map_tail); // 26-framemove-game-next.md, M7: map/*
         delete_data(m_deffered_destroy_queue); // from prev frame
     }
-    if (!m_removed_spots.empty())
-    {
-        // P38: map_spot_on_removed of the locations removed since the last Update. Swapped out first: a handler may
-        // remove more spots (they come with the next Update)
-        xr_vector<std::pair<u16, shared_str>> removed;
-        removed.swap(m_removed_spots);
-        for (const auto& [id, spot_type] : removed)
-            gw::addons::objevents::MapSpotRemoved(id, spot_type.c_str());
-    }
+    // P38: map_spot_on_removed is NOT sent here - no Lua in Update (K4 runs it in the bones prepass window, in parallel
+    // with Lua on the game logic thread). CLevel::OnFrame sends it via DispatchRemovedSpots
 
     // CMapLocation::Update computes the position only for the current level (and ePosToActor): the PDA maps compute
     // the others on demand. The old extra CalcPosition of every third location here repeated the one in Update.

@@ -24,6 +24,7 @@ struct XRUICORE_API CFontManager : public CUIResetNotifier
     CGameFont* pFontGraffiti50Russian;
     CGameFont* pFontLetterica25;
     CGameFont* pFontStat;
+    CGameFont* pFontArial12; // small captions (section ui_font_arial_12, XML font="arial_12")
 
     void InitializeFonts();
     void InitializeFont(CGameFont*& F, LPCSTR section, u32 flags = 0);

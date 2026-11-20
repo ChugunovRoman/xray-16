@@ -547,6 +547,8 @@ void prune_old_envelopes(const wchar_t* dbPathW)
 // Crashpad ignores the returned event contents (the minidump carries the crash state) - the side effect is the point.
 sentry_value_t sentry_on_crash_hook(const sentry_ucontext_t* /*uctx*/, sentry_value_t event, void* /*closure*/)
 {
+    // GW: the crash mark for the next run; once per process, so the filters below may call it again
+    xrDebug::MarkCrash();
     sentry_write_log_tail_file(); // flushes the log and writes the tail itself (SEN-2), guarded
     return event;
 }
@@ -1161,6 +1163,8 @@ LONG WINAPI local_crash_report_filter(EXCEPTION_POINTERS* exPtrs)
     // entry_point.cpp and never reaches this filter.
     if (s_crash_reports_ready)
         save_local_crash_report(exPtrs);
+    // GW: the crash mark for the next run (xrDebug::UnhandledFilter is not reached once Sentry is up)
+    xrDebug::MarkCrash();
 
     // This is the only place a native call stack reaches the log: Crashpad's filter never returns,
     // and xrDebug::UnhandledFilter sits below it, so it is not reached once Sentry is up.

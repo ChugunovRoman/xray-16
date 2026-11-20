@@ -121,6 +121,16 @@ public:
     [[noreturn]]
     static void DoExit(const std::string& message);
 
+    /**
+     * GW: crash mark. MarkCrash is called by every path that takes the process down with an engine error (Fail with
+     * Exit, DoExit, the unhandled exception filters, the Crashpad crash hook, xr_terminate): it writes a small file
+     * $app_data_root$/crash.mark once per process, without allocations. OnFilesystemInitialized of the next run reads
+     * and removes the file: PreviousSessionCrashTime is then the unix time of that crash, 0 if the previous run did
+     * not end with an engine error (a clean exit, a kill from the task manager, a power loss) or the mark is absent.
+     */
+    static void MarkCrash();
+    static u64 PreviousSessionCrashTime();
+
     static AssertionResult ShowMessage(pcstr title, pcstr message, bool simpleMode = true);
 
     static void LogStackTrace(const char* header);

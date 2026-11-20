@@ -1359,6 +1359,7 @@ bool CUIMapWnd::OnMouseAction(float x, float y, EUIMessages mouse_action)
         {
         case WINDOW_RBUTTON_UP:
             ActivatePropertiesBox(NULL);
+            ActivateEmptyMapMenu();
             break;
         case WINDOW_MOUSE_MOVE:
             if (pInput->iGetAsyncKeyState(MOUSE_1))
@@ -1425,6 +1426,61 @@ void CUIMapWnd::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
         if (GEnv.ScriptEngine->functor("pda.property_box_clicked", funct))
             funct(m_UIPropertiesBox, m_cur_location);
     }
+}
+
+// The real point (x, z of the level) under the cursor of a level map goes to Lua: pda.map_empty_menu(level_name, x, z).
+// The level map transform (zoom, kx, orthogonal or free rotation) is affine, so it is inverted from three samples of
+// ConvertRealToLocal with the same flag the external spots use (their local position is relative to the level map).
+bool CUIMapWnd::ActivateEmptyMapMenu()
+{
+    m_cur_location = nullptr;
+    const Fvector2 cursor = GetUICursor().GetCursorPosition();
+
+    for (const auto& [name, map] : GameMaps())
+    {
+        auto* levelMap = smart_cast<CUILevelMap*>(map);
+        if (!levelMap || !levelMap->IsShown())
+            continue;
+
+        Frect absRect;
+        levelMap->GetAbsoluteRect(absRect);
+        if (!absRect.in(cursor.x, cursor.y))
+            continue;
+
+        const Frect& bound = levelMap->BoundRect();
+        const float sizeX = bound.width();
+        const float sizeY = bound.height();
+        if (fis_zero(sizeX, EPS_L) || fis_zero(sizeY, EPS_L))
+            continue;
+
+        const Fvector2 origin = levelMap->ConvertRealToLocal(bound.lt, false);
+        Fvector2 axisX = levelMap->ConvertRealToLocal(Fvector2().set(bound.lt.x + sizeX, bound.lt.y), false);
+        Fvector2 axisY = levelMap->ConvertRealToLocal(Fvector2().set(bound.lt.x, bound.lt.y + sizeY), false);
+        axisX.sub(origin);
+        axisY.sub(origin);
+
+        const float det = axisX.x * axisY.y - axisY.x * axisX.y;
+        if (fis_zero(det, EPS_S))
+            continue;
+
+        Fvector2 delta;
+        delta.set(cursor.x - absRect.lt.x - origin.x, cursor.y - absRect.lt.y - origin.y);
+        const float u = (delta.x * axisY.y - axisY.x * delta.y) / det;
+        const float v = (axisX.x * delta.y - delta.x * axisX.y) / det;
+
+        Fvector2 real;
+        real.set(bound.lt.x + u * sizeX, bound.lt.y + v * sizeY);
+        // Overlapping level frames: the point must be inside the level itself
+        if (!bound.in(real.x, real.y))
+            continue;
+
+        luabind::functor<void> funct;
+        if (GEnv.ScriptEngine->functor("pda.map_empty_menu", funct))
+            funct(name.c_str(), real.x, real.y);
+        return true;
+    }
+
+    return false;
 }
 
 void CUIMapWnd::ActivatePropertiesBox(CUIWindow* w)

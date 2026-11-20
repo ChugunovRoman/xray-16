@@ -1526,6 +1526,9 @@ bool CWeaponMagazined::Detach(u32 addon_id)
         // calc_aim_addon_offset();
         m_defer_inv_icon_invalidate_after_reload = true;
         reload(m_section_id.c_str());
+        // The silencer flag may have been cleared above and reload() may have changed the visual (UpdateAltScope):
+        // bring the addon bones of the world model in line before the inventory icon is rendered from it
+        UpdateAddonsVisibility();
         setSecondZoomOnFirstScopeIfHaveIt();
 
         return CInventoryItemObject::Detach(sect, true);

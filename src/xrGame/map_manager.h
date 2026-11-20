@@ -1,6 +1,7 @@
 #pragma once
 #include "Common/object_interfaces.h"
 #include "map_location_defs.h"
+#include "xrCore/Threading/Lock.hpp"
 
 class CMapLocationWrapper;
 class CInventoryOwner;
@@ -12,10 +13,13 @@ class CMapManager : public CUIResetNotifier
     CMapLocationWrapper* m_locations_wrapper;
     vLocations* m_locations;
     xr_vector<CMapLocation*> m_deffered_destroy_queue;
-    // P38 (plans/addon_api_ideas/spec.md): the locations removed since the last Update - (object id, spot type) - sent
-    // as map_spot_on_removed at the start of the next Update: a handler that adds or removes spots must not run inside
-    // the loops over Locations() that remove them
+    // P38 (plans/addon_api_ideas/spec.md): the locations removed since the last dispatch - (object id, spot type) - sent
+    // as map_spot_on_removed by DispatchRemovedSpots (CLevel::OnFrame, the game logic frame). Not from Update: with K4
+    // Update runs on main inside the phase B window of the bones prepass, in parallel with phase 0 of the game logic
+    // thread (Lua hit callbacks, the Lua GC step) - a Lua call there raced the Lua state and crashed LuaJIT. Locations
+    // may be removed on both threads (Update on main, Lua on the logic thread), so the list is guarded
     xr_vector<std::pair<u16, shared_str>> m_removed_spots;
+    Lock m_removed_spots_lock;
     // Visible relation locations of the running Update by object id: their spots are hidden by the other locations
     // of the same object, matched in one pass over all locations (ResolveRelationSpotChecks)
     xr_vector<std::pair<u16, CRelationMapLocation*>> m_relation_spot_checks;
@@ -26,6 +30,8 @@ public:
     CMapManager();
     ~CMapManager();
     void Update();
+    // Sends map_spot_on_removed for the locations removed since the last call. Game logic frame only (Lua runs here)
+    void DispatchRemovedSpots();
     /*ICF */ vLocations& Locations(); //{return *m_locations;}
     CMapLocation* AddMapLocation(const shared_str& spot_type, u16 id);
     CMapLocation* SetMapLocation(const shared_str& spot_type, u16 id);

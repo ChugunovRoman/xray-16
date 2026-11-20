@@ -16,6 +16,7 @@ CFontManager::CFontManager()
     m_all_fonts.push_back(&pFontGraffiti50Russian);
     m_all_fonts.push_back(&pFontLetterica25);
     m_all_fonts.push_back(&pFontStat);
+    m_all_fonts.push_back(&pFontArial12);
 
     FONTS_VEC_IT it = m_all_fonts.begin();
     FONTS_VEC_IT it_e = m_all_fonts.end();
@@ -39,6 +40,7 @@ void CFontManager::InitializeFonts()
     InitializeFont(pFontGraffiti50Russian, "ui_font_graff_50", 0);
     InitializeFont(pFontLetterica25, "ui_font_letter_25", 0);
     InitializeFont(pFontStat, "stat_font", CGameFont::fsDeviceIndependent);
+    InitializeFont(pFontArial12, "ui_font_arial_12", 0);
 }
 
 void CFontManager::InitializeFont(CGameFont*& F, LPCSTR section, u32 flags)

@@ -17,6 +17,7 @@
 #include "weapon_inv_icon.h"
 
 class CEntity;
+class CActor;
 class ENGINE_API CMotionDef;
 class CSE_ALifeItemWeapon;
 class CSE_ALifeItemWeaponAmmo;
@@ -232,6 +233,30 @@ public:
     float m_nearwall_target_hud_fov;
     float m_nearwall_speed_mod;
     float m_hud_fov_before_zoom; // Editing base for wheel-adjusted scope HUD FOV (AdjustScopeHudFov)
+
+    // A27 (plans/addons_gwd_wave/engine_a27_weapon_handling.md): HUD pose near a wall (the barrel is raised, OGSR-style)
+    // and a lowered weapon on sprint for weapons without their own anm_idle_sprint. Offsets are in HUD space: metres and
+    // radians, rotation order X, Y, Z like the hands offset. Faded out while aiming; console: hud_nearwall_pose,
+    // hud_sprint_lower
+    bool m_nearwall_pose_on{true};
+    Fvector m_nearwall_target_hud_offset{};
+    Fvector m_nearwall_target_hud_rotate{};
+    float m_nearwall_pose_time{0.1f}; // ease-out time constant, s: ~95% of the raise / drop in 3x this
+    float m_nearwall_pose_k{0.f}; // 0..1, smoothed
+    Fvector m_sprint_lower_hud_offset{};
+    Fvector m_sprint_lower_hud_rotate{};
+    float m_sprint_lower_time{0.2f};
+    float m_sprint_lower_k{0.f}; // 0..1, smoothed
+    u32 m_handling_pose_frame{0}; // the factors move once per frame even if the HUD is updated twice
+
+    // A27: a fire / aim press that came while the weapon was busy (reload, draw ...) - replayed when it is ready, if the
+    // key was not released meanwhile and the press is not older than wpn_input_buffer_ms (console: wpn_input_buffer)
+    bool m_input_buffered{false};
+    u16 m_input_buffer_cmd{0};
+    u32 m_input_buffer_time{0};
+    bool BufferInput(u16 cmd, u32 flags);
+    void ReplayBufferedInput();
+    bool NearWallPoseActive() const; // A27: the near-wall pose replaces the HUD FOV shrink near walls
 
     float m_weapon_hud_config;
     bool m_weapon_hud_config_valid;
@@ -767,6 +792,8 @@ protected:
     virtual void UpdatePosition(const Fmatrix& transform); //.
     virtual void UpdateXForm();
     virtual void UpdateHudAdditional(Fmatrix&);
+    // A27: near-wall pose and sprint lowering, applied by UpdateHudAdditional after the aim pose
+    void UpdateHandlingPose(CActor* actor, Fmatrix& trans);
     IC void UpdateFireDependencies()
     {
         if (dwFP_Frame == Device.dwFrame)

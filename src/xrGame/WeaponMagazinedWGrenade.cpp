@@ -578,6 +578,8 @@ bool CWeaponMagazinedWGrenade::Attach(PIItem pIItem, bool b_send_event)
         InitAddons();
         UpdateAddonsOffset();
         UpdateAddonsVisibility();
+        // This branch does not go through reload() (where the deferred icon invalidation is consumed)
+        InvalidateDynamicInventoryIcons();
 
         if (GetState() == eIdle)
             PlayAnimIdle();
@@ -607,6 +609,7 @@ bool CWeaponMagazinedWGrenade::Detach(LPCSTR item_section_name, bool b_spawn_ite
 		PerformSwitchGL();
 
         UpdateAddonsVisibility();
+        InvalidateDynamicInventoryIcons();
 
         if (GetState() == eIdle)
             PlayAnimIdle();

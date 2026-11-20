@@ -2334,6 +2334,10 @@ void CLevel::OnFrame()
         // (~CUIWindow detaches from UI hierarchy; off-main-thread caused crashes / inconsistent UI state).
         {
             LEVEL_FRAME_PHASE("level/map_manager", lvl_frame_map_manager);
+            // P38: map_spot_on_removed is sent here, in the game logic frame where Lua runs - not from
+            // CMapManager::Update, which K4 moves into the bones prepass window (main thread, in parallel with Lua on
+            // the game logic thread: a Lua call from there corrupted the Lua state)
+            MapManager().DispatchRemovedSpots();
             // K4: the update waits for the phase B window of the bones prepass of this frame (CLevel::BonesPrepass; it
             // runs on main on every way out of it). Still pending here = the previous frame had no prepass (window
             // inactive, loading): then this frame updates here, never twice in one frame (CMapLocation::Update asserts

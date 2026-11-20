@@ -20,6 +20,9 @@
 #include "Common/object_broker.h"
 #include "player_hud.h"
 #include "HUDManager.h"
+#include "UIGameCustom.h"
+#include "xrEngine/xr_input.h"
+#include "xrMaterialSystem/GameMtlLib.h"
 #include "GamePersistent.h"
 #include "xrEngine/ShadersExternalData.h"
 #include "EffectorFall.h"
@@ -57,6 +60,10 @@ extern float g_hud_aim_settle_roll;
 extern float g_hud_aim_settle_time;
 extern float g_hud_aim_settle_freq;
 extern float g_hud_aim_lerp_speed;
+extern int g_hud_nearwall_pose; // A27
+extern int g_hud_sprint_lower; // A27
+extern int g_wpn_input_buffer; // A27
+extern int g_wpn_input_buffer_ms; // A27
 extern float g_hud_aim_curve_lead;
 extern float g_hud_aim_curve_lag;
 extern float g_hud_aim_settle_yaw;
@@ -324,6 +331,12 @@ void CWeapon::UpdateAltScope()
         cNameVisual_set(vis);
         if (rebuild_shell && smart_cast<IKinematics*>(Visual()))
             setup_physic_shell();
+        // The new model comes with every bone visible (a fresh copy, or a pooled one after Depart): hide the addon
+        // bones (silencer, grenade launcher, scope) again, otherwise the world model and the inventory icon rendered
+        // from it show addons that are not attached. reload() runs this with no UpdateAddonsVisibility after it
+        // (Detach of the attachment system, upgrades).
+        if (smart_cast<IKinematics*>(Visual()))
+            UpdateAddonsVisibility();
     }
 
     shared_str new_hud = pSettings->r_string(sectionNeedLoad, "hud");
@@ -981,6 +994,23 @@ void CWeapon::LoadModParams(LPCSTR section)
     m_nearwall_target_hud_fov = READ_IF_EXISTS(pSettings, r_float, section, "nearwall_target_hud_fov", 0.27f);
     m_nearwall_speed_mod = READ_IF_EXISTS(pSettings, r_float, section, "nearwall_speed_mod", 10.f);
 
+    // A27: HUD pose near a wall - the barrel is raised (the common preset of OGSR, from SWM 3.0; tune per weapon) - and
+    // a lowered weapon on sprint for weapons that have no anm_idle_sprint. Values: HUD space, metres / radians
+    // The default preset is the rifle one of OGSR: off by default for the knife and the binoculars, other kinds tune
+    // nearwall_target_hud_offset / _rotate in their sections
+    const bool nearwall_pose_default = !smart_cast<CWeaponKnife*>(this) && !smart_cast<CWeaponBinoculars*>(this);
+    m_nearwall_pose_on = READ_IF_EXISTS(pSettings, r_bool, section, "nearwall_pose_on", nearwall_pose_default);
+    m_nearwall_target_hud_offset = READ_IF_EXISTS(
+        pSettings, r_fvector3, section, "nearwall_target_hud_offset", Fvector().set(-0.0615f, -0.4380f, 0.1235f));
+    m_nearwall_target_hud_rotate = READ_IF_EXISTS(
+        pSettings, r_fvector3, section, "nearwall_target_hud_rotate", Fvector().set(-0.9219f, -0.0972f, 0.2525f));
+    m_nearwall_pose_time = READ_IF_EXISTS(pSettings, r_float, section, "nearwall_hud_offset_speed", 0.1f);
+    m_sprint_lower_hud_offset = READ_IF_EXISTS(
+        pSettings, r_fvector3, section, "sprint_lower_hud_offset_pos", Fvector().set(0.02f, -0.04f, 0.f));
+    m_sprint_lower_hud_rotate = READ_IF_EXISTS(
+        pSettings, r_fvector3, section, "sprint_lower_hud_offset_rot", Fvector().set(0.35f, 0.1f, 0.15f));
+    m_sprint_lower_time = READ_IF_EXISTS(pSettings, r_float, section, "sprint_lower_time", 0.2f);
+
     // Настройки стрейфа (боковая ходьба)
     const Fvector vZero = { 0.f, 0.f, 0.f };
     Fvector vDefStrafeValue;
@@ -1334,8 +1364,11 @@ void CWeapon::net_Import(NET_Packet& P)
     u8 NewAddonState;
     P.r_u8(NewAddonState);
 
+    const bool addons_changed = m_flagsAddOnState != NewAddonState;
     m_flagsAddOnState = NewAddonState;
     UpdateAddonsVisibility();
+    if (addons_changed)
+        InvalidateDynamicInventoryIcons();
 
     u8 ammoType, wstate;
     P.r_u8(ammoType);
@@ -1562,6 +1595,7 @@ void CWeapon::OnH_B_Independent(bool just_before_destroy)
 
     inherited::OnH_B_Independent(just_before_destroy);
 
+    m_input_buffered = false; // A27: a dropped weapon replays nothing
     FireEnd();
     SetPending(FALSE);
     SwitchState(eHidden);
@@ -1608,6 +1642,9 @@ void CWeapon::OnActiveItem()
         const float whBase = GetWeaponHudBase();
         m_nearwall_last_hud_fov = whBase;
         m_weapon_hud_adjust_smoothed = whBase;
+        // A27: a weapon put away at a wall or on sprint comes back in the normal pose
+        m_nearwall_pose_k = 0.f;
+        m_sprint_lower_k = 0.f;
     }
     //если мы занружаемся и оружие было в руках
     //. SetState                    (eIdle);
@@ -1617,6 +1654,7 @@ void CWeapon::OnActiveItem()
 void CWeapon::OnHiddenItem()
 {
     m_BriefInfo_CalcFrame = 0;
+    m_input_buffered = false; // A27: the press must not come back with the next draw
 
     if (IsGameTypeSingle())
         SwitchState(eHiding);
@@ -1801,6 +1839,8 @@ void CWeapon::UpdateCL()
 void CWeapon::UpdateCLChecked()
 {
     ZoneScopedN("ucl_CWeapon");
+    if (m_input_buffered) // A27
+        ReplayBufferedInput();
     // -npc_cpp_profile only (stage 0 of plans/optimization_arch/NPC_UPDATECL_WORKERS_2026-10-08.md): what the
     // UpdateCL of weapons of NPCs consists of - the one in the hands or hidden ones in the slots
     if (npc_cpp_profile::enabled() && H_Parent() && H_Parent() != Level().CurrentEntity())
@@ -2066,9 +2106,86 @@ void CWeapon::UpdatePosition(const Fmatrix& trans)
     VERIFY(!fis_zero(DET(renderable.xform)));
 }
 
+// A27: is any key bound to the action down right now (keyboard, mouse or gamepad bind)
+static bool game_action_key_down(EGameActions action)
+{
+    bool down = false;
+    ForAllActionKeys(action, [&](size_t, int key) {
+        down = pInput->iGetAsyncKeyState(key);
+        return down;
+    });
+    return down;
+}
+
+// A27: a fire / aim press while the weapon is busy is kept for ReplayBufferedInput instead of being lost. Only the
+// weapon of the actor, only presses (a release of the same key drops the kept press: hold aim / fire are over), not
+// while the weapon is going away (eHiding / eHidden): the press must not leak to the next weapon
+bool CWeapon::BufferInput(u16 cmd, u32 flags)
+{
+    if (cmd != kWPN_FIRE && cmd != kWPN_ZOOM && cmd != kWPN_ZOOM_SECOND)
+        return false;
+    if (!(flags & CMD_START))
+    {
+        // the aim in toggle mode works by presses only: its release means nothing
+        if (m_input_buffered && m_input_buffer_cmd == cmd && (cmd == kWPN_FIRE || !b_toggle_weapon_aim))
+            m_input_buffered = false;
+        return false;
+    }
+    if (!g_wpn_input_buffer || !IsPending() || !ParentIsActor() || OnClient())
+        return false;
+    const u32 state = GetState();
+    if (state == eHiding || state == eHidden)
+        return false;
+    if ((cmd == kWPN_ZOOM && !IsZoomEnabled()) || (cmd == kWPN_ZOOM_SECOND && !IsZoomSecondEnabled()))
+        return false;
+    // leaving the sight is never delayed (toggle aim works at once while busy, as before)
+    if (cmd != kWPN_FIRE && (IsZoomed() || IsSecondZoomed()))
+        return false;
+    if (cmd == kWPN_FIRE && smart_cast<CWeaponKnife*>(this)) // the knife handles its attacks itself
+        return false;
+    // a shell-by-shell reload is stopped by fire (CWeaponShotgun::Action): the press must reach it
+    if (cmd == kWPN_FIRE && state == eReload && IsTriStateReload())
+        return false;
+    m_input_buffered = true;
+    m_input_buffer_cmd = cmd;
+    m_input_buffer_time = Device.dwTimeGlobal;
+    return true;
+}
+
+// A27: called from UpdateCL of the actor's weapon; the kept press is sent once the weapon is idle again
+void CWeapon::ReplayBufferedInput()
+{
+    if (!g_wpn_input_buffer || Device.dwTimeGlobal - m_input_buffer_time > u32(g_wpn_input_buffer_ms))
+    {
+        m_input_buffered = false; // too old: a late shot or aim would feel like a bug
+        return;
+    }
+    if (IsPending() || GetState() != eIdle)
+        return;
+    CActor* actor = smart_cast<CActor*>(H_Parent());
+    if (!actor || actor->inventory().ActiveItem() != static_cast<CInventoryItem*>(this))
+    {
+        m_input_buffered = false;
+        return;
+    }
+    m_input_buffered = false;
+    // A window took the input (its release may never reach the weapon): drop the press
+    if (!CurrentGameUI() || CurrentGameUI()->TopInputReceiver())
+        return;
+    // Hold actions (fire, hold aim) are replayed only while the key is still down: a lost release must not start
+    // an endless burst
+    const bool hold_action = m_input_buffer_cmd == kWPN_FIRE || !b_toggle_weapon_aim;
+    if (hold_action && !game_action_key_down(static_cast<EGameActions>(m_input_buffer_cmd)))
+        return;
+    Action(m_input_buffer_cmd, CMD_START);
+}
+
 bool CWeapon::Action(u16 cmd, u32 flags)
 {
     if (inherited::Action(cmd, flags))
+        return true;
+
+    if (BufferInput(cmd, flags))
         return true;
 
     switch (cmd)
@@ -3648,6 +3765,94 @@ static void make_hud_offset_matrix(Fmatrix& m, const Fvector& rot, const Fvector
     m.translate_over(offs);
 }
 
+// A27: what the camera ray hit must not raise the barrel: a living creature (no raise in front of an NPC), a passable
+// static material (bushes, nets: the HUD ray stops on them, the OGSR near-wall ray passes them) or nothing at all
+static bool nearwall_pose_ignores(const collide::rq_result& RQ)
+{
+    if (RQ.O)
+    {
+        CEntityAlive* alive = smart_cast<CEntityAlive*>(RQ.O);
+        return alive && alive->g_Alive();
+    }
+    if (RQ.element < 0)
+        return true;
+    const CDB::TRI* T = Level().ObjectSpace.GetStaticTris() + RQ.element;
+    const SGameMtl* mtl = GMLib.GetMaterialByIdx(T->material);
+    return mtl && mtl->Flags.is(SGameMtl::flPassable);
+}
+
+// A27 (plans/addons_gwd_wave/engine_a27_weapon_handling.md). Two HUD poses blended on top of the aim pose:
+// - near a wall: the barrel goes up as the camera ray (the same one GetHudFov uses) gets shorter than nearwall_dist_max;
+//   living creatures and passable materials do not count, nor the floor when looking steeply down (crouch);
+//   while the pose is on, GetHudFov does not shrink the HUD FOV (one "raise" only);
+// - on sprint: the weapon is lowered when it has no anm_idle_sprint of its own (with the animation it stays as before).
+// Both fade out while aiming and are off while the HUD tuner is open (it edits the raw hands offsets).
+bool CWeapon::NearWallPoseActive() const { return g_hud_nearwall_pose && m_nearwall_pose_on; }
+
+void CWeapon::UpdateHandlingPose(CActor* actor, Fmatrix& trans)
+{
+    // The factors move once per frame: the HUD may be updated more than once in a frame
+    const float dt = m_handling_pose_frame == Device.dwFrame ? 0.f : Device.fTimeDelta;
+    m_handling_pose_frame = Device.dwFrame;
+
+    const auto move_toward = [](float& value, float target, float step) {
+        if (value < target)
+            value = _min(value + step, target);
+        else if (value > target)
+            value = _max(value - step, target);
+    };
+
+    const bool view_owner = Level().CurrentViewEntity() == H_Parent();
+    const bool tuner = GamePersistent().GetHudTuner().is_active();
+    const bool aiming = IsZoomed() || IsSecondZoomed();
+
+    float sprint_target = 0.f;
+    if (g_hud_sprint_lower && view_owner && !tuner && !aiming && GetState() == eIdle &&
+        (actor->MovingState() & mcSprint) && !isHUDAnimationExist("anm_idle_sprint", true))
+        sprint_target = 1.f;
+    move_toward(m_sprint_lower_k, sprint_target, dt / _max(m_sprint_lower_time, EPS));
+
+    float wall_target = 0.f;
+    // looking steeply down (about 37 degrees and more) the ray meets the floor under the feet, not a wall
+    if (NearWallPoseActive() && view_owner && !tuner && m_nearwall_dist_max > m_nearwall_dist_min + EPS &&
+        Device.vCameraDirection.y > -0.6f)
+    {
+        const collide::rq_result& RQ = HUD().GetCurrentRayQuery();
+        if (RQ.range < m_nearwall_dist_max && !nearwall_pose_ignores(RQ))
+        {
+            const float dist = _max(RQ.range, m_nearwall_dist_min);
+            wall_target = 1.f - (dist - m_nearwall_dist_min) / (m_nearwall_dist_max - m_nearwall_dist_min);
+            clamp(wall_target, 0.f, 1.f);
+        }
+    }
+    // Ease-out: exponential approach, frame-rate independent. Starts as fast as the old linear move (1 / time per
+    // second) and slows down near the target, so the end of the raise / drop settles softly instead of snapping.
+    // ~95% of the way in 3 * m_nearwall_pose_time, snapped to the target once the rest is invisible.
+    if (dt > 0.f)
+    {
+        const float follow = 1.f - std::exp(-dt / _max(m_nearwall_pose_time, EPS));
+        m_nearwall_pose_k += (wall_target - m_nearwall_pose_k) * follow;
+        if (_abs(wall_target - m_nearwall_pose_k) < 0.001f)
+            m_nearwall_pose_k = wall_target;
+    }
+
+    // Aiming wins: both poses fade with the hip -> sight transition
+    const float aim = _max(m_zoom_params.m_fZoomRotationFactor, m_zoom_params.m_fSecondZoomRotationFactor);
+    const float free_k = 1.f - clampr(aim, 0.f, 1.f);
+    const float ks = m_sprint_lower_k * free_k;
+    const float kw = m_nearwall_pose_k * free_k;
+    if (ks <= EPS && kw <= EPS)
+        return;
+
+    Fvector offs, rot;
+    offs.mul(m_sprint_lower_hud_offset, ks).mad(m_nearwall_target_hud_offset, kw);
+    rot.mul(m_sprint_lower_hud_rotate, ks).mad(m_nearwall_target_hud_rotate, kw);
+
+    Fmatrix pose;
+    make_hud_offset_matrix(pose, rot, offs);
+    trans.mulB_43(pose);
+}
+
 void CWeapon::UpdateHudAdditional(Fmatrix& trans)
 {
     // Сбрасываем до любого из выходов ниже: поза покоя ЛЦУ читает это поле каждый кадр
@@ -3973,6 +4178,9 @@ void CWeapon::UpdateHudAdditional(Fmatrix& trans)
         gw_bodycam_motion::hud(pActor,this,trans);
         return;
     }
+
+    // A27: near-wall pose and sprint lowering, on top of the aim pose (they fade out while aiming)
+    UpdateHandlingPose(pActor, trans);
 
     //============= Подготавливаем общие переменные =============//
 
@@ -4596,6 +4804,9 @@ float CWeapon::GetHudFov()
         clamp(dist, m_nearwall_dist_min, m_nearwall_dist_max);
         float fDistanceMod =
             ((dist - m_nearwall_dist_min) / (m_nearwall_dist_max - m_nearwall_dist_min)); // 0.f ... 1.f
+        // A27: with the near-wall pose the barrel goes up instead: no second "raise" by the FOV
+        if (NearWallPoseActive())
+            fDistanceMod = 1.f;
 
         // База HUD FOV: консоль/секция weapon_hud, иначе hud_fov; сглаживание к целевому значению
         const float weaponHudTarget = GetWeaponHudBase();

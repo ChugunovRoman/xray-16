@@ -224,6 +224,9 @@ bool CWeapon::install_upgrade_addon(LPCSTR section, bool test)
 {
     bool result = false;
     // pcstr weapon_section = cNameSect().c_str();
+    const ALife::EWeaponAddonStatus prev_scope_status = m_eScopeStatus;
+    const ALife::EWeaponAddonStatus prev_silencer_status = m_eSilencerStatus;
+    const ALife::EWeaponAddonStatus prev_gl_status = m_eGrenadeLauncherStatus;
 
     // 0 - no addon // 1 - permanent // 2 - attachable
     int temp_int = (int)m_eScopeStatus;
@@ -327,5 +330,15 @@ bool CWeapon::install_upgrade_addon(LPCSTR section, bool test)
         }
     }
     result |= result2;
+
+    // The addon bones of the world model follow the statuses: an upgrade that changes them (a permanent silencer,
+    // a removed grenade launcher mount...) changes the look of the weapon and of its inventory icon
+    if (!test && (prev_scope_status != m_eScopeStatus || prev_silencer_status != m_eSilencerStatus ||
+        prev_gl_status != m_eGrenadeLauncherStatus))
+    {
+        if (smart_cast<IKinematics*>(Visual()))
+            UpdateAddonsVisibility();
+        InvalidateDynamicInventoryIcons();
+    }
     return result;
 }

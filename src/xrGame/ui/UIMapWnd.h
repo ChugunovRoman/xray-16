@@ -172,6 +172,9 @@ public:
     void MoveScrollH(float dx);
 
     void ActivatePropertiesBox(CUIWindow* w);
+    // Right click on an empty place of a level map: calls pda.map_empty_menu(level_name, x, z). true - a level map
+    // under the cursor got the click
+    bool ActivateEmptyMapMenu();
 
 public:
     CUICustomMap* m_tgtMap;
