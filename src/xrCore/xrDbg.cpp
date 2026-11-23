@@ -99,12 +99,17 @@ void xrDbg::InitSectionLists()
         // artefacts
         if (exist && xr_strcmp(value, "ARTEFACT") == 0)
             sections_map[ESectionTypeName::artefact].push_back(name.c_str());
-        // squad_npc
-        if (exist && xr_strcmp(value, "ON_OFF_S") == 0 && xr_strcmp(value, "monster_sim_squad") != 0)
-            sections_map[ESectionTypeName::squad_npc].push_back(name.c_str());
-        // squad_npc
-        if (exist && xr_strcmp(value, "ON_OFF_S") == 0 && xr_strcmp(value, "monster_sim_squad") == 0)
-            sections_map[ESectionTypeName::squad_npc].push_back(name.c_str());
+        // Squads: both kinds have class ON_OFF_S, a squad of mutants has a faction "monster..." (monster,
+        // monster_predatory_day, monster_zombied_night ...). The old code compared the class with
+        // "monster_sim_squad", so squad_mutant stayed empty and every squad went to squad_npc
+        if (exist && xr_strcmp(value, "ON_OFF_S") == 0)
+        {
+            pcstr faction{};
+            const bool is_mutant = section->line_exist("faction", &faction) && faction &&
+                strstr(faction, "monster") == faction;
+            sections_map[is_mutant ? ESectionTypeName::squad_mutant : ESectionTypeName::squad_npc].push_back(
+                name.c_str());
+        }
         // npc
         if (exist && xr_strcmp(value, "AI_STL_S") == 0)
             sections_map[ESectionTypeName::npc].push_back(name.c_str());

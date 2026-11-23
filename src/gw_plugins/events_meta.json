@@ -138,6 +138,14 @@
       ]
     },
     {
+      "id": "debug_spawner",
+      "title": "Отладочный спавнер (только с ключом -dbg)",
+      "scripts": [
+        "gw_spawner.script",
+        "ui_gw_spawner.script"
+      ]
+    },
+    {
       "id": "gw_eoc",
       "title": "Плагин gw_eoc: офлайн-симуляция (шлёт плагин, слушает Lua)",
       "scripts": [
@@ -1743,6 +1751,33 @@
       "when": "владелец смарта в состоянии плагина `gw_eoc` сменился: `sim_smart.set_owner` / `reset_owner` (решение `check_owner` тика смарта через `apply_owner`, шаг 0 тика — выходы прежнего `check_owner`, `fill_start_position` новой игры) записали поле `owning_faction` и передали владельца экспортом `gw_eoc.smart_owner_set`",
       "notes": "Синхронно внутри `set_owner` / `reset_owner`, после записи поля: подписчик видит новое `smart.owning_faction`. Не приходит при загрузке сейва, импорте старого сейва (`m_data.simulation.smart_owners`), новой игре и восстановлении поля на первом визите (`restore_owner`) — состояние восстанавливается, а не меняется. Тот же владелец — события нет. Подписчики мода — `ui_pda_factions_tab.script` (фракция-владелец — в список вкладки фракций ПДА) и `sim_smart.script` (зеркало `sim_smart.smart_owners` для сторонних аддонов; порядок подписчиков не гарантирован — внутри обработчика зеркало может быть ещё прежним). Новость о смене, `priorityReset` и `last_owner` — в `sim_smart.apply_owner`, не в подписчиках. План 44 (E10-а)",
       "emitter": "плагин `gw_eoc` (`smart_owners.cpp`)"
+    },
+    "gw_spawner_on_open": {
+      "section": "debug_spawner",
+      "args": [
+        "`LUA_REF` таблица `{tab, level_present, from_menu}`: `tab` — id открытой вкладки (`\"spawn\"`, `\"teleport\"`, `\"world\"`, вкладки аддонов), `level_present` — загружен ли уровень, `from_menu` — окно открыто поверх главного меню"
+      ],
+      "when": "открылось окно отладочного спавнера (клавиша действия «Открыть спавнер», консоль `gw_spawner`, `addons.spawner_open`); после включения паузы, если она выбрана в окне",
+      "notes": "Шлёт `ui_gw_spawner.script`. Спавнер есть только при запуске с `-dbg` (`IS_SPAWNER_ENABLED`): без ключа события не приходят. Таблица приходит только Lua-подписчикам в виде таблицы; для плагина это `LUA_REF`. План `plans/debug_spawner/plan.md`"
+    },
+    "gw_spawner_on_close": {
+      "section": "debug_spawner",
+      "args": [
+        "`LUA_REF` таблица `{tab, level_present, from_menu}`, как у `gw_spawner_on_open`; `tab` — вкладка, открытая в момент закрытия"
+      ],
+      "when": "окно отладочного спавнера закрылось (Esc, клавиша действия, кнопка закрытия, телепорт); пауза, поставленная окном, уже снята",
+      "notes": "Шлёт `ui_gw_spawner.script`. Только с `-dbg`"
+    },
+    "gw_spawner_on_spawn": {
+      "section": "debug_spawner",
+      "args": [
+        "`STRING` секция объекта",
+        "`INT` сколько объектов создано (может быть меньше запрошенного: спавн остановлен кнопкой «Стоп» или часть объектов не создалась)",
+        "`STRING` цель спавна: `\"inventory\"`, `\"feet\"`, `\"look\"`, `\"point\"` или `\"smart\"`",
+        "`LUA_REF` массив id созданных серверных объектов (у фантома пустой — он не серверный объект)"
+      ],
+      "when": "запрос спавна выполнен: все объекты созданы (сразу или очередью по кадрам) или очередь остановлена",
+      "notes": "Шлёт `gw_spawner.script` (окно спавнера и `addons.spawner_spawn`). Одно событие на запрос, а не на объект. Только с `-dbg`"
     }
   }
 }
