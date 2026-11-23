@@ -823,6 +823,7 @@ public:
     void models_Clear(bool b_complete) override;
     void AssetsSwitchBegin() override; // 10-location-packs.md
     void AssetsSwitchEnd() override;
+    void AssetsSwitchUiEnd() override; // ui_appearance_options: a live UI slot during a game
     bool model_Preload(LPCSTR name) override; // 36-spawn-model-load.md
     void model_PrefetchFiles(LPCSTR name, u32 source) override;
     bool model_PrefetchPending(LPCSTR name) override; // 50i-stage3-slow-disk-io.md

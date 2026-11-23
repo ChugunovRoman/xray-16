@@ -12,9 +12,15 @@
 //   files       = slots\main_menu\       ; its set: <addon>\<files>\gamedata\ (the default: slots\<slot>\)
 //   entry       = my_menu_main           ; Lua: <entry>.on_slot_active(slot, provider) in each Lua state it is active
 //   [slots_declare]
-//   my_menu.theme = st_my_menu_theme_slot[, save_bound][, restart]
-// The base is the provider "core" of every slot: nothing is mounted for it. The location packs are the providers of
-// the slot "world" (level_pack.h): the built-in pack is its base.
+//   my_menu.theme = st_my_menu_theme_slot[, save_bound][, restart][, live]
+// The base is the provider "core" of every slot: nothing is mounted for it (its preview: the key preview of the slot in
+// slots.ltx). The location packs are the providers of the slot "world" (level_pack.h): the built-in pack is its base.
+//
+// A slot with apply = live (the flag live of [slots_declare]) switches during a game too, without a restart of Lua
+// (plans/ui_appearance_options/plan.md): only the layer of the set changes and the UI is built again
+// (Device.seqUIReset - the HUD, the PDA, the inventory, the dialogs, the cursor, the fonts, the menu). A provider takes
+// part in it only when its set is UI only (configs\ui\, textures\ui\), it has no entry and its addon no plugin
+// (ProviderInfo::live_ok); else the switch waits for the main menu, as any other slot in a game.
 //
 // The content set (13-extension-model.md, 4.5): the layers of the file system over the game data, bottom up - the
 // common content of the addons (<addon>\gamedata\ of every working addon but the location packs, in the order of the
@@ -45,7 +51,7 @@ struct ProviderInfo
     xr_string id; // the addon id; "core" - the base (world: the id of the location pack)
     xr_string name; // string table id
     xr_string description; // string table id, may be empty
-    xr_string preview; // texture, may be empty
+    xr_string preview; // texture, may be empty (core: the key preview of the slot in slots.ltx)
     xr_string entry; // Lua module, may be empty
     // Lua module of its panel in the appearance dialog (ui_mm_appearance.script), in the common content of the
     // addon (so it is there while the provider is not chosen); may be empty
@@ -55,6 +61,9 @@ struct ProviderInfo
     xr_vector<xr_string> private_masks; // [private] of the addon
     u32 order = 0; // the place of its addon in the order of the addons: the order of the sets in the stack
     bool builtin = false; // core; world: the built-in pack
+    // Its set is UI only (configs\ui\, textures\ui\), no entry, no plugin: a slot with apply = live may switch to and
+    // from it during a game. core: true
+    bool live_ok = true;
 };
 
 struct SlotInfo
@@ -64,6 +73,7 @@ struct SlotInfo
     xr_string owner; // "core" - the base declared it, else the addon
     bool save_bound = false; // its provider comes with the save (world, world.weather, ...)
     bool restart = false; // a choice takes effect at the next start of the game only (fonts, cursor, intro)
+    bool live = false; // apply = live: switches during a game too (see the top)
     xr_vector<ProviderInfo> providers; // the base first
     size_t active = 0; // in providers
 
@@ -80,11 +90,20 @@ bool AddonFailed(pcstr addon_id);
 // -slot <slot>=<provider> of the command line (repeatable, the last one of a slot counts)
 bool CommandLineChoice(pcstr slot, xr_string& provider);
 
-// A switch of the provider of a slot in the main menu (Lua addon_slots.select, console slot_select): the choice goes
-// into appdata\addons.ltx [slots]; the switch runs at the next frame of the menu, then the Lua callbacks get `action`.
+// A switch of the provider of a slot (Lua addon_slots.select, console slot_select): the choice goes into
+// appdata\addons.ltx [slots].
+//  - a slot with apply = live whose old and new providers are live_ok: switches at the next frame, in a game and in
+//    the main menu alike, without a restart of Lua (ApplyLive; then Lua gw_slots.on_slots_live_applied(slot, provider,
+//    action, ok) in the same Lua state);
+//  - any other slot in the main menu without a game: the switch runs at the next frame of the menu (the content set is
+//    applied, Lua restarts), then the Lua callbacks get `action`;
+//  - any other slot during a game: it waits for the main menu (Deferred: the switch runs when the game is left for the
+//    main menu); a save-bound slot is refused.
 // A slot that takes effect after a restart only keeps the choice. world: as level_pack.switch (core - the built-in
-// pack). False: an unknown slot or provider, a provider that cannot work, a game is on.
+// pack). False: an unknown slot or provider, a provider that cannot work, a save-bound slot during a game.
 bool RequestSelect(pcstr slot, pcstr provider, pcstr action);
+// The provider chosen during a game that waits for the main menu (RequestSelect); "" - none
+pcstr Deferred(pcstr slot);
 // A rule of appdata\addons.ltx [conflicts] changed (console addon_file_winner): the content stack is built again at the
 // next frame of the main menu, as a switch of a slot (the same procedure; the Lua callbacks get `action`). False - a
 // game is on (the rule takes effect at the next build: a switch in the menu, the next start) or no slots (a server)
@@ -108,7 +127,9 @@ void ApplyStartupNow();
 // main menu) - deferred to the first frame of the menu, in its Lua state; OnFrame calls it. No-op otherwise
 void FinishStartupContentApplied();
 bool ApplyPending();
-// CGamePersistent::OnFrame through OnFrameLevelPacks: the switch asked for, in the main menu without a level
+// CGamePersistent::OnFrame through OnFrameLevelPacks: the switch asked for, in the main menu without a level; the
+// switches of the live slots asked for during a game (at the next frame of the game); the switches deferred during a
+// game (once the main menu is shown without a level for a couple of frames)
 void OnFrame();
 // The number of the content set: grows by one with each ApplyContentSet (the first mount of the start, a switch of
 // the pack or of a provider, a rebuild of the stack), 0 before the first one. An engine cache of the data of the

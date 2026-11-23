@@ -1496,6 +1496,16 @@ void CRender::AssetsSwitchEnd()
     if (Models)
         Models->BackgroundLoadPause(false);
 }
+
+// plans/ui_appearance_options/plan.md: only UI files changed (a live slot during a game) - the models and motions of
+// the level stay in their pools, the texture descriptions are read again, the background loads go on
+void CRender::AssetsSwitchUiEnd()
+{
+    OnAssetsChanged();
+    Resources->_AsyncTexturesBlock(false);
+    if (Models)
+        Models->BackgroundLoadPause(false);
+}
 bool CRender::model_Preload(LPCSTR name) { return Models->Preload(name); }
 void CRender::model_PrefetchFiles(LPCSTR name, u32 source) { Models->PrefetchFiles(name, source); }
 bool CRender::model_PrefetchPending(LPCSTR name) { return Models->PrefetchPending(name); } // 50i

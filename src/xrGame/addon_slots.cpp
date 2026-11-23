@@ -88,6 +88,32 @@ struct SlotRequest
 };
 SlotRequest g_slot_request;
 
+// plans/ui_appearance_options/plan.md, the switches asked for during a game (RequestSelect): those of the live slots
+// wait for the next frame of the game (ApplyLive), the others wait for the main menu (OnFrame moves them into
+// g_slot_request then)
+struct LiveRequest
+{
+    xr_string slot;
+    xr_string provider;
+    xr_string action;
+};
+xr_vector<LiveRequest> g_live_requests;
+xr_vector<std::pair<xr_string, xr_string>> g_slot_deferred; // slot -> provider
+// The frames in a row the main menu is shown without a level. The deferred switches go after kDeferredMenuFrames of
+// them: a load or a new game started from the menu of a game leaves no such frames, the player who left the game for
+// the main menu does
+u32 g_menu_idle_frames = 0;
+constexpr u32 kDeferredMenuFrames = 2;
+
+// A new choice for the slot during a game: what was asked for it before goes
+void ForgetInGameRequests(const xr_string& slot)
+{
+    g_live_requests.erase(std::remove_if(g_live_requests.begin(), g_live_requests.end(),
+        [&slot](const LiveRequest& request) { return request.slot == slot; }), g_live_requests.end());
+    g_slot_deferred.erase(std::remove_if(g_slot_deferred.begin(), g_slot_deferred.end(),
+        [&slot](const std::pair<xr_string, xr_string>& item) { return item.first == slot; }), g_slot_deferred.end());
+}
+
 xr_string SlotLower(xr_string text)
 {
     std::transform(text.begin(), text.end(), text.begin(), [](char c) {
@@ -172,8 +198,8 @@ SlotInfo MakeSlot(const xr_string& id, const xr_string& owner)
     return slot;
 }
 
-// configs\misc\slots\slots.ltx: [<slot>] name = <string id>, apply = menu | restart, save_bound = true | false.
-// Read before anything is mounted: the file of the base, not of an addon.
+// configs\misc\slots\slots.ltx: [<slot>] name = <string id>, apply = menu | restart | live, save_bound = true | false,
+// preview = <texture of the base (core)>. Read before anything is mounted: the file of the base, not of an addon.
 void ReadBaseSlots()
 {
     string_path file_name;
@@ -204,20 +230,32 @@ void ReadBaseSlots()
             const xr_string apply = SlotLower(ini.r_string(sect, "apply"));
             if (apply == "restart")
                 slot.restart = true;
+            else if (apply == "live")
+                slot.live = true;
             else if (apply != "menu")
-                Msg("~ [slots] %s: [%s] apply = %s (menu, restart), taken as menu", kSlotCatalog, sect, apply.c_str());
+                Msg("~ [slots] %s: [%s] apply = %s (menu, restart, live), taken as menu", kSlotCatalog, sect,
+                    apply.c_str());
         }
-        if (slot.save_bound && slot.restart)
+        // The preview of the base in the options window (ui_mm_opt_appearance.script)
+        if (ini.line_exist(sect, "preview"))
         {
-            Msg("~ [slots] %s: [%s] save_bound with apply = restart is not supported, taken as menu", kSlotCatalog,
-                sect);
+            const pcstr preview = ini.r_string(sect, "preview");
+            if (preview && preview[0])
+                slot.providers.front().preview = preview;
+        }
+        if (slot.save_bound && (slot.restart || slot.live))
+        {
+            Msg("~ [slots] %s: [%s] save_bound with apply = %s is not supported, taken as menu", kSlotCatalog, sect,
+                slot.restart ? "restart" : "live");
             slot.restart = false;
+            slot.live = false;
         }
         g_slot_list.push_back(std::move(slot));
     }
 }
 
-// [slots_declare] <addon id>.<name> = <string id>[, save_bound][, restart] (13-extension-model.md 4.3, 7)
+// [slots_declare] <addon id>.<name> = <string id>[, save_bound][, restart][, live] (13-extension-model.md 4.3, 7;
+// live - plans/ui_appearance_options/plan.md)
 void DeclareAddonSlot(const addons::AddonInfo& addon, const xr_string& key, const xr_string& value)
 {
     const xr_string id = SlotLower(SlotTrim(key));
@@ -254,19 +292,28 @@ void DeclareAddonSlot(const addons::AddonInfo& addon, const xr_string& key, cons
             slot.save_bound = true;
         else if (flag == "restart")
             slot.restart = true;
+        else if (flag == "live")
+            slot.live = true;
         else if (!flag.empty())
-            Msg("~ [addon:%s] [slots_declare] %s: unknown flag '%s' (save_bound, restart), ignored", addon.id.c_str(),
-                id.c_str(), token.c_str());
+            Msg("~ [addon:%s] [slots_declare] %s: unknown flag '%s' (save_bound, restart, live), ignored",
+                addon.id.c_str(), id.c_str(), token.c_str());
     }
-    if (slot.save_bound && slot.restart)
+    if (slot.save_bound && (slot.restart || slot.live))
     {
         // A save would ask for a provider that cannot be switched to before the load
-        Msg("~ [addon:%s] [slots_declare] %s: save_bound and restart together are not supported, restart is ignored",
+        Msg("~ [addon:%s] [slots_declare] %s: save_bound with restart or live is not supported, they are ignored",
             addon.id.c_str(), id.c_str());
         slot.restart = false;
+        slot.live = false;
     }
-    Msg("* [slots] %s declared by addon '%s'%s%s", id.c_str(), addon.id.c_str(), slot.save_bound ? ", save-bound" : "",
-        slot.restart ? ", after a restart" : "");
+    if (slot.restart && slot.live)
+    {
+        Msg("~ [addon:%s] [slots_declare] %s: restart and live together, live is ignored", addon.id.c_str(),
+            id.c_str());
+        slot.live = false;
+    }
+    Msg("* [slots] %s declared by addon '%s'%s%s%s", id.c_str(), addon.id.c_str(),
+        slot.save_bound ? ", save-bound" : "", slot.restart ? ", after a restart" : "", slot.live ? ", live" : "");
     g_slot_list.push_back(std::move(slot));
 }
 
@@ -380,6 +427,40 @@ bool SlotFilesValid(const xr_string& files)
     return true;
 }
 
+// plans/ui_appearance_options/plan.md: the set of a provider is UI only (ProviderInfo::live_ok) - every file of
+// `folder` (a gamedata\ of the addon, UTF-8, the trailing separator) lies under configs\ui\, textures\ui\ or
+// textures\map\ (the maps of the HUD and the PDA), in any case: nothing a switch during a game cannot read again (the
+// scripts, the other configs, the strings, models, sounds). `offender` - the first file that is not
+bool SlotSetIsUiOnly(const xr_string& folder, xr_string& offender)
+{
+    static constexpr pcstr kUiFolders[] = { "configs\\ui\\", "textures\\ui\\", "textures\\map\\" };
+    const std::filesystem::path root = SlotUtf8Path(folder);
+    std::error_code error;
+    std::filesystem::recursive_directory_iterator it(root, error);
+    for (const std::filesystem::recursive_directory_iterator end{}; !error && it != end; it.increment(error))
+    {
+        std::error_code type_error;
+        if (!it->is_regular_file(type_error))
+            continue;
+        xr_string relative = SlotLower(addons::PathToUtf8(it->path().lexically_relative(root)));
+        std::replace(relative.begin(), relative.end(), '/', '\\');
+        const bool ui = std::any_of(std::begin(kUiFolders), std::end(kUiFolders),
+            [&relative](pcstr prefix) { return relative.compare(0, xr_strlen(prefix), prefix) == 0; });
+        if (!ui)
+        {
+            offender = relative;
+            return false;
+        }
+    }
+    if (error)
+    {
+        // Not read to the end: not known to be UI only
+        offender = "the folder is not read: " + xr_string(error.message().c_str());
+        return false;
+    }
+    return true;
+}
+
 // [slot.<slot>] of a working addon; false - it is not a provider (the reason in the log)
 bool AddProvider(const addons::AddonInfo& addon, u32 order, const addons::AddonInfo::SlotSection& section)
 {
@@ -455,6 +536,26 @@ bool AddProvider(const addons::AddonInfo& addon, u32 order, const addons::AddonI
         Msg("~ [addon:%s] [slot.%s]: no folder %sgamedata, the provider brings no files", addon.id.c_str(),
             slot->id.c_str(), files.c_str());
 
+    // plans/ui_appearance_options/plan.md: a live slot switches to and from it during a game only when nothing but UI
+    // files changes - no Lua entry (it runs in a new Lua state only), no plugin, no file outside of the UI folders
+    if (slot->live)
+    {
+        xr_string offender;
+        if (!provider.entry.empty())
+            offender = "[slot.*] entry";
+        else if (!addon.plugin.empty())
+            offender = "a plugin";
+        // The Lua part of an addon without common content runs only while its provider is active (a new Lua state,
+        // addon_lua_entry.cpp): a switch without a restart of Lua would neither load nor unload it
+        else if (!addon.lua_entry.empty() && !std::filesystem::is_directory(SlotUtf8Path(addon.dir) / "gamedata", error))
+            offender = "[lua] entry";
+        else if (!provider.folder.empty())
+            SlotSetIsUiOnly(provider.folder, offender);
+        provider.live_ok = offender.empty();
+        if (!provider.live_ok)
+            Msg("~ [addon:%s] [slot.%s]: the set is not UI only (%s), it switches in the main menu only, not during a "
+                "game", addon.id.c_str(), slot->id.c_str(), offender.c_str());
+    }
     slot->providers.push_back(std::move(provider));
     return true;
 }
@@ -928,6 +1029,142 @@ void ApplyRequest(const SlotRequest& request)
         Msg("! [level_pack] Lua function ui_main_menu.on_level_pack_applied not found, '%s' is not done",
             request.action.c_str());
 }
+
+// plans/ui_appearance_options/plan.md: the switches of the live slots asked for during a game (RequestSelect). The
+// start of a frame of a game (CGamePersistent::OnFrame): no Lua and no plugin on the stack. Only the layers change (the
+// stack above the first changed layer is mounted again: the same files but these sets); the configs, the strings and
+// the Lua state stay - a live_ok set has no file they read. Then the UI is built again (Device.seqUIReset: UICore - the
+// texture descriptions of ui and the colors, the HUD with the minimap, the PDA, the inventory, the dialogs, the map
+// spots, the scopes, the cursor, the fonts, the main menu). A texture something still holds (a window of Lua) keeps its
+// old picture until it is released: gw_slots.on_slots_live_applied tells Lua to build its windows again.
+void ApplyLive()
+{
+    const xr_vector<LiveRequest> requests = std::move(g_live_requests);
+    g_live_requests.clear();
+    CTimer timer;
+    timer.Start();
+
+    xr_vector<size_t> target(g_slot_list.size());
+    for (size_t i = 0; i < g_slot_list.size(); ++i)
+        target[i] = g_slot_list[i].active;
+    for (const LiveRequest& request : requests)
+    {
+        const size_t index = SlotIndex(request.slot);
+        if (index == size_t(-1))
+            continue;
+        const SlotInfo& slot = g_slot_list[index];
+        const ProviderInfo* provider = slot.find(request.provider.c_str());
+        if (!provider || SlotAddonFailed(provider->id))
+            continue;
+        if (!slot.live || !provider->live_ok || !slot.active_provider().live_ok)
+        {
+            // RequestSelect checked it; a guard: the switch waits for the main menu then
+            Msg("~ [slots] %s = %s: cannot switch during a game, it waits for the main menu", slot.id.c_str(),
+                provider->id.c_str());
+            g_slot_deferred.emplace_back(slot.id, provider->id);
+            continue;
+        }
+        target[index] = size_t(provider - slot.providers.data());
+    }
+
+    bool changes = false;
+    for (size_t i = 0; i < g_slot_list.size(); ++i)
+    {
+        if (target[i] == g_slot_list[i].active)
+            continue;
+        changes = true;
+        Msg("* [slots] live: %s '%s' -> '%s'", g_slot_list[i].id.c_str(), g_slot_list[i].active_provider().id.c_str(),
+            g_slot_list[i].providers[target[i]].id.c_str());
+    }
+    if (changes)
+    {
+        // The readers of the index of the file system on other threads stop while the layers change (a reader keeps a
+        // pointer to an entry; SyncContentLayers mounts again every layer above the first changed one - the merged
+        // layer and the location pack too): the map of smart terrains (its data already read stays - the pack is the
+        // same), the sound prefetch, the background loads of textures and models
+        CSpawnSmartTerrainMapDataSource::ShutdownSharedLoading();
+        if (GEnv.Sound)
+            GEnv.Sound->prefetch_stop();
+        GEnv.Render->AssetsSwitchBegin();
+        const xr_vector<size_t> before = [] {
+            xr_vector<size_t> active(g_slot_list.size());
+            for (size_t i = 0; i < g_slot_list.size(); ++i)
+                active[i] = g_slot_list[i].active;
+            return active;
+        }();
+        xr_vector<addons::ContentLayer> desired;
+        BuildContentLayers(ActiveLevelPack(), target, desired);
+        xr_vector<xr_string> failed_groups;
+        addons::SyncContentLayers(desired, failed_groups);
+        // A layer that is not one of the switched sets did not mount again (the pack, its writable folder, the common
+        // content of an addon): the game must not go on without it - the stack goes back to what it was, the switches
+        // wait for the main menu (the full procedure, ApplyContentSet)
+        bool foreign_failed = false;
+        for (const xr_string& group : failed_groups)
+        {
+            bool own = false;
+            for (size_t i = 0; i < g_slot_list.size() && !own; ++i)
+                own = target[i] != before[i] && group == SlotLayerId(g_slot_list[i], g_slot_list[i].providers[target[i]]);
+            if (!own)
+            {
+                Msg("! [slots] live: the layer group '%s' did not mount again, the switch is undone", group.c_str());
+                foreign_failed = true;
+            }
+        }
+        if (foreign_failed)
+        {
+            BuildContentLayers(ActiveLevelPack(), before, desired);
+            failed_groups.clear();
+            addons::SyncContentLayers(desired, failed_groups);
+            for (const xr_string& group : failed_groups)
+                Msg("! [slots] live: the layer group '%s' does not mount after the undo either", group.c_str());
+            for (size_t i = 0; i < g_slot_list.size(); ++i)
+            {
+                if (target[i] != before[i])
+                    g_slot_deferred.emplace_back(g_slot_list[i].id, g_slot_list[i].providers[target[i]].id);
+            }
+            target = before;
+        }
+        GEnv.Render->AssetsSwitchUiEnd();
+        for (size_t i = 0; i < g_slot_list.size(); ++i)
+        {
+            SlotInfo& slot = g_slot_list[i];
+            if (target[i] == slot.active)
+                continue;
+            const ProviderInfo& provider = slot.providers[target[i]];
+            if (!provider.folder.empty() &&
+                std::find(failed_groups.begin(), failed_groups.end(), SlotLayerId(slot, provider)) != failed_groups.end())
+            {
+                // The set did not mount (the reason is above): the base serves the slot in this run, the choice stays
+                Msg("! [slots] live: the set of '%s' (%s) is not mounted, %s is active", provider.id.c_str(),
+                    slot.id.c_str(), kCoreProvider);
+                target[i] = 0;
+            }
+            slot.active = target[i];
+        }
+        // The map of smart terrains goes on (a no-op when its data is read already)
+        CSpawnSmartTerrainMapDataSource::StartSharedLoadingWhenIdle("all");
+        ++g_content_generation; // the caches of the UI that compare it read again (map_spots.xml)
+        addons::LogContentConflicts();
+        // The UI of the new files (as console ui_restart): the main menu is rebuilt at its next frame
+        // (CMainMenu::OnUIReset - Lua runs there), the HUD of the game right now
+        if (!foreign_failed)
+            Device.seqUIReset.Process();
+        Msg("* [slots] live switch %s, %.2f sec", foreign_failed ? "undone" : "applied", timer.GetElapsed_sec());
+    }
+
+    for (const LiveRequest& request : requests)
+    {
+        const SlotInfo* slot = FindSlot(request.slot.c_str());
+        const bool ok = slot && 0 == xr_stricmp(slot->active_provider().id.c_str(), request.provider.c_str());
+        if (addons::CallLuaProtected("gw_slots.on_slots_live_applied",
+                { request.slot.c_str(), request.provider.c_str(), request.action.c_str(), ok }) ==
+            addons::ELuaCall::NotFound)
+        {
+            Msg("~ [slots] Lua function gw_slots.on_slots_live_applied not found");
+        }
+    }
+}
 } // namespace
 
 void FinishStartupContentApplied()
@@ -1144,9 +1381,11 @@ bool RequestSelect(pcstr slot_id, pcstr provider_id, pcstr action)
             provider->id.c_str());
         return false;
     }
-    if (g_pGameLevel)
+    // plans/ui_appearance_options/plan.md: a slot bound to the save switches with a save only
+    if (g_pGameLevel && slot->save_bound)
     {
-        Msg("! [slots] select %s = %s: only in the main menu, without a game", slot->id.c_str(), provider->id.c_str());
+        Msg("! [slots] select %s = %s: a slot bound to the save, only in the main menu, without a game", slot->id.c_str(),
+            provider->id.c_str());
         return false;
     }
     // The choice of the next start (the default of a new game for a slot bound to the save); the launcher sees it
@@ -1154,6 +1393,8 @@ bool RequestSelect(pcstr slot_id, pcstr provider_id, pcstr action)
     if (!saved)
         Msg("! [slots] select %s = %s: appdata/addons.ltx is not written (see above): the next start keeps its choice",
             slot->id.c_str(), provider->id.c_str());
+    // A new choice replaces what was asked for the slot before (a live switch, a switch deferred during a game)
+    ForgetInGameRequests(slot->id);
     if (slot->restart)
     {
         if (!saved)
@@ -1161,10 +1402,46 @@ bool RequestSelect(pcstr slot_id, pcstr provider_id, pcstr action)
         Msg("- [slots] %s = %s: takes effect at the next start of the game", slot->id.c_str(), provider->id.c_str());
         return true;
     }
+    // A live slot whose old and new sets are UI only: the UI files change and the UI is built again, without a restart
+    // of Lua - in a game and in the main menu alike (ApplyLive at the next frame)
+    if (slot->live && provider->live_ok && slot->active_provider().live_ok)
+    {
+        g_slot_request.providers.erase(std::remove_if(g_slot_request.providers.begin(), g_slot_request.providers.end(),
+            [slot](const std::pair<xr_string, xr_string>& item) { return item.first == slot->id; }),
+            g_slot_request.providers.end());
+        if (provider == &slot->active_provider())
+            return true; // back to the active one: nothing to switch
+        g_live_requests.push_back({ slot->id, provider->id, action ? xr_string(action) : xr_string() });
+        Msg("- [slots] %s = %s: switches at the next frame", slot->id.c_str(), provider->id.c_str());
+        return true;
+    }
+    if (g_pGameLevel)
+    {
+        if (provider == &slot->active_provider())
+            return true; // back to the active one: nothing to switch
+        g_slot_deferred.emplace_back(slot->id, provider->id);
+        Msg("- [slots] %s = %s: takes effect when the game is left for the main menu", slot->id.c_str(),
+            provider->id.c_str());
+        return true;
+    }
+    Msg("- [slots] %s = %s: switches at the next frame of the main menu", slot->id.c_str(), provider->id.c_str());
     QueueProvider(slot->id, provider->id);
     QueueAction(action);
     g_slot_request.pending = true;
     return true;
+}
+
+pcstr Deferred(pcstr slot_id)
+{
+    const SlotInfo* slot = FindSlot(slot_id);
+    if (!slot)
+        return "";
+    for (const auto& [id, provider] : g_slot_deferred)
+    {
+        if (id == slot->id)
+            return provider.c_str();
+    }
+    return "";
 }
 
 bool RequestRebuild(pcstr action)
@@ -1277,18 +1554,47 @@ u32 ContentGeneration() { return g_content_generation; }
 
 void OnFrame()
 {
-    if (!g_notification_pending && !g_slot_request.pending)
+    // plans/ui_appearance_options/plan.md: the switches of the live slots of a game, at the start of its next frame
+    if (g_pGameLevel)
+    {
+        g_menu_idle_frames = 0;
+        if (!g_live_requests.empty() && !Device.dwPrecacheFrame)
+            ApplyLive();
         return;
-    if (g_pGameLevel || Device.dwPrecacheFrame || !MainMenu() || !MainMenu()->IsActive())
+    }
+    if (Device.dwPrecacheFrame || !MainMenu() || !MainMenu()->IsActive())
+    {
+        g_menu_idle_frames = 0;
         return; // later: a level is loading or unloading, the menu is not shown yet
+    }
+    if (g_menu_idle_frames < kDeferredMenuFrames)
+        ++g_menu_idle_frames;
     // 50z1-startup-addon-content.md: the notifications of the early mount of the start, in the Lua state of the menu
-    // (PendingNotification) - before a request of the menu, which notifies on its own
+    // (PendingNotification) - before a request of the menu, which notifies on its own. No-op without them
     FinishStartupContentApplied();
-    if (!g_slot_request.pending)
-        return;
-    const SlotRequest request = g_slot_request;
-    g_slot_request = {};
-    ApplyRequest(request);
+    // The switches chosen during the game: the player is in the main menu now. As a switch of the menu (the same
+    // procedure), without an action: no window of the menu waits for them
+    if (!g_slot_deferred.empty() && g_menu_idle_frames >= kDeferredMenuFrames)
+    {
+        for (const auto& [slot, provider] : g_slot_deferred)
+        {
+            Msg("- [slots] %s = %s: the switch chosen during the game", slot.c_str(), provider.c_str());
+            QueueProvider(slot, provider);
+        }
+        g_slot_deferred.clear();
+        g_slot_request.pending = true;
+    }
+    if (g_slot_request.pending)
+    {
+        const SlotRequest request = g_slot_request;
+        g_slot_request = {};
+        ApplyRequest(request);
+        return; // the live switches (if any) at the next frame, in the new Lua state
+    }
+    // The live switches asked for in the menu (or in the game just left): the same procedure as in a game, the menu is
+    // rebuilt by CMainMenu::OnUIReset
+    if (!g_live_requests.empty())
+        ApplyLive();
 }
 
 xr_string NextStartProvider(const SlotInfo& slot)
@@ -1327,7 +1633,8 @@ void PrintSlots()
         }
         Msg("-   %-24s %s%s%s: %s", slot.id.c_str(), slot.owner == kCoreProvider ? "" : "(addon ",
             slot.owner == kCoreProvider ? "" : (slot.owner + ") ").c_str(),
-            slot.save_bound ? "save-bound" : slot.restart ? "after a restart" : "in the menu", line.c_str());
+            slot.save_bound ? "save-bound" : slot.restart ? "after a restart" : slot.live ? "live" : "in the menu",
+            line.c_str());
     }
 }
 } // namespace gw::slots

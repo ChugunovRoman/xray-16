@@ -118,10 +118,12 @@ void CSavedGameWrapper::script_register(lua_State* luaState)
     // Slots (plans/addons_api_support/13-extension-model.md, section 4). The Lua facade is gw_slots.script.
     module(luaState, "addon_slots")
     [
-        // list(): { [slot] = {id, name, owner, save_bound, restart, active, chosen, providers = { {id, name,
-        // description, preview, entry, panel, version, builtin, active}, ... }}, ... } - name / description are string
-        // table ids; chosen - the provider of the next start (it differs from active for a slot taking effect after
-        // a restart)
+        // list(): { [slot] = {id, name, owner, save_bound, restart, live, active, chosen, deferred, providers = { {id,
+        // name, description, preview, entry, panel, version, builtin, active, live_ok}, ... }}, ... } - name /
+        // description are string table ids; chosen - the provider of the next start (it differs from active for a slot
+        // taking effect after a restart); live - the slot switches during a game too (apply = live), live_ok - the
+        // provider takes part in it (its set is UI only); deferred - the provider chosen during a game that waits for
+        // the main menu, "" - none (plans/ui_appearance_options/plan.md); preview of core - the key preview of slots.ltx
         def("list", +[](lua_State* L) -> luabind::object
         {
             luabind::object result = luabind::newtable(L);
@@ -133,8 +135,10 @@ void CSavedGameWrapper::script_register(lua_State* luaState)
                 item["owner"] = slot.owner.c_str();
                 item["save_bound"] = slot.save_bound;
                 item["restart"] = slot.restart;
+                item["live"] = slot.live;
                 item["active"] = slot.active_provider().id.c_str();
                 item["chosen"] = gw::slots::NextStartProvider(slot).c_str();
+                item["deferred"] = gw::slots::Deferred(slot.id.c_str());
                 luabind::object providers = luabind::newtable(L);
                 int index = 0;
                 for (const gw::slots::ProviderInfo& provider : slot.providers)
@@ -149,6 +153,7 @@ void CSavedGameWrapper::script_register(lua_State* luaState)
                     entry["version"] = provider.version.c_str();
                     entry["builtin"] = provider.builtin;
                     entry["active"] = &provider == &slot.active_provider();
+                    entry["live_ok"] = provider.live_ok;
                     providers[++index] = entry;
                 }
                 item["providers"] = providers;
@@ -162,11 +167,15 @@ void CSavedGameWrapper::script_register(lua_State* luaState)
             const gw::slots::SlotInfo* info = gw::slots::FindSlot(slot);
             return info ? info->active_provider().id.c_str() : "";
         }),
-        // select(slot, provider, action): at the next frame of the main menu (a slot taking effect after a restart:
-        // only the choice); then gw_slots.on_slots_applied(action, ok) in the new Lua state. false - an unknown slot
-        // or provider, a provider that cannot work, a game is on
+        // select(slot, provider, action): in the main menu - at its next frame (a slot taking effect after a restart:
+        // only the choice), then gw_slots.on_slots_applied(action, ok) in the new Lua state; during a game - a live
+        // slot at the next frame (gw_slots.on_slots_live_applied(slot, provider, action, ok), the same Lua state), any
+        // other one when the game is left for the main menu (deferred). false - an unknown slot or provider, a provider
+        // that cannot work, a slot bound to the save during a game
         def("select", &gw::slots::RequestSelect),
         def("pending", &gw::slots::ApplyPending),
+        // deferred(slot): the provider chosen during a game that waits for the main menu, "" - none
+        def("deferred", &gw::slots::Deferred),
         // conflicts(): { {file, winner, winner_layer, winner_addon, resolved_by, note, addons = {...}, layers = {...}},
         // ... } - the files several addons give (console addon_conflicts, file_conflicts of addons_report.json):
         //  - winner, winner_layer - the layer that serves the file ("base" - none of them; "none" - no file now);

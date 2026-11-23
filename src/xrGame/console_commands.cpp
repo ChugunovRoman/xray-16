@@ -2336,8 +2336,9 @@ public:
             gw::slots::PrintSlots();
             return;
         }
+        // When it switches is up to the slot and the moment (the main menu, a game; a live slot; addon_slots.h)
         if (gw::slots::RequestSelect(slot, provider, ""))
-            Msg("- [slots] %s = %s: at the next frame of the main menu", slot, provider);
+            Msg("- [slots] %s = %s: asked (when it takes effect - the line above)", slot, provider);
     }
 };
 

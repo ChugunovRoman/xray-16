@@ -654,6 +654,10 @@ public:
     // motions), the texture descriptions are read again, the background loads go on.
     virtual void AssetsSwitchBegin() {}
     virtual void AssetsSwitchEnd() {}
+    // plans/ui_appearance_options/plan.md: the end of a switch of UI files during a game (a live slot,
+    // addon_slots.cpp ApplyLive) - the texture descriptions are read again, the background loads go on; the pools of
+    // models and motions stay (a level uses them). Pairs with AssetsSwitchBegin
+    virtual void AssetsSwitchUiEnd() {}
 
     virtual void PreviewScene_Initialize() {}
     virtual void PreviewScene_Shutdown() {}
