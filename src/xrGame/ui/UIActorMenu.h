@@ -381,7 +381,9 @@ protected:
     void UpdateButtonsLayout();
 
     // inventory
-    bool ToBag(CUICellItem* itm, bool b_use_cursor_pos, bool with_all_childs);
+    // ask_addons: an action of the player (drag, double click, the item menu) - asks actor_on_before_item_to_ruck;
+    // false - a move made by the window itself (an item pushed out of its slot by another one)
+    bool ToBag(CUICellItem* itm, bool b_use_cursor_pos, bool with_all_childs, bool ask_addons = false);
     bool TryUseItem(CUICellItem* cell_itm);
     bool ToQuickSlot(CUICellItem* itm);
 

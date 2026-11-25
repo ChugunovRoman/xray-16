@@ -853,7 +853,7 @@ bool CUIActorMenu::ToSlot(CUICellItem* itm, bool force_place, u16 slot_id)
     }
 }
 
-bool CUIActorMenu::ToBag(CUICellItem* itm, bool b_use_cursor_pos, bool with_all_childs)
+bool CUIActorMenu::ToBag(CUICellItem* itm, bool b_use_cursor_pos, bool with_all_childs, bool ask_addons)
 {
     PIItem iitem = (PIItem)itm->m_pData;
 
@@ -878,6 +878,23 @@ bool CUIActorMenu::ToBag(CUICellItem* itm, bool b_use_cursor_pos, bool with_all_
 
     if (m_pActorInvOwner->inventory().CanPutInRuck(iitem) || (b_already && (new_owner != old_owner)))
     {
+        // actor_on_before_item_to_ruck (plans/addon_inventory_volume): an item comes into the ruck of the actor from
+        // outside it. The top item is asked first (refused - nothing moves); a stacked one is asked right before it
+        // moves (RemoveItem / PopChild swap the data of the cells, so the order of the moved items is not the order of
+        // Child(k)); the stack moves up to the first refused one
+        const bool ask = ask_addons && !b_already;
+        pcstr source = nullptr;
+        if (ask)
+        {
+            CInventory& inv = m_pActorInvOwner->inventory();
+            source = from_partner ? "npc" :
+                !b_own_item       ? (m_pInvBox ? "box" : "body") :
+                inv.InBelt(iitem) ? "belt" :
+                                    "slot";
+            if (!gw::addons::objevents::ActorBeforeItemToRuck(&iitem->object(), source))
+                return false;
+        }
+
         [[maybe_unused]] bool result = b_already || !b_own_item || m_pActorInvOwner->inventory().Ruck(iitem);
         VERIFY(result);
 
@@ -889,6 +906,8 @@ bool CUIActorMenu::ToBag(CUICellItem* itm, bool b_use_cursor_pos, bool with_all_
                 CUICellItem* inv_cell_item = itm->Child(0);
 
                 PIItem iitem2 = (PIItem)inv_cell_item->m_pData;
+                if (ask && !gw::addons::objevents::ActorBeforeItemToRuck(&iitem2->object(), source))
+                    break;
                 [[maybe_unused]] bool result2 = b_already || !b_own_item || m_pActorInvOwner->inventory().Ruck(iitem2);
                 VERIFY(result2);
 
@@ -1765,7 +1784,7 @@ void CUIActorMenu::ProcessPropertiesBoxClicked(CUIWindow* w, void* d)
         if (IsPartnerEquipItem(item))
             ToPartnerRuck(cell_item, false, false, true);
         else
-            ToBag(cell_item, false, false);
+            ToBag(cell_item, false, false, true);
         break;
     case INVENTORY_DONATE_ACTION: DonateCurrentItem(cell_item); break;
     case INVENTORY_SELL_ITEM: ToActorTrade(cell_item, false, false); break;

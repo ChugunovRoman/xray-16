@@ -177,6 +177,11 @@ void ItemUpgrade(const CGameObject* item, pcstr upgrade);
 // cancels. Script drops and transfers (drop_item, transfer_item) do not ask.
 bool ActorBeforeItemTake(const CGameObject* item);
 bool ActorBeforeItemDrop(const CGameObject* item);
+// actor_on_before_item_to_ruck(item, source) -> bool: the player moves an item into the ruck of the actor in the
+// inventory window - from a corpse / partner ("body"), a box ("box"), the equipment of a partner ("npc"), an own slot
+// ("slot") or the belt ("belt"); "Take all" asks for every item. false: the item stays where it is. Moves made by the
+// window itself (a slot item pushed out by another one), trade and scripts do not ask.
+bool ActorBeforeItemToRuck(const CGameObject* item, pcstr source);
 // news_on_before_show(caption, text, icon, show_ms, type) -> bool: CActor::AddGameNews (Lua give_game_news, plugin
 // news_send, a deferred news when its time comes); type: GAME_NEWS_DATA::eNewsType (0 news, 1 a line of a talk).
 // false: the news is not shown and not kept in the PDA log.

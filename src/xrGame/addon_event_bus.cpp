@@ -204,6 +204,8 @@ constexpr LuaResultBinding kLuaResultBindings[] = {
     { "actor_on_before_trade_deal", 6, "ret_value" },
     { "actor_on_before_item_take", 2, "ret_value" },
     { "actor_on_before_item_drop", 2, "ret_value" },
+    // plans/addon_inventory_volume: the inventory window moves an item into the ruck of the actor (item, source, flags)
+    { "actor_on_before_item_to_ruck", 3, "ret_value" },
     { "news_on_before_show", 6, "ret_value" },
     // engine gaps P11: sent by surge_manager.notify_before_start (Lua): kind, manual, flags
     { "surge_on_before_start", 3, "ret_value" },

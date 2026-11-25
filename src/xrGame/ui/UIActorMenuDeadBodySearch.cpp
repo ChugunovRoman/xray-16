@@ -20,6 +20,7 @@
 #include "Level.h"
 #include "script_game_object.h"
 #include "xrScriptEngine/script_engine.hpp"
+#include "addon_object_events.h"
 
 void move_item_from_to(u16 from_id, u16 to_id, u16 what_id)
 {
@@ -561,19 +562,28 @@ void CUIActorMenu::TakeAllFromPartner(CUIWindow* w, void* d)
         return;
     }
 
+    // actor_on_before_item_to_ruck (plans/addon_inventory_volume): asked for every item; a refused one stays with the
+    // partner, and the lists are refilled from the inventories after the moves arrive
+    const pcstr source = m_pEquipOwner ? "npc" : "body";
+    bool refused = false;
+    const auto take = [&](PIItem it) {
+        if (gw::addons::objevents::ActorBeforeItemToRuck(&it->object(), source))
+            move_item_check(it, m_pPartnerInvOwner, m_pActorInvOwner, false);
+        else
+            refused = true;
+    };
+
     u32 const cnt = m_pLists[eSearchLootBagList]->ItemsCount();
     for (u32 i = 0; i < cnt; ++i)
     {
         CUICellItem* ci = m_pLists[eSearchLootBagList]->GetItemIdx(i);
         for (u32 j = 0; j < ci->ChildsCount(); ++j)
-        {
-            PIItem j_item = (PIItem)(ci->Child(j)->m_pData);
-            move_item_check(j_item, m_pPartnerInvOwner, m_pActorInvOwner, false);
-        }
-        PIItem item = (PIItem)(ci->m_pData);
-        move_item_check(item, m_pPartnerInvOwner, m_pActorInvOwner, false);
+            take((PIItem)(ci->Child(j)->m_pData));
+        take((PIItem)(ci->m_pData));
     } // for i
     m_pLists[eSearchLootBagList]->ClearAll(true); // false
+    if (refused)
+        RequestReloadLists();
 }
 
 void CUIActorMenu::StoreAllToPartner(CUIWindow* w, void* d)
@@ -607,20 +617,26 @@ void CUIActorMenu::TakeAllFromInventoryBox()
 {
     u16 actor_id = m_pActorInvOwner->object_id();
 
+    // actor_on_before_item_to_ruck (plans/addon_inventory_volume): see TakeAllFromPartner
+    bool refused = false;
+    const auto take = [&](PIItem it) {
+        if (gw::addons::objevents::ActorBeforeItemToRuck(&it->object(), "box"))
+            move_item_from_to(m_pInvBox->ID(), actor_id, it->object_id());
+        else
+            refused = true;
+    };
+
     u32 const cnt = m_pLists[eSearchLootBagList]->ItemsCount();
     for (u32 i = 0; i < cnt; ++i)
     {
         CUICellItem* ci = m_pLists[eSearchLootBagList]->GetItemIdx(i);
         for (u32 j = 0; j < ci->ChildsCount(); ++j)
-        {
-            PIItem j_item = (PIItem)(ci->Child(j)->m_pData);
-            move_item_from_to(m_pInvBox->ID(), actor_id, j_item->object_id());
-        }
-
-        PIItem item = (PIItem)(ci->m_pData);
-        move_item_from_to(m_pInvBox->ID(), actor_id, item->object_id());
+            take((PIItem)(ci->Child(j)->m_pData));
+        take((PIItem)(ci->m_pData));
     } // for i
     m_pLists[eSearchLootBagList]->ClearAll(true); // false
+    if (refused)
+        RequestReloadLists();
 }
 
 void CUIActorMenu::StoreAllToInventoryBox()

@@ -919,6 +919,17 @@ bool ActorBeforeItemDrop(const CGameObject* item)
     return ActorBeforeItem(GW_EVENT_ID("actor_on_before_item_drop"), item);
 }
 
+bool ActorBeforeItemToRuck(const CGameObject* item, pcstr source)
+{
+    const GwpEventId id = GW_EVENT_ID("actor_on_before_item_to_ruck");
+    if (!ActorReady(EGroup::Actor) || !item || !events::HasSubscribers(id))
+        return true;
+    GwpValue result = events::Bool(true);
+    const GwpValue args[] = { events::Object(item->ID()), events::String(source ? source : "") };
+    events::Emit(id, args, 2, &result);
+    return Allowed(result);
+}
+
 bool NewsBeforeShow(pcstr caption, pcstr text, pcstr icon, int show_ms, int type)
 {
     const GwpEventId id = GW_EVENT_ID("news_on_before_show");

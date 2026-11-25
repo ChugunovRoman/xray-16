@@ -155,7 +155,7 @@ bool CUIActorMenu::OnItemDrop(CUICellItem* itm)
     }
     case iActorBag:
     {
-        ToBag(itm, true, false);
+        ToBag(itm, true, false, true);
         break;
     }
     case iActorBelt:
@@ -231,9 +231,9 @@ bool CUIActorMenu::OnItemDbClick(CUICellItem* itm)
                 ToDeadBodyBag(itm, false, false);
         else
             if (pInput->iGetAsyncKeyState(GetActionDik(kMOVE_ALL_STACK_ITEMS)))
-                ToBag(itm, false, true);
+                ToBag(itm, false, true, true);
             else
-                ToBag(itm, false, false);
+                ToBag(itm, false, false, true);
         break;
     }
     case iActorBag:
@@ -267,9 +267,9 @@ bool CUIActorMenu::OnItemDbClick(CUICellItem* itm)
             && m_pActorInvOwner->inventory().ItemFromSlot(iitem_to_place->BaseSlot()) == iitem_to_place)
         {
             if (pInput->iGetAsyncKeyState(GetActionDik(kMOVE_ALL_STACK_ITEMS)))
-                ToBag(itm, false, true);
+                ToBag(itm, false, true, true);
             else
-                ToBag(itm, false, false);
+                ToBag(itm, false, false, true);
         }
         else if (!ToSlot(itm, false, iitem_to_place->BaseSlot()))
         {
@@ -284,15 +284,15 @@ bool CUIActorMenu::OnItemDbClick(CUICellItem* itm)
         if (m_pEquipOwner)
             ToDeadBodyBag(itm, false, false);
         else
-            ToBag(itm, false, false);
+            ToBag(itm, false, false, true);
         break;
     }
     case iActorTrade:
     {
         if (pInput->iGetAsyncKeyState(GetActionDik(kMOVE_ALL_STACK_ITEMS)))
-            ToBag(itm, false, true);
+            ToBag(itm, false, true, true);
         else
-            ToBag(itm, false, false);
+            ToBag(itm, false, false, true);
         break;
     }
     case iPartnerTradeBag:
@@ -314,9 +314,9 @@ bool CUIActorMenu::OnItemDbClick(CUICellItem* itm)
     case iDeadBodyBag:
     {
         if (pInput->iGetAsyncKeyState(GetActionDik(kMOVE_ALL_STACK_ITEMS)))
-            ToBag(itm, false, true);
+            ToBag(itm, false, true, true);
         else
-            ToBag(itm, false, false);
+            ToBag(itm, false, false, true);
         break;
     }
     case iQuickSlot:
