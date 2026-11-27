@@ -138,6 +138,22 @@
       ]
     },
     {
+      "id": "achievements",
+      "title": "Достижения и события базы для их счётчиков",
+      "scripts": [
+        "gw_achievements_main.script",
+        "xr_statistic.script",
+        "gw_lastline_conquest.script",
+        "gw_survival_results.script",
+        "axr_companions.script",
+        "ui_itm_repair.script",
+        "inventory_upgrades.script",
+        "dialogs.script",
+        "bind_crow.script",
+        "debug_cmd_list.script"
+      ]
+    },
+    {
       "id": "debug_spawner",
       "title": "Отладочный спавнер (только с ключом -dbg)",
       "scripts": [
@@ -582,7 +598,83 @@
       "args": [
         "`LUA_REF` окно меню"
       ],
-      "when": "клик по плитке «Достижения» в стартовом меню (плитка строится, только когда загружен аддон gwd_achievements)"
+      "when": "клик по плитке «Достижения» в стартовом меню (плитка базы, видна всегда; окно открывает сама база, событие — для подписчиков)"
+    },
+    "gw_achievements_on_unlock": {
+      "section": "achievements",
+      "args": [
+        "`STRING` id достижения"
+      ],
+      "when": "получено достижение (не тестовая отметка `-gw_ach_count_cheats`): прогресс уже записан, уведомление идёт следом",
+      "notes": "Шлёт `gw_achievements_main.script`. Бывшее событие аддона `gwd_achievements_on_unlock`. Состояние — `addons.achievements.get(id)`. План `plans/achievements_core/plan.md`"
+    },
+    "actor_statistic_changed": {
+      "section": "achievements",
+      "args": [
+        "`STRING` имя статистики `xr_statistic` (`killed_monsters`, `artefacts_found`, `boxes_opened` и др.)",
+        "`NUMBER` новое значение"
+      ],
+      "when": "`xr_statistic.inc_counter` увеличил статистику актора на 1 (ранг и репутация уже пересчитаны)",
+      "notes": "Шлёт `xr_statistic.script`. `inc_counter_kills` и `inc_killed_leaders` события не дают. Слушают счётчики достижений `source = stat`"
+    },
+    "gw_lastline_conquest_done": {
+      "section": "achievements",
+      "args": [
+        "`STRING` группировка актора (`sim_brain.actor_faction`)"
+      ],
+      "when": "задание базы «Захватить Зону» выполнено (`gw_lastline_conquest.on_done`, режимы `vs_<F>`), один раз за прохождение",
+      "notes": "Шлёт `gw_lastline_conquest.script` после новости о победе"
+    },
+    "gw_survival_finished": {
+      "section": "achievements",
+      "args": [
+        "`LUA_REF` таблица итогов окна результатов Выживания (`character`, `difficulty`, `wave`, `kills` и др., см. `gw_game_modes.script`)"
+      ],
+      "when": "Выживание выиграно: сейчас откроется окно итогов (`gw_survival_results.open`), после его закрытия игра закончится",
+      "notes": "Шлёт `gw_survival_results.script`. Проигрыш события не даёт"
+    },
+    "actor_companion_added": {
+      "section": "achievements",
+      "args": [
+        "`OBJECT` НПС"
+      ],
+      "when": "НПС стал напарником актора (`axr_companions.add_to_actor_squad`, логика напарника уже поставлена)",
+      "notes": "Шлёт `axr_companions.script`. В режиме без напарников (`gw_game_modes.rule(\"companions\")`) события нет"
+    },
+    "actor_on_item_repair": {
+      "section": "achievements",
+      "args": [
+        "`STRING` секция предмета",
+        "`STRING` кто чинил: `\"self\"` — ремкомплект (`ui_itm_repair`), `\"mechanic\"` — техник (`inventory_upgrades.effect_repair_item`)",
+        "`OBJECT` или `NIL` предмет; у техника — `NIL`"
+      ],
+      "when": "актор починил предмет: ремкомплектом (состояние выросло) или у техника (движок зовёт `effect_repair_item` при ремонте, деньги уже списаны)",
+      "notes": "Шлют `ui_itm_repair.script` и `inventory_upgrades.script`"
+    },
+    "actor_healed_by_medic": {
+      "section": "achievements",
+      "args": [
+        "`OBJECT` медик"
+      ],
+      "when": "медик вылечил актора в диалоге (`dialogs.medic_magic_potion`: здоровье, радиация и кровотечение уже сброшены)",
+      "notes": "Шлёт `dialogs.script`"
+    },
+    "crow_on_death": {
+      "section": "achievements",
+      "args": [
+        "`OBJECT` ворона",
+        "`OBJECT` или `NIL` убийца"
+      ],
+      "when": "ворона умерла (колбэк смерти биндера `bind_crow`)",
+      "notes": "`CAI_Crow` не шлёт `monster_on_death_callback`: смерть вороны приходит только этим событием. Пси-буря убивает ворон хитом от актора"
+    },
+    "debug_cmd_on_execute": {
+      "section": "achievements",
+      "args": [
+        "`STRING` имя команды (`god`, `money`, `spawn`, `item` и др.)"
+      ],
+      "when": "команда отладочной консоли сейчас выполнится (`debug_cmd_list.command_give`)",
+      "notes": "Шлёт `debug_cmd_list.script`. Отладочная консоль есть только с ключом `-dbg`"
     },
     "opt_menu_on_init": {
       "section": "main_menu",

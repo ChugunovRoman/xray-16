@@ -253,7 +253,9 @@ int LuaRegister(lua_State* L)
         return 1;
     }
     const size_t id_length = xr_strlen(owner);
-    if (xr_strcmp(owner, "unknown") != 0 && (strncmp(name, owner, id_length) != 0 || name[id_length] != '_'))
+    // The commands of the base (owner "core": gw_spawner, gw_ach_*) keep their gw_ names: no hint for them
+    if (xr_strcmp(owner, "unknown") != 0 && xr_strcmp(owner, "core") != 0 &&
+        (strncmp(name, owner, id_length) != 0 || name[id_length] != '_'))
     {
         Msg("~ [addon:%s] addons.register_command('%s'): better start the name with '%s_' - the names of the engine, "
             "the plugins and the other addons are taken first", owner, name, owner);
