@@ -11,6 +11,7 @@
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib> // std::system: store:open_dir outside Windows
 #include <cstring>
 #include <filesystem>
 #include <iterator>
@@ -20,6 +21,7 @@
 #include <thread>
 
 #if defined(XR_PLATFORM_WINDOWS)
+#include <shellapi.h> // ShellExecuteW: store:open_dir
 #include <shlobj.h> // SHGetKnownFolderPath: the folder of the launcher data, as Tauri finds it
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib") // CoTaskMemFree
@@ -41,11 +43,23 @@ constexpr u32 kMaxFileSize = GWP_USER_DATA_MAX_FILE_SIZE;
 constexpr size_t kMaxNameLength = GWP_USER_DATA_MAX_NAME;
 constexpr size_t kMaxIdLength = 64; // the ids of the addons: [a-z0-9_]{1,64} (addon_host.cpp IsValidId)
 constexpr pcstr kCoreOwner = "core"; // the folder of the scripts of the base
+constexpr pcstr kAddonsFolder = "addons";
 // The Tauri identifier of the launcher (launcher-new/src-tauri/tauri.conf.json): its data lies in
-// <config>/<identifier>/, the game puts its own next to it, in game/
+// <config>/<identifier>/, the game puts the stores of the base (core_user_data_open) next to it, in game/
 constexpr pcstr kVendorFolder = "com.ruut.stalker";
 constexpr pcstr kGameFolder = "game";
-constexpr pcstr kAddonsFolder = "addons";
+// The stores of the scripts of the base: <the root of the profile>/core/<name>/. They stay in the profile of the user,
+// not in the appdata of the game: the progress of the achievements is one for all the copies of the game and survives
+// reinstalling it
+constexpr pcstr kCoreFolder = "core";
+// A store of the base that was the folder of an addon before (<the root of the profile>/addons/<addon_id>/): its files
+// are copied once into the new folder
+struct CoreMigration
+{
+    pcstr name;
+    pcstr addon_id;
+};
+constexpr CoreMigration kCoreMigrations[] = { { "achievements", "gwd_achievements" } };
 constexpr pcstr kTemporarySuffix = ".tmp";
 constexpr pcstr kLockSuffix = ".lock";
 constexpr auto kStaleTemporary = std::chrono::hours(24); // a temporary file older than this is a leftover of a crash
@@ -180,6 +194,44 @@ xr_string CommandLineRoot()
     return xr_string(p, end ? end : p + xr_strlen(p));
 }
 
+// The root, resolved once per process. false - none (the log says why). The folder appdata of the game
+// ($app_data_root$ of fsgame.ltx: <game>\appdata\, where the logs and the saves are) - the data of the addons stays
+// with the copy of the game; -user_data <folder> replaces it
+bool Root(fs::path& out)
+{
+    std::lock_guard<std::mutex> guard(g_root_mutex);
+    if (!g_root_resolved)
+    {
+        g_root_resolved = true;
+        std::error_code ec;
+        const xr_string from_command_line = CommandLineRoot();
+        if (!from_command_line.empty())
+        {
+            g_root = fs::absolute(PathFromUtf8(from_command_line), ec);
+            if (ec)
+                g_root = PathFromUtf8(from_command_line);
+            g_root = g_root.lexically_normal();
+            Msg("* [addons] user data: the root is %s (-user_data)", PathToUtf8(g_root).c_str());
+        }
+        else if (FS.path_exist("$app_data_root$"))
+        {
+            const fs::path app_data = PathFromUtf8(FS.get_path("$app_data_root$")->m_Path);
+            g_root = fs::absolute(app_data, ec);
+            if (ec)
+                g_root = app_data;
+            g_root = g_root.lexically_normal();
+            Msg("* [addons] user data: the root is %s ($app_data_root$ of the game)", PathToUtf8(g_root).c_str());
+        }
+        else
+        {
+            Msg("! [addons] user data: no $app_data_root$ in the file system: addons.user_data and user_data_* do not "
+                "work; run the game with -user_data <folder>");
+        }
+    }
+    out = g_root;
+    return !out.empty();
+}
+
 #if !defined(XR_PLATFORM_WINDOWS)
 // $HOME, else the home folder of the user from the password database; empty - none
 fs::path HomeFolder()
@@ -236,41 +288,35 @@ fs::path PlatformBase(xr_string& how)
 #endif
 }
 
-// The root, resolved once per process. false - none (the log says why)
-bool Root(fs::path& out)
+bool g_profile_root_resolved = false;
+fs::path g_profile_root; // empty: no root (logged once)
+
+// The root of the stores of the base, resolved once per process: <the folder of the user data of the OS>/
+// com.ruut.stalker/game, next to the data of the launcher - the data is shared by all the copies of the game.
+// -user_data <folder> replaces it as it does the root of the others (tests). false - none (the log says why)
+bool ProfileRoot(fs::path& out)
 {
+    if (!CommandLineRoot().empty())
+        return Root(out);
     std::lock_guard<std::mutex> guard(g_root_mutex);
-    if (!g_root_resolved)
+    if (!g_profile_root_resolved)
     {
-        g_root_resolved = true;
-        std::error_code ec;
-        const xr_string from_command_line = CommandLineRoot();
-        if (!from_command_line.empty())
+        g_profile_root_resolved = true;
+        xr_string how;
+        const fs::path base = PlatformBase(how);
+        if (base.empty())
         {
-            g_root = fs::absolute(PathFromUtf8(from_command_line), ec);
-            if (ec)
-                g_root = PathFromUtf8(from_command_line);
-            g_root = g_root.lexically_normal();
-            Msg("* [addons] user data: the root is %s (-user_data)", PathToUtf8(g_root).c_str());
+            Msg("! [addons] user data: no folder of the user (%s is not set): the stores of the base have no user "
+                "data; run the game with -user_data <folder>", how.c_str());
         }
         else
         {
-            xr_string how;
-            const fs::path base = PlatformBase(how);
-            if (base.empty())
-            {
-                Msg("! [addons] user data: no folder of the user (%s is not set): addons.user_data and user_data_* "
-                    "do not work; run the game with -user_data <folder>", how.c_str());
-            }
-            else
-            {
-                g_root = (base / kVendorFolder / kGameFolder).lexically_normal();
-                Msg("* [addons] user data: the root is %s (%s, next to the data of the launcher)",
-                    PathToUtf8(g_root).c_str(), how.c_str());
-            }
+            g_profile_root = (base / kVendorFolder / kGameFolder).lexically_normal();
+            Msg("* [addons] user data: the root of the stores of the base is %s (%s)",
+                PathToUtf8(g_profile_root).c_str(), how.c_str());
         }
     }
-    out = g_root;
+    out = g_profile_root;
     return !out.empty();
 }
 
@@ -322,6 +368,173 @@ EError AddonFolder(const xr_string& id, bool create, fs::path& out)
     else if (!fs::is_directory(out, ec))
         return EError::None; // nothing there yet: read / list / remove find no file
     SweepOnce(id, out);
+    return EError::None;
+}
+
+// The tag of a store of the base in the log and in g_swept: "core/<name>" (the id of an addon has no slash)
+xr_string CoreTag(const xr_string& name) { return xr_string(kCoreOwner) + "/" + name; }
+
+// The id of this process (the names of the temporary files and folders)
+unsigned long ProcessId()
+{
+#if defined(XR_PLATFORM_WINDOWS)
+    return static_cast<unsigned long>(GetCurrentProcessId());
+#else
+    return static_cast<unsigned long>(getpid());
+#endif
+}
+
+// The stores of the base whose migration failed in this process: they get no folder until the next start (the
+// progress stays in memory), so an empty new folder never hides the old files and the next start tries again
+xr_vector<xr_string> g_core_migration_failed;
+
+// A store of the base that was the folder of an addon (kCoreMigrations): while its new folder does not exist, the
+// files of the old folder are copied there, once per process. The old folder is looked for in the root of the profile
+// (where the build with kProfileAddons kept it), then in the root of the addons (the appdata of the game). The files go
+// to a temporary folder of this process first, which is renamed into the new one only when all of them are copied.
+// Another copy of the game that made the folder meanwhile wins: its copy is used. false - the migration failed (logged):
+// the store gets no folder in this process. The old files stay: an older build of the game finds its data as before
+bool MigrateCoreOnce(const xr_string& name, const fs::path& root, const fs::path& folder)
+{
+    const xr_string tag = CoreTag(name);
+    {
+        static xr_vector<xr_string> checked;
+        std::lock_guard<std::mutex> guard(g_root_mutex);
+        if (std::find(checked.begin(), checked.end(), name) != checked.end())
+        {
+            return std::find(g_core_migration_failed.begin(), g_core_migration_failed.end(), name) ==
+                g_core_migration_failed.end();
+        }
+        checked.push_back(name);
+    }
+    const auto fail = [&name]() {
+        std::lock_guard<std::mutex> guard(g_root_mutex);
+        g_core_migration_failed.push_back(name);
+        return false;
+    };
+    for (const CoreMigration& migration : kCoreMigrations)
+    {
+        if (name != migration.name)
+            continue;
+        std::error_code ec;
+        if (fs::exists(folder, ec) || ec)
+            return true;
+        fs::path old_folder = root / kAddonsFolder / migration.addon_id;
+        if (!fs::is_directory(old_folder, ec))
+        {
+            fs::path addons_root;
+            if (!Root(addons_root))
+                return true;
+            old_folder = addons_root / kAddonsFolder / migration.addon_id;
+            if (!fs::is_directory(old_folder, ec))
+                return true;
+        }
+        string64 suffix;
+        xr_sprintf(suffix, ".migrating.%lu", ProcessId());
+        const fs::path temporary = folder.parent_path() / (name + suffix).c_str();
+        fs::remove_all(temporary, ec); // a leftover of a migration of a process with the same id that did not finish
+        ec.clear();
+        fs::create_directories(temporary, ec);
+        if (ec)
+        {
+            Msg("! [addon:%s] user_data: cannot create the folder %s: %s", tag.c_str(),
+                PathToUtf8(temporary).c_str(), ErrorText(ec).c_str());
+            return fail();
+        }
+        u32 copied = 0;
+        bool failed = false;
+        for (fs::directory_iterator it(old_folder, ec), end; !ec && it != end; it.increment(ec))
+        {
+            std::error_code entry_ec;
+            if (!it->is_regular_file(entry_ec))
+                continue;
+            // Valid names only: no temporary file of an unfinished write, no lock
+            if (!IsValidName(PathToUtf8(it->path().filename())))
+                continue;
+            fs::copy_file(it->path(), temporary / it->path().filename(), fs::copy_options::overwrite_existing, entry_ec);
+            if (entry_ec)
+            {
+                Msg("! [addon:%s] user_data: cannot copy %s: %s", tag.c_str(), PathToUtf8(it->path()).c_str(),
+                    ErrorText(entry_ec).c_str());
+                failed = true;
+                break;
+            }
+            ++copied;
+        }
+        if (ec && !failed)
+        {
+            Msg("! [addon:%s] user_data: cannot list %s: %s", tag.c_str(), PathToUtf8(old_folder).c_str(),
+                ErrorText(ec).c_str());
+            failed = true;
+        }
+        bool other_copy = false;
+        if (!failed)
+        {
+            ec.clear();
+            fs::rename(temporary, folder, ec);
+            if (ec)
+            {
+                std::error_code exists_ec;
+                if (fs::is_directory(folder, exists_ec))
+                    other_copy = true; // another copy of the game moved the files first
+                else
+                {
+                    Msg("! [addon:%s] user_data: cannot rename %s to %s: %s", tag.c_str(),
+                        PathToUtf8(temporary).c_str(), PathToUtf8(folder).c_str(), ErrorText(ec).c_str());
+                    failed = true;
+                }
+            }
+        }
+        if (failed || other_copy)
+        {
+            std::error_code remove_ec;
+            fs::remove_all(temporary, remove_ec);
+        }
+        if (failed)
+        {
+            Msg("! [addon:%s] user_data: the files of %s are not moved: the progress is kept in memory in this run, "
+                "the next start tries again", tag.c_str(), PathToUtf8(old_folder).c_str());
+            return fail();
+        }
+        if (other_copy)
+        {
+            Msg("* [addon:%s] user_data: %s was made by another copy of the game meanwhile, its files are used",
+                tag.c_str(), PathToUtf8(folder).c_str());
+            return true;
+        }
+        Msg("* [addon:%s] user_data: copied %u file(s) from %s (the folder of the addon %s) to %s; the old files stay",
+            tag.c_str(), copied, PathToUtf8(old_folder).c_str(), migration.addon_id, PathToUtf8(folder).c_str());
+        return true;
+    }
+    return true;
+}
+
+// The folder of a store of the base: <the root of the profile>/core/<name>/ (-user_data replaces the root). create -
+// make it when missing. EError::Io - no root, the migration of its old files failed in this run, or the folder
+// cannot be made (logged)
+EError CoreFolder(const xr_string& name, bool create, fs::path& out)
+{
+    fs::path root;
+    if (!ProfileRoot(root))
+        return EError::Io;
+    out = root / kCoreFolder / name.c_str();
+    if (!MigrateCoreOnce(name, root, out))
+        return EError::Io;
+    const xr_string tag = CoreTag(name);
+    std::error_code ec;
+    if (create)
+    {
+        fs::create_directories(out, ec);
+        if (ec)
+        {
+            Msg("! [addon:%s] user_data: cannot create the folder %s: %s", tag.c_str(), PathToUtf8(out).c_str(),
+                ErrorText(ec).c_str());
+            return EError::Io;
+        }
+    }
+    else if (!fs::is_directory(out, ec))
+        return EError::None; // nothing there yet: read / list / remove find no file
+    SweepOnce(tag, out);
     return EError::None;
 }
 
@@ -429,11 +642,7 @@ EError ReadUserFile(const xr_string& id, const fs::path& file, xr_string& out, u
 fs::path TemporaryOf(const fs::path& folder, const xr_string& name)
 {
     static std::atomic<u32> counter{ 0 };
-#if defined(XR_PLATFORM_WINDOWS)
-    const unsigned long pid = static_cast<unsigned long>(GetCurrentProcessId());
-#else
-    const unsigned long pid = static_cast<unsigned long>(getpid());
-#endif
+    const unsigned long pid = ProcessId();
     string128 suffix;
     xr_sprintf(suffix, ".%lu.%u%s", pid, static_cast<unsigned>(++counter), kTemporarySuffix);
     return folder / (name + suffix).c_str();
@@ -900,8 +1109,18 @@ constexpr pcstr kFacadeModule = "addons"; // addons.script: the facade, not the 
 
 struct LuaStore
 {
-    char id[kMaxIdLength + 1];
+    char id[kMaxIdLength + 1]; // the id of the addon, or the name of a store of the base
+    bool core; // a store of the base (core_user_data_open): <the root of the profile>/core/<name>/
 };
+
+// The folder of the object: the folder of the addon or of the store of the base
+EError StoreFolder(const LuaStore& store, bool create, fs::path& out)
+{
+    return store.core ? CoreFolder(store.id, create, out) : AddonFolder(store.id, create, out);
+}
+
+// The id in the log and in store:id(): the id of the addon, "core/<name>" for a store of the base
+xr_string StoreTag(const LuaStore& store) { return store.core ? CoreTag(store.id) : xr_string(store.id); }
 
 // The module of a chunk "@<path>\<module>.script", lower case; "" - not a script file
 xr_string ModuleOfSource(pcstr source)
@@ -974,10 +1193,10 @@ pcstr NameArgument(lua_State* L, int index)
     return length == xr_strlen(name) && IsValidName(std::string_view(name, length)) ? name : nullptr;
 }
 
-// store:id() -> the id of the addon the folder belongs to
+// store:id() -> the id of the addon the folder belongs to ("core/<name>" for a store of the base)
 int LuaStoreId(lua_State* L)
 {
-    lua_pushstring(L, CheckStore(L, "id")->id);
+    lua_pushstring(L, StoreTag(*CheckStore(L, "id")).c_str());
     return 1;
 }
 
@@ -986,10 +1205,50 @@ int LuaStoreDir(lua_State* L)
 {
     const LuaStore* store = CheckStore(L, "dir");
     fs::path folder;
-    const EError error = AddonFolder(store->id, true, folder);
+    const EError error = StoreFolder(*store, true, folder);
     if (error != EError::None)
         return PushFailure(L, true, error);
     lua_pushstring(L, FolderText(folder).c_str());
+    return 1;
+}
+
+// store:open_dir() -> true | false, "io": the folder (made when missing) in the file manager of the OS. Only the folder
+// of the addon: no path is taken from Lua, nothing else can be opened or run
+int LuaStoreOpenDir(lua_State* L)
+{
+    const LuaStore* store = CheckStore(L, "open_dir");
+    fs::path folder;
+    const EError error = StoreFolder(*store, true, folder);
+    if (error != EError::None)
+        return PushFailure(L, false, error);
+#if defined(XR_PLATFORM_WINDOWS)
+    const HINSTANCE result = ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    const bool ok = reinterpret_cast<INT_PTR>(result) > 32;
+#else
+    // <root>/addons/<id> (the id is [a-z0-9_]) in single quotes for the shell; a quote of the root is escaped
+    xr_string quoted = "'";
+    for (const char c : PathToUtf8(folder))
+    {
+        if (c == '\'')
+            quoted += "'\\''";
+        else
+            quoted += c;
+    }
+    quoted += "'";
+#if defined(XR_PLATFORM_APPLE)
+    const xr_string command = "open " + quoted + " >/dev/null 2>&1 &";
+#else
+    const xr_string command = "xdg-open " + quoted + " >/dev/null 2>&1 &";
+#endif
+    const bool ok = std::system(command.c_str()) == 0;
+#endif
+    if (!ok)
+    {
+        Msg("! [addon:%s] user_data: cannot open the folder %s in the file manager", StoreTag(*store).c_str(),
+            PathToUtf8(folder).c_str());
+        return PushFailure(L, false, EError::Io);
+    }
+    lua_pushboolean(L, 1);
     return 1;
 }
 
@@ -1001,12 +1260,12 @@ int LuaStoreRead(lua_State* L)
     if (!name)
         return PushFailure(L, true, EError::InvalidArgument);
     fs::path folder;
-    EError error = AddonFolder(store->id, false, folder);
+    EError error = StoreFolder(*store, false, folder);
     if (error != EError::None)
         return PushFailure(L, true, error);
     xr_string data;
     u64 size = 0;
-    error = ReadUserFile(store->id, folder / name, data, size);
+    error = ReadUserFile(StoreTag(*store).c_str(), folder / name, data, size);
     if (error != EError::None)
         return PushFailure(L, true, error);
     lua_pushlstring(L, data.data(), data.size());
@@ -1025,9 +1284,9 @@ int LuaStoreWrite(lua_State* L)
     if (size > kMaxFileSize)
         return PushFailure(L, false, EError::TooBig);
     fs::path folder;
-    EError error = AddonFolder(store->id, true, folder);
+    EError error = StoreFolder(*store, true, folder);
     if (error == EError::None)
-        error = WriteUserFile(store->id, folder, name, data, size);
+        error = WriteUserFile(StoreTag(*store).c_str(), folder, name, data, size);
     if (error != EError::None)
         return PushFailure(L, false, error);
     lua_pushboolean(L, 1);
@@ -1061,21 +1320,21 @@ int LuaStoreUpdate(lua_State* L)
     }
     lua_settop(L, 3); // store, name, fn: the stack of the call below starts at 4
     fs::path folder;
-    EError error = AddonFolder(store->id, true, folder);
+    EError error = StoreFolder(*store, true, folder);
     if (error != EError::None)
         return PushFailure(L, false, error);
     ScopedLock lock;
-    error = AcquireLock(store->id, folder, name, timeout_ms, lock.file);
+    error = AcquireLock(StoreTag(*store).c_str(), folder, name, timeout_ms, lock.file);
     if (error != EError::None)
     {
         if (error == EError::Timeout)
             Msg("~ [addon:%s] user_data: update '%s': the lock is held by another (%u ms), nothing is written",
-                store->id, name, timeout_ms);
+                StoreTag(*store).c_str(), name, timeout_ms);
         return PushFailure(L, false, error);
     }
     xr_string old;
     u64 size = 0;
-    error = ReadUserFile(store->id, folder / name, old, size);
+    error = ReadUserFile(StoreTag(*store).c_str(), folder / name, old, size);
     if (error != EError::None && error != EError::NotFound)
         return PushFailure(L, false, error);
     lua_pushcfunction(L, &LuaUpdateTraceback); // 4
@@ -1087,7 +1346,7 @@ int LuaStoreUpdate(lua_State* L)
     if (lua_pcall(L, 1, 1, 4) != 0)
     {
         const pcstr message = lua_tostring(L, -1);
-        Msg("! [addon:%s] user_data: update '%s': the function failed, the file stays as it was:\n%s", store->id, name,
+        Msg("! [addon:%s] user_data: update '%s': the function failed, the file stays as it was:\n%s", StoreTag(*store).c_str(), name,
             message ? message : "(no message)");
         lua_settop(L, 3);
         return PushFailure(L, false, EError::Callback);
@@ -1102,13 +1361,13 @@ int LuaStoreUpdate(lua_State* L)
     if (lua_type(L, 5) != LUA_TSTRING)
     {
         Msg("! [addon:%s] user_data: update '%s': the function returned a %s, not a string or nil: nothing is written",
-            store->id, name, lua_typename(L, lua_type(L, 5)));
+            StoreTag(*store).c_str(), name, lua_typename(L, lua_type(L, 5)));
         lua_settop(L, 3);
         return PushFailure(L, false, EError::InvalidArgument);
     }
     size_t length = 0;
     const pcstr data = lua_tolstring(L, 5, &length);
-    error = length > kMaxFileSize ? EError::TooBig : WriteUserFile(store->id, folder, name, data, length);
+    error = length > kMaxFileSize ? EError::TooBig : WriteUserFile(StoreTag(*store).c_str(), folder, name, data, length);
     lua_settop(L, 3);
     if (error != EError::None)
         return PushFailure(L, false, error);
@@ -1124,9 +1383,9 @@ int LuaStoreRemove(lua_State* L)
     if (!name)
         return PushFailure(L, false, EError::InvalidArgument);
     fs::path folder;
-    EError error = AddonFolder(store->id, false, folder);
+    EError error = StoreFolder(*store, false, folder);
     if (error == EError::None)
-        error = RemoveUserFile(store->id, folder, name);
+        error = RemoveUserFile(StoreTag(*store).c_str(), folder, name);
     if (error != EError::None)
         return PushFailure(L, false, error);
     lua_pushboolean(L, 1);
@@ -1139,8 +1398,8 @@ int LuaStoreList(lua_State* L)
     const LuaStore* store = CheckStore(L, "list");
     fs::path folder;
     xr_vector<xr_string> names;
-    if (AddonFolder(store->id, false, folder) == EError::None)
-        ListUserFiles(store->id, folder, names);
+    if (StoreFolder(*store, false, folder) == EError::None)
+        ListUserFiles(StoreTag(*store).c_str(), folder, names);
     lua_createtable(L, static_cast<int>(names.size()), 0);
     for (size_t i = 0; i < names.size(); ++i)
     {
@@ -1152,7 +1411,7 @@ int LuaStoreList(lua_State* L)
 
 int LuaStoreToString(lua_State* L)
 {
-    lua_pushfstring(L, "user_data(%s)", CheckStore(L, "__tostring")->id);
+    lua_pushfstring(L, "user_data(%s)", StoreTag(*CheckStore(L, "__tostring")).c_str());
     return 1;
 }
 
@@ -1180,6 +1439,33 @@ int LuaUserDataOpen(lua_State* L)
         return PushFailure(L, true, EError::InvalidArgument);
     LuaStore* store = static_cast<LuaStore*>(lua_newuserdata(L, sizeof(LuaStore)));
     xr_strcpy(store->id, owner.c_str());
+    store->core = false;
+    luaL_getmetatable(L, kStoreMeta);
+    lua_setmetatable(L, -2);
+    return 1;
+}
+
+// _gw_internal.core_user_data_open(name) -> the object of the store <the root of the profile>/core/<name>/ (the same
+// methods as addons.user_data) | nil, "access_denied" | "invalid_argument". name: [a-z0-9_]{1,64}. Only for the
+// scripts of the base (CallerOwner is "core"): an addon has its own folder through addons.user_data
+int LuaCoreUserDataOpen(lua_State* L)
+{
+    if (lua_type(L, 1) != LUA_TSTRING)
+        return PushFailure(L, true, EError::InvalidArgument);
+    size_t length = 0;
+    const pcstr name = lua_tolstring(L, 1, &length);
+    if (length != xr_strlen(name) || !IsValidOwner(std::string_view(name, length)))
+        return PushFailure(L, true, EError::InvalidArgument);
+    const xr_string owner = CallerOwner(L);
+    if (owner != kCoreOwner)
+    {
+        Msg("! [addon:%s] core_user_data_open('%s'): the stores of the base are for the scripts of the base only - an "
+            "addon keeps its data in addons.user_data()", owner.empty() ? kCoreOwner : owner.c_str(), name);
+        return PushFailure(L, true, EError::AccessDenied);
+    }
+    LuaStore* store = static_cast<LuaStore*>(lua_newuserdata(L, sizeof(LuaStore)));
+    xr_strcpy(store->id, name);
+    store->core = true;
     luaL_getmetatable(L, kStoreMeta);
     lua_setmetatable(L, -2);
     return 1;
@@ -1200,6 +1486,7 @@ void CAddonUserDataScript::script_register(lua_State* L)
     const luaL_Reg methods[] = {
         { "id", &LuaStoreId },
         { "dir", &LuaStoreDir },
+        { "open_dir", &LuaStoreOpenDir },
         { "read", &LuaStoreRead },
         { "write", &LuaStoreWrite },
         { "update", &LuaStoreUpdate },
@@ -1231,6 +1518,8 @@ void CAddonUserDataScript::script_register(lua_State* L)
     }
     lua_pushcfunction(L, &LuaUserDataOpen);
     lua_setfield(L, -2, "user_data_open");
+    lua_pushcfunction(L, &LuaCoreUserDataOpen);
+    lua_setfield(L, -2, "core_user_data_open");
     lua_pop(L, 1);
 }
 

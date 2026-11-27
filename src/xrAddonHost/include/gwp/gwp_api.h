@@ -3343,13 +3343,14 @@ typedef struct GwpEngineApi
         GwpObjectId ignore, float* out_distance, GwpObjectId* out_object, float out_normal[3], uint32_t* out_material);
     const char*(GWP_CALL* level_material_name)(uint32_t material);
 
-    /* Files of the addon in the profile of the user, outside the game folder and the saves: one folder per addon,
-       <root>/addons/<addon id>/, shared by every save, every game folder of this user and every copy of the game
-       running at once (wiki/doc/plugins/api/user_data.md; Lua: addons.user_data). The root lies next to the data of
-       the launcher (com.ruut.stalker): Windows %APPDATA%\com.ruut.stalker\game\, Linux $XDG_CONFIG_HOME (without it
-       ~/.config)/com.ruut.stalker/game/, macOS ~/Library/Application Support/com.ruut.stalker/game/; the command line
-       key -user_data <folder> replaces the root. The paths are UTF-8 and go to the OS as wide text on Windows (any
-       name of the profile). A plugin reaches only the folder of its own addon (self). The engine creates the folders.
+    /* Files of the addon outside the saves: one folder per addon, <root>/addons/<addon id>/, shared by every save of
+       this copy of the game and every copy of it running at once (wiki/doc/plugins/api/user_data.md; Lua:
+       addons.user_data). The root is the folder appdata of the game ($app_data_root$ of fsgame.ltx: <game>\appdata\,
+       with the logs and the saves); the command line key -user_data <folder> replaces it. There are no exceptions
+       for addons (the stores of the scripts of the base live in the profile of the user, next to the data of the
+       launcher, com.ruut.stalker/game/core/; addons have no access to them). The paths are UTF-8 and go
+       to the OS as wide text on Windows (any name of a folder). A plugin reaches only the folder of its own addon
+       (self). The engine creates the folders.
        A name of a file: the characters a-z 0-9 _ . -, 1..GWP_USER_DATA_MAX_NAME of them, not starting with '.', no
        "..", not ending with '.', ".tmp" or ".lock" (the files of the engine), not a device name of Windows (con, prn,
        aux, nul, com0..9, lpt0..9, with any extension); any other is GWP_ERROR_INVALID_ARGUMENT. A file holds at most
