@@ -85,6 +85,33 @@ void CHARACTER_COMMUNITY::BuildRelationTableFromFiles()
         xr_delete(ini);
     }
 
+    // No relations\*.ltx at all (a game without the faction editor data, e.g. a standalone mod): take the square table
+    // [communities_relations] of game_relations.ltx, as the original engine did. Rows by community id, columns in the
+    // order of the 'communities' line. With any relations file present the files win, as before.
+    if (from_rels.empty() && pSettings->section_exist("communities_relations"))
+    {
+        CInifile::Sect& sect = pSettings->r_section("communities_relations");
+        string64 buffer;
+        for (const auto& line : sect.Data)
+        {
+            auto row_it = name_to_idx.find(line.first);
+            if (row_it == name_to_idx.end())
+            {
+                Msg("! [relations] [communities_relations]: unknown community '%s', skipped", line.first.c_str());
+                continue;
+            }
+            const int count = _GetItemCount(line.second.c_str());
+            if (count != (int)n)
+                Msg("! [relations] [communities_relations]: '%s' has %d values, %zu communities", line.first.c_str(), count, n);
+            for (int j = 0; j < count && j < (int)n; j++)
+                tbl[row_it->second][j] = (CHARACTER_GOODWILL)atoi(_GetItem(line.second.c_str(), j, buffer));
+        }
+        m_relation_table.load_from_table(tbl);
+        m_default_relation_table.load_from_table(tbl);
+        Msg("* Faction relations loaded from game_relations.ltx [communities_relations] (%zu factions)", n);
+        return;
+    }
+
     // fill n×n matrix with actor_* fallback
     for (const auto& from_item : *m_pItemDataVector) {
         int from_idx = (int)from_item.index;

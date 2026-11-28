@@ -142,7 +142,10 @@ void InitSettings()
     // localization.ltx... are filtered out), so it is not a copy of pSettings.
     pSettingsAuthLoader = &LoadSettingsAuth;
     InitConfig(pSettingsOpenXRay, "openxray.ltx", false, true, true, false);
-    InitConfig(pSettingsFE, "faction_editor_config.ltx", true, true, true, false);
+    // Optional: a game without the faction editor (e.g. a standalone mod) has no faction_editor_config.ltx. Then
+    // pSettingsFE is an empty ini: every faction override (visuals, voices, money, names, icons) finds nothing and
+    // keeps the data of the profiles.
+    InitConfig(pSettingsFE, "faction_editor_config.ltx", false, true, true, false);
     InitConfig(pGameIni, "game.ltx");
 
     if (strstr(Core.Params, "-shoc") || strstr(Core.Params, "-soc"))

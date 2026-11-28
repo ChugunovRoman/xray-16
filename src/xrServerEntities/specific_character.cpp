@@ -237,7 +237,9 @@ void CSpecificCharacter::load_shared(LPCSTR)
     if (data()->m_Community.index() == NO_COMMUNITY_INDEX)
         xrDebug::Fatal(DEBUG_INFO, "wrong 'community' '%s' in specific character %s ", team, m_OwnId.c_str());
 
-    if (!data()->m_not_replace_snd_config)
+    // No faction editor config (an empty pSettingsFE): keep the snd_config of the profile. With the config the faction
+    // voice replaces it, and a faction without snd_config gets no voice prefix, as before.
+    if (!data()->m_not_replace_snd_config && pSettingsFE->section_count() != 0)
     {
         if (pSettingsFE->line_exist(team, "snd_config") && pSettingsFE->r_string(team, "snd_config") != NULL && pSettingsFE->r_string(team, "snd_config") != "")
         {

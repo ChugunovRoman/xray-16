@@ -28,6 +28,7 @@
 #include "visual_memory_manager.h"
 #include "xrAICore/Navigation/ai_object_location.h"
 #include "movement_manager.h"
+#include "restricted_object.h"
 #include "xrScriptEngine/script_callback_ex.h"
 #include "game_object_space.h"
 #include "xrEngine/profiler.h"
@@ -505,8 +506,18 @@ bool CScriptEntity::bfAssignMovement(CScriptEntityAction* tpEntityAction)
         m_monster->movement().set_path_type(MovementManager::ePathTypeLevelPath);
         //			Msg			("%6d Object %s, position
         //[%f][%f][%f]",Device.dwTimeGlobal,*l_tpGameObject->cName(),VPUSH(l_tpGameObject->Position()));
+        u32 object_vertex_id = l_tpGameObject->ai_location().level_vertex_id();
         m_monster->movement().detail().set_dest_position(l_tpGameObject->Position());
-        m_monster->movement().set_level_dest_vertex(l_tpGameObject->ai_location().level_vertex_id());
+        // GW: same as for eGoalTypePathPosition below - an object outside the monster's restrictors
+        if (ai().level_graph().valid_vertex_id(object_vertex_id) &&
+            !m_monster->movement().restrictions().accessible(object_vertex_id))
+        {
+            Fvector accessible_position;
+            object_vertex_id = m_monster->movement().restrictions().accessible_nearest(
+                ai().level_graph().vertex_position(object_vertex_id), accessible_position);
+            m_monster->movement().detail().set_dest_position(accessible_position);
+        }
+        m_monster->movement().set_level_dest_vertex(object_vertex_id);
         break;
     }
     case CScriptMovementAction::eGoalTypePatrolPath:
@@ -545,6 +556,17 @@ bool CScriptEntity::bfAssignMovement(CScriptEntityAction* tpEntityAction)
             THROW2(ai().level_graph().valid_vertex_id(vertex_id), S);
         }
 #endif
+        // GW: a position the monster's restrictors forbid (e.g. the actor outside the borders of a squad mutant)
+        // gave an inaccessible vertex and the check_vertex error in set_dest_vertex. Go to the nearest allowed
+        // vertex instead, as CMovementManager::update_path does.
+        if (ai().level_graph().valid_vertex_id(vertex_id) &&
+            !m_monster->movement().restrictions().accessible(vertex_id))
+        {
+            Fvector accessible_position;
+            vertex_id = m_monster->movement().restrictions().accessible_nearest(
+                ai().level_graph().vertex_position(vertex_id), accessible_position);
+            m_monster->movement().detail().set_dest_position(accessible_position);
+        }
         m_monster->movement().level_path().set_dest_vertex(vertex_id);
         break;
     }

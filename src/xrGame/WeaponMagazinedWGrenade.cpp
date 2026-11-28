@@ -962,6 +962,14 @@ void CWeaponMagazinedWGrenade::save(NET_Packet& output_packet)
 void CWeaponMagazinedWGrenade::load(IReader& input_packet)
 {
     inherited::load(input_packet);
+    // A save of the weapon made with another class (e.g. WP_SVD -> WP_AK74 in a mod) has no grenade fields: the reader is
+    // bounded to the client data of the object, reading past it gives garbage (a huge sz - out of memory). Keep defaults.
+    if (input_packet.elapsed() < (int)(sizeof(bool) + sizeof(u32)))
+    {
+        Msg("~ [save] %s [%s] (id %u): no grenade launcher data in the save (saved with another weapon class?) - skipped",
+            cName().c_str(), m_section_id.c_str(), ID());
+        return;
+    }
     bool b = false;
     load_data(b, input_packet);
     if (b != m_bGrenadeMode)
@@ -969,6 +977,14 @@ void CWeaponMagazinedWGrenade::load(IReader& input_packet)
 
     u32 sz = 0;
     load_data(sz, input_packet);
+    if (sz > (u32)iMagazineSize2)
+    {
+        Msg("~ [save] %s [%s] (id %u): %u grenades in the save, the magazine holds %d - clamped", cName().c_str(),
+            m_section_id.c_str(), ID(), sz, iMagazineSize2);
+        sz = (u32)iMagazineSize2;
+    }
+    if (m_ammoTypes2.empty())
+        return;
 
     // In the grenade mode SwitchMode above swapped in the index CWeapon::load read from the save (not checked yet: an
     // ammo or grenade type of an addon that is gone may be past the list). net_Spawn sets and checks m_ammoType2 later

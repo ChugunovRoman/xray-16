@@ -333,7 +333,9 @@ void CCustomOutfit::ChangeActorCommunity()
     CHARACTER_COMMUNITY community;
     string512 actor_faction;
     xr_sprintf(actor_faction, "actor_%s", m_faction.c_str());
-    community.set(actor_faction);
+    // no_assert: an outfit faction with no actor_<faction> community (mods without them) is reported below,
+    // without the "item not found" fatal error
+    community.set(actor_faction, true);
     if (community.index() == NO_COMMUNITY_INDEX)
     {
         GEnv.ScriptEngine->script_log(

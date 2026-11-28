@@ -1541,7 +1541,7 @@ public:
         CHARACTER_COMMUNITY community;
         string512 actor_faction;
         xr_sprintf(actor_faction, "actor_%s", outfit->m_faction.c_str());
-        community.set(actor_faction);
+        community.set(actor_faction, true); // no_assert: a missing community is reported below
         if (community.index() == NO_COMMUNITY_INDEX)
         {
             GEnv.ScriptEngine->script_log(

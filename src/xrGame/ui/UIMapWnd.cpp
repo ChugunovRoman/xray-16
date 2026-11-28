@@ -1794,7 +1794,10 @@ void CUIMapWnd::HideHint(CUIWindow* parent)
 
 void CUIMapWnd::HideCurHint()
 {
-    m_map_location_hint->SetOwner(NULL);
+    // The hint is created in Init: a window whose Init failed (no pda_map.xml - CoP layout, the map lives in
+    // pda_tasks.xml) is deleted right away and its destructor comes here through ClearExternalSpots
+    if (m_map_location_hint)
+        m_map_location_hint->SetOwner(NULL);
     m_hint_spot = nullptr;
 }
 
