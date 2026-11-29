@@ -1547,7 +1547,7 @@ void CUIMapWnd::SpotPressed(CMapLocation* location, int button)
     if (press.down)
         return;
     const Fvector2 cursor = GetUICursor().GetCursorPosition();
-    if (!GlobalMap() || !ActiveMapRect().in(cursor))
+    if (!GlobalMap() || !ActiveMapRect().in(cursor.x, cursor.y))
         return;
     u16 id;
     shared_str spot_type;
