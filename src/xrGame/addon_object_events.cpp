@@ -830,6 +830,17 @@ void MapSpotRemoved(u16 id, pcstr spot_type)
     events::Emit(GW_EVENT_ID("map_spot_on_removed"), args, 2);
 }
 
+// gwd_compass (spec.md A7): map_spot_on_added
+bool WantsMapSpotAdded() { return g_actor_spawned && events::HasSubscribers(GW_EVENT_ID("map_spot_on_added")); }
+
+void MapSpotAdded(u16 id, pcstr spot_type)
+{
+    if (!WantsMapSpotAdded())
+        return;
+    const GwpValue args[] = { events::Int(id), events::String(spot_type ? spot_type : "") };
+    events::Emit(GW_EVENT_ID("map_spot_on_added"), args, 2);
+}
+
 // ---------------------------------------------------------------------------------------------
 // engine gaps P08/P10/P30 (plans/addon_api_ideas/spec.md): trade price, cancellable deal, take, drop, news; upgrades
 // ---------------------------------------------------------------------------------------------

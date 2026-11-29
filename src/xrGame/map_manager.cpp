@@ -93,30 +93,78 @@ CMapManager::CMapManager()
 
 CMapManager::~CMapManager()
 {
-    delete_data(m_deffered_destroy_queue); // from prev frame
+    for (auto& [location, frame] : m_deffered_destroy_queue)
+        xr_delete(location);
+    m_deffered_destroy_queue.clear();
     delete_data(m_locations_wrapper);
     m_uiSpotXml.ClearInternal();
+}
+
+namespace
+{
+// Tech debt K4 (CMapManager::m_locations_lock): takes the lock of the list. A wait means another thread held it right
+// then - Update in the bones prepass window against Lua of phase 0 of the Game thread, the race this lock closes; the
+// first wait of a site goes to the log (the confirmation of the race in the field)
+class LocationsGuard
+{
+    Lock& m_lock;
+
+public:
+    LocationsGuard(Lock& lock, pcstr site, std::atomic_bool& logged) : m_lock(lock)
+    {
+        if (m_lock.TryEnter())
+            return;
+        if (!logged.exchange(true, std::memory_order_relaxed))
+            Msg("! [map] %s waited for the map locations held by another thread (K4 race, now guarded)", site);
+        m_lock.Enter();
+    }
+    ~LocationsGuard() { m_lock.Leave(); }
+    LocationsGuard(const LocationsGuard&) = delete;
+    LocationsGuard& operator=(const LocationsGuard&) = delete;
+};
+} // namespace
+
+void CMapManager::QueueSpotEvent(u16 id, const shared_str& spot_type, bool added)
+{
+    // Main (Update inside the bones prepass) and the game logic thread (Lua) may both get here
+    ScopeLock lock(&m_spot_events_lock);
+    m_spot_events.push_back(SSpotEvent{id, spot_type, added});
+}
+
+// After the lock of the list is left: the Lua of the actor callback may add and remove spots itself. The bus event goes
+// with the next dispatch (m_spot_events); it is queued before the actor callback runs, so a removal made by the callback
+// comes after this addition
+void CMapManager::NotifyLocationAdded(const shared_str& spot_type, u16 id)
+{
+    if (gw::addons::objevents::WantsMapSpotAdded())
+        QueueSpotEvent(id, spot_type, true);
+    if (IsGameTypeSingle() && g_actor)
+        Actor()->callback(GameObject::eMapLocationAdded)(spot_type.c_str(), id);
 }
 
 CMapLocation* CMapManager::AddMapLocation(const shared_str& spot_type, u16 id)
 {
     CMapLocation* l = xr_new<CMapLocation>(spot_type.c_str(), id);
-    Locations().push_back(SLocationKey(spot_type, id));
-    Locations().back().location = l;
-    if (IsGameTypeSingle() && g_actor)
-        Actor()->callback(GameObject::eMapLocationAdded)(spot_type.c_str(), id);
-
+    {
+        static std::atomic_bool s_logged{false};
+        LocationsGuard guard(m_locations_lock, "AddMapLocation", s_logged);
+        Locations().push_back(SLocationKey(spot_type, id));
+        Locations().back().location = l;
+    }
+    NotifyLocationAdded(spot_type, id);
     return l;
 }
 CMapLocation* CMapManager::SetMapLocation(const shared_str& spot_type, u16 id)
 {
     CMapLocation* l = xr_new<CMapLocation>(spot_type.c_str(), id);
-    RemoveMapLocationByObjectID(id);
-    Locations().push_back(SLocationKey(spot_type, id));
-    Locations().back().location = l;
-    if (IsGameTypeSingle() && g_actor)
-        Actor()->callback(GameObject::eMapLocationAdded)(spot_type.c_str(), id);
-
+    {
+        static std::atomic_bool s_logged{false};
+        LocationsGuard guard(m_locations_lock, "SetMapLocation", s_logged);
+        RemoveMapLocationByObjectID(id);
+        Locations().push_back(SLocationKey(spot_type, id));
+        Locations().back().location = l;
+    }
+    NotifyLocationAdded(spot_type, id);
     return l;
 }
 
@@ -134,6 +182,8 @@ CMapLocation* CMapManager::AddRelationLocation(CInventoryOwner* pInvOwner)
     if (!pEntAlive->g_Alive())
         sname = "deadbody_location";
 
+    static std::atomic_bool s_logged{false};
+    LocationsGuard guard(m_locations_lock, "AddRelationLocation", s_logged);
     if (CMapLocation* location = GetMapLocation(sname, pInvOwner->object_id()); location)
     {
 #ifdef DEBUG
@@ -150,40 +200,44 @@ CMapLocation* CMapManager::AddRelationLocation(CInventoryOwner* pInvOwner)
     return l;
 }
 
-// Deleted in the next Update: a caller up the stack (a hint provider removed its own spot, CMapLocation::GetHint) may
-// still touch the location this frame; Released() tells it not to keep the location or its spots
+// Deleted by an Update of a later frame: a caller up the stack (a hint provider removed its own spot, CMapLocation::GetHint;
+// the Game thread while Update runs on main) may still touch the location this frame; Released() tells it not to keep
+// the location or its spots
 void CMapManager::Destroy(CMapLocation* ml, const shared_str& spot_type)
 {
     ml->MarkReleased();
-    m_deffered_destroy_queue.push_back(ml);
+    m_deffered_destroy_queue.emplace_back(ml, Device.dwFrame);
     if (gw::addons::objevents::WantsMapSpotRemoved())
-    {
-        // Main (Update inside the bones prepass) and the game logic thread (Lua) may both get here
-        ScopeLock lock(&m_removed_spots_lock);
-        m_removed_spots.emplace_back(ml->ObjectID(), spot_type);
-    }
+        QueueSpotEvent(ml->ObjectID(), spot_type, false);
 }
 
-// P38: map_spot_on_removed of the locations removed since the last call. Called from CLevel::OnFrame (the game logic
-// frame, where Lua may run) - never from Update, see m_removed_spots. Swapped out first: a handler may remove more
-// spots (they come with the next call)
+// P38 / A7: map_spot_on_added / map_spot_on_removed of the locations added / removed since the last call, in the order
+// they happened. Called from CLevel::OnFrame (the game logic frame, where Lua may run) - never from Update, see
+// m_spot_events. Swapped out first: a handler may add / remove more spots (they come with the next call)
 void CMapManager::DispatchRemovedSpots()
 {
-    xr_vector<std::pair<u16, shared_str>> removed;
+    xr_vector<SSpotEvent> events;
     {
-        ScopeLock lock(&m_removed_spots_lock);
-        if (m_removed_spots.empty())
+        ScopeLock lock(&m_spot_events_lock);
+        if (m_spot_events.empty())
             return;
-        removed.swap(m_removed_spots);
+        events.swap(m_spot_events);
     }
-    for (const auto& [id, spot_type] : removed)
-        gw::addons::objevents::MapSpotRemoved(id, spot_type.c_str());
+    for (const SSpotEvent& event : events)
+    {
+        if (event.added)
+            gw::addons::objevents::MapSpotAdded(event.id, event.spot_type.c_str());
+        else
+            gw::addons::objevents::MapSpotRemoved(event.id, event.spot_type.c_str());
+    }
 }
 
 void CMapManager::OnUIReset()
 {
     m_uiSpotXml.ClearInternal();
     m_uiSpotXml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, "map_spots.xml");
+    static std::atomic_bool s_logged{false};
+    LocationsGuard guard(m_locations_lock, "OnUIReset", s_logged);
     for (const SLocationKey& locationKey : Locations())
     {
         CMapLocation* loc = locationKey.location;
@@ -196,6 +250,8 @@ void CMapManager::OnUIReset()
 
 void CMapManager::RemoveMapLocation(const shared_str& spot_type, u16 id)
 {
+    static std::atomic_bool s_logged{false};
+    LocationsGuard guard(m_locations_lock, "RemoveMapLocation", s_logged);
     FindLocationBySpotID key(spot_type, id);
     auto it = std::find_if(Locations().begin(), Locations().end(), key);
     if (it != Locations().end())
@@ -210,6 +266,8 @@ void CMapManager::RemoveMapLocation(const shared_str& spot_type, u16 id)
 
 void CMapManager::RemoveMapLocationByObjectID(u16 id) // call on destroy object
 {
+    static std::atomic_bool s_logged{false};
+    LocationsGuard guard(m_locations_lock, "RemoveMapLocationByObjectID", s_logged);
     FindLocationByID key(id);
     auto it = std::find_if(Locations().begin(), Locations().end(), key);
     while (it != Locations().end())
@@ -228,6 +286,8 @@ u32 CMapManager::RemoveMapLocationsOfObjects(const xr_vector<u16>& ids)
 {
     if (ids.empty())
         return 0;
+    static std::atomic_bool s_logged{false};
+    LocationsGuard guard(m_locations_lock, "RemoveMapLocationsOfObjects", s_logged);
     xr_vector<u16> sorted(ids);
     std::sort(sorted.begin(), sorted.end());
     const auto skipped = [&sorted](const SLocationKey& key) {
@@ -252,6 +312,8 @@ u32 CMapManager::RemoveMapLocationsOfObjects(const xr_vector<u16>& ids)
 
 void CMapManager::RemoveMapLocation(CMapLocation* ml)
 {
+    static std::atomic_bool s_logged{false};
+    LocationsGuard guard(m_locations_lock, "RemoveMapLocation(ml)", s_logged);
     FindLocation key(ml);
 
     auto it = std::find_if(Locations().begin(), Locations().end(), key);
@@ -267,6 +329,8 @@ void CMapManager::RemoveMapLocation(CMapLocation* ml)
 
 bool CMapManager::GetMapLocationsForObject(u16 id, xr_vector<CMapLocation*>& res)
 {
+    static std::atomic_bool s_logged{false};
+    LocationsGuard guard(m_locations_lock, "GetMapLocationsForObject", s_logged);
     res.clear();
     auto it = Locations().begin();
     auto it_e = Locations().end();
@@ -287,6 +351,8 @@ bool CMapManager::HasMapLocation(const shared_str& spot_type, u16 id)
 
 CMapLocation* CMapManager::GetMapLocation(const shared_str& spot_type, u16 id)
 {
+    static std::atomic_bool s_logged{false};
+    LocationsGuard guard(m_locations_lock, "GetMapLocation", s_logged);
     FindLocationBySpotID key(spot_type, id);
     auto it = std::find_if(Locations().begin(), Locations().end(), key);
     if (it != Locations().end())
@@ -297,6 +363,8 @@ CMapLocation* CMapManager::GetMapLocation(const shared_str& spot_type, u16 id)
 
 void CMapManager::GetMapLocations(const shared_str& spot_type, u16 id, xr_vector<CMapLocation*>& res)
 {
+    static std::atomic_bool s_logged{false};
+    LocationsGuard guard(m_locations_lock, "GetMapLocations", s_logged);
     FindLocationBySpotID key(spot_type, id);
     auto it = std::find_if(Locations().begin(), Locations().end(), key);
 
@@ -352,9 +420,27 @@ int map_update_lod = 4; // a tunable, not saved (the default since 2026-10-16, 4
 void CMapManager::Update()
 {
     ZoneScoped;
+    // K4: the whole update under the lock of the list - Lua of phase 0 of the Game thread may add / remove locations.
+    // It is not shortened to a copy of the list updated outside the lock: the lock guards the locations themselves too
+    // (level.map_change_* changes a looked up location under LocationsLock, so that CMapLocation::Update does not run
+    // on it meanwhile), Update writes SLocationKey::actual back into the list, fills m_relation_spot_checks and sorts /
+    // trims the list - all of it would race the Game thread without the lock. The Game thread waits for it only when it
+    // touches the map in the bones prepass window (logged once per site by LocationsGuard)
+    static std::atomic_bool s_logged{false};
+    LocationsGuard guard(m_locations_lock, "Update", s_logged);
     {
         PERF_SCOPE(map_tail); // 26-framemove-game-next.md, M7: map/*
-        delete_data(m_deffered_destroy_queue); // from prev frame
+        // only what was released on an earlier frame: the Game thread may have released a location this very frame
+        // (beside this Update, K4) and still be using it up its stack
+        const u32 frame = Device.dwFrame;
+        const auto old_end = std::remove_if(m_deffered_destroy_queue.begin(), m_deffered_destroy_queue.end(),
+            [frame](std::pair<CMapLocation*, u32>& entry) {
+                if (entry.second >= frame)
+                    return false;
+                xr_delete(entry.first);
+                return true;
+            });
+        m_deffered_destroy_queue.erase(old_end, m_deffered_destroy_queue.end());
     }
     // P38: map_spot_on_removed is NOT sent here - no Lua in Update (K4 runs it in the bones prepass window, in parallel
     // with Lua on the game logic thread). CLevel::OnFrame sends it via DispatchRemovedSpots
@@ -413,11 +499,46 @@ void CMapManager::Update()
 
 void CMapManager::DisableAllPointers()
 {
+    static std::atomic_bool s_logged{false};
+    LocationsGuard guard(m_locations_lock, "DisableAllPointers", s_logged);
     auto it = Locations().begin();
     auto it_e = Locations().end();
 
     for (; it != it_e; ++it)
         (*it).location->DisablePointer();
+}
+
+void CMapManager::CollectLocations(const shared_str& spot_type, xr_vector<SLocationKey>& res)
+{
+    static std::atomic_bool s_logged{false};
+    LocationsGuard guard(m_locations_lock, "CollectLocations", s_logged);
+    for (const SLocationKey& key : Locations())
+    {
+        if (!key.actual || !key.location || key.location->Released())
+            continue;
+        if (spot_type.size() && key.spot_type != spot_type)
+            continue;
+        res.push_back(key);
+    }
+}
+
+bool CMapManager::FindLocationInfo(const CMapLocation* location, u16& id, shared_str& spot_type)
+{
+    if (!location)
+        return false;
+    static std::atomic_bool s_logged{false};
+    LocationsGuard guard(m_locations_lock, "FindLocationInfo", s_logged);
+    for (const SLocationKey& key : Locations())
+    {
+        if (key.location != location)
+            continue;
+        if (!key.actual || key.location->Released())
+            return false;
+        id = key.object_id;
+        spot_type = key.spot_type;
+        return true;
+    }
+    return false;
 }
 
 vLocations& CMapManager::Locations()

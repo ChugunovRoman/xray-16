@@ -12,7 +12,92 @@
 #include "patrol_point.h"
 #include "Common/LevelGameDef.h"
 
-CPatrolPathStorage::~CPatrolPathStorage() { delete_data(m_registry); }
+namespace
+{
+// [GW] retired runtime paths are kept until the storage dies: past this count a single warning goes to the log
+constexpr size_t kRetiredPathsWarn = 256;
+} // namespace
+
+CPatrolPathStorage::~CPatrolPathStorage()
+{
+    // [GW] every path once: an alias (add_alias_if_exist) shares the pointer of its path, and retired runtime paths
+    // are no longer in the registry
+    xr_set<CPatrolPath*> paths;
+    for (auto& it : m_registry)
+        paths.insert(it.second);
+    for (CPatrolPath* path : m_retired)
+        paths.insert(path);
+    for (CPatrolPath* path : paths)
+        xr_delete(path);
+    m_registry.clear();
+    m_retired.clear();
+}
+
+bool CPatrolPathStorage::add_path(shared_str patrol_name, CPatrolPath* path, bool replace, bool from_file)
+{
+    if (!path || !patrol_name.size())
+        return false;
+    std::unique_lock<std::shared_mutex> lock(m_lock);
+    const bool runtime = std::find(m_runtime.begin(), m_runtime.end(), patrol_name) != m_runtime.end();
+    iterator it = m_registry.find(patrol_name);
+    if (it != m_registry.end())
+    {
+        // a path of a file replaces nothing; only a runtime path (of Lua) is ever replaced
+        if (from_file || !runtime || !replace)
+            return false;
+        retire(it->second);
+        m_registry.erase(it);
+    }
+    path->m_name = patrol_name;
+    m_registry.emplace(patrol_name, path);
+    if (from_file)
+        m_file.push_back(patrol_name);
+    else if (!runtime)
+        m_runtime.push_back(patrol_name);
+    return true;
+}
+
+void CPatrolPathStorage::retire(CPatrolPath* path)
+{
+    // the caller holds m_lock exclusively. Not deleted: an NPC (patrol manager, monster home, a smart terrain task)
+    // may still point to it
+    m_retired.push_back(path);
+    if (!m_retired_warned && m_retired.size() > kRetiredPathsWarn)
+    {
+        m_retired_warned = true;
+        Msg("~ [GW] patrol paths: %u removed / replaced runtime paths are kept in memory until the next load of the "
+            "game (NPCs may still point to them) - do not replace or remove paths in a loop",
+            u32(m_retired.size()));
+    }
+}
+
+bool CPatrolPathStorage::remove_path(shared_str patrol_name)
+{
+    std::unique_lock<std::shared_mutex> lock(m_lock);
+    auto rt = std::find(m_runtime.begin(), m_runtime.end(), patrol_name);
+    if (rt == m_runtime.end())
+        return false;
+    m_runtime.erase(rt);
+    iterator it = m_registry.find(patrol_name);
+    if (it == m_registry.end())
+        return false;
+    retire(it->second);
+    m_registry.erase(it);
+    return true;
+}
+
+bool CPatrolPathStorage::is_runtime(shared_str patrol_name) const
+{
+    std::shared_lock<std::shared_mutex> lock(m_lock);
+    return std::find(m_runtime.begin(), m_runtime.end(), patrol_name) != m_runtime.end();
+}
+
+bool CPatrolPathStorage::is_from_file(shared_str patrol_name) const
+{
+    std::shared_lock<std::shared_mutex> lock(m_lock);
+    return std::find(m_file.begin(), m_file.end(), patrol_name) != m_file.end();
+}
+
 void CPatrolPathStorage::load_raw(
     const CLevelGraph* level_graph, const CGameLevelCrossTable* cross, const CGameGraph* game_graph, IReader& stream)
 {
@@ -112,6 +197,7 @@ void CPatrolPathStorage::save(IWriter& stream)
 
 const CPatrolPath* CPatrolPathStorage::add_alias_if_exist(shared_str patrol_name, shared_str duplicate_name)
 {
+    std::unique_lock<std::shared_mutex> lock(m_lock);
     const_iterator it = patrol_paths().find(patrol_name);
     if (it == patrol_paths().end())
         return nullptr;

@@ -86,30 +86,18 @@ void CUIActorMenu::InitDeadBodySearchMode()
     InitInventoryContents(m_pLists[eSearchLootActorBagList],
         m_pLists[eSearchLootActorBagList] != m_pLists[eInventoryBagList]);
 
-    TIItemContainer items_list;
     if (m_pPartnerInvOwner)
     {
-        // npc_equipment.md: in the equipment mode the bag of the partner is filled below (its ruck only)
-        if (!m_pEquipOwner)
-            m_pPartnerInvOwner->inventory().AddAvailableItems(items_list, false, m_pPartnerInvOwner->is_alive());
         UpdatePartnerBag();
     }
     else
     {
         VERIFY(m_pInvBox);
         m_pInvBox->set_in_use(true);
-        m_pInvBox->AddAvailableItems(items_list);
     }
-
-    std::sort(items_list.begin(), items_list.end(), InventoryUtilities::GreaterRoomInRuck);
-
-    TIItemContainer::iterator it = items_list.begin();
-    TIItemContainer::iterator it_e = items_list.end();
-    for (; it != it_e; ++it)
-    {
-        CUICellItem* itm = create_cell_item(*it);
-        m_pLists[eSearchLootBagList]->SetItem(itm);
-    }
+    // npc_equipment.md: in the equipment mode the bag of the partner is filled below (its ruck only)
+    if (!m_pEquipOwner)
+        FillSearchPartnerBag();
 
     if (m_pEquipOwner)
     {
@@ -473,6 +461,21 @@ void CUIActorMenu::SnapshotPartnerEquipment(bool notify)
     }
 }
 
+void CUIActorMenu::FillSearchPartnerBag()
+{
+    TIItemContainer items_list;
+    if (m_pPartnerInvOwner)
+        m_pPartnerInvOwner->inventory().AddAvailableItems(items_list, false, m_pPartnerInvOwner->is_alive());
+    else if (m_pInvBox)
+        m_pInvBox->AddAvailableItems(items_list);
+
+    std::sort(items_list.begin(), items_list.end(), InventoryUtilities::GreaterRoomInRuck);
+    ArrangeBagItems(items_list, "partner_bag");
+
+    for (PIItem item : items_list)
+        m_pLists[eSearchLootBagList]->SetItem(create_cell_item(item));
+}
+
 void CUIActorMenu::FillPartnerEquipmentBag()
 {
     // the ruck only: the slots and the belt of the partner are in their lists. The filter of the base / addons
@@ -484,6 +487,7 @@ void CUIActorMenu::FillPartnerEquipmentBag()
                          [&inv](PIItem item) { return !inv.InRuck(item); }),
         items_list.end());
     std::sort(items_list.begin(), items_list.end(), InventoryUtilities::GreaterRoomInRuck);
+    ArrangeBagItems(items_list, "partner_bag");
 
     for (PIItem item : items_list)
         m_pLists[eSearchLootBagList]->SetItem(create_cell_item(item));

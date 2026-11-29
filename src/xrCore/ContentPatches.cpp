@@ -581,6 +581,26 @@ bool RecordAtom(AtomKind kind, pcstr file, pcstr atom, pcstr owner, xr_string* p
     return conflict;
 }
 
+void AtomOwners(AtomKind kind, pcstr file, pcstr atom, xr_vector<xr_string>& out)
+{
+    out.clear();
+    ContentPatchState& S = ContentPatches();
+    std::lock_guard<std::mutex> guard(S.lock);
+    const ContentPatchState::AtomKey key{ kind, file ? file : "", atom ? atom : "" };
+    const auto it = S.atoms.find(key);
+    if (it != S.atoms.end())
+        out = it->second.owners;
+}
+
+bool AnyAtoms(AtomKind kind, pcstr file)
+{
+    ContentPatchState& S = ContentPatches();
+    std::lock_guard<std::mutex> guard(S.lock);
+    const ContentPatchState::AtomKey first{ kind, file ? file : "", "" };
+    const auto it = S.atoms.lower_bound(first);
+    return it != S.atoms.end() && it->first.kind == kind && it->first.file == first.file;
+}
+
 bool FirstTime(pcstr key)
 {
     ContentPatchState& S = ContentPatches();

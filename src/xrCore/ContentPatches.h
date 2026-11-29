@@ -85,6 +85,13 @@ XRCORE_API pcstr AtomKindName(AtomKind kind);
 // has already changed: a new conflict, the caller logs it once. previous_owner - that owner.
 XRCORE_API bool RecordAtom(AtomKind kind, pcstr file, pcstr atom, pcstr owner, xr_string* previous_owner = nullptr);
 
+// The owners of an atom in the order of application (the last one wins); empty - no patch has changed it. file and
+// atom as RecordAtom takes them: "system.ltx" and "[section]" - the patches that declared or deleted the section
+XRCORE_API void AtomOwners(AtomKind kind, pcstr file, pcstr atom, xr_vector<xr_string>& out);
+// Some atom of the file is recorded (since the last drop of the cache: a mount / unmount of a layer drops it, the file
+// is not read again by that)
+XRCORE_API bool AnyAtoms(AtomKind kind, pcstr file);
+
 // True the first time a key is passed (until Invalidate): a warning of a patch is logged once though the file is
 // loaded many times
 XRCORE_API bool FirstTime(pcstr key);

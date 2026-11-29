@@ -46,6 +46,9 @@ float CWeapon::GetFireDispersion(float cartridge_k, bool for_crosshair)
         const CInventoryOwner* pOwner = smart_cast<const CInventoryOwner*>(H_Parent());
         float parent_disp = pOwner->GetWeaponAccuracy();
         fire_disp += parent_disp;
+        // gwd_skills (spec.md A17): the dispersion multiplier of the actor (the crosshair too)
+        if (g_actor && H_Parent() == g_actor)
+            fire_disp *= g_actor->GwFactor(CActor::gwafDispersion);
     }
 
     return fire_disp;

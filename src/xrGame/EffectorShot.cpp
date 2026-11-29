@@ -52,7 +52,7 @@ void CWeaponShotEffector::Shot(CWeapon* weapon)
 
     float angle = m_cam_recoil.Dispersion * weapon->cur_silencer_koef.cam_dispersion;
     angle += m_cam_recoil.DispersionInc * weapon->cur_silencer_koef.cam_disper_inc * (float)m_shot_numer;
-    Shot2(angle);
+    Shot2(angle * m_angle_factor);
 }
 
 void CWeaponShotEffector::Shot2(float angle)

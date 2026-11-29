@@ -147,6 +147,9 @@ void CUIActorMenu::script_register(lua_State* luaState)
             .def("highlight_section_in_slot", &CUIActorMenu::HighlightSectionInSlot)
             .def("highlight_for_each_in_slot", &CUIActorMenu::HighlightForEachInSlot)
             .def("refresh_current_cell_item", &CUIActorMenu::RefreshCurrentItemCell)
+            // gwd_inventory_sorting / gwd_loot_tools: refill the bags of the current mode a few frames later (after
+            // the moves of Lua); the items pass actor_menu_inventory.CUIActorMenu_ArrangeItems again
+            .def("reload_lists", &CUIActorMenu::RequestReloadLists)
             .def("CallMessageBoxYesNo", &CUIActorMenu::CallMessageBoxYesNo)
             .def("CallMessageBoxOK", &CUIActorMenu::CallMessageBoxOK)
             .def("IsShown", &CUIActorMenu::IsShown)
@@ -157,7 +160,8 @@ void CUIActorMenu::script_register(lua_State* luaState)
             .def("SetMenuMode", &CUIActorMenu::SetMenuMode)
             .def("GetMenuMode", &CUIActorMenu::GetMenuMode)
             .def("GetPartner", +[](CUIActorMenu* self) -> CScriptGameObject* {
-              CInventoryOwner* io = self->GetPartner();
+              // a stale partner of an earlier trade / search must not reach the script (pure virtual call on it)
+              CInventoryOwner* io = self->GetValidPartner();
               if (io)
               {
                   CGameObject* GO = smart_cast<CGameObject*>(io);
@@ -167,7 +171,7 @@ void CUIActorMenu::script_register(lua_State* luaState)
               return nullptr;
             })
             .def("GetInvBox", +[](CUIActorMenu* self)  -> CScriptGameObject* {
-              CInventoryBox* inv_box = self->GetInvBox();
+              CInventoryBox* inv_box = self->GetValidInvBox();
               if (inv_box)
               {
                   CGameObject* GO = smart_cast<CGameObject*>(inv_box);

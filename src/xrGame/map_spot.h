@@ -33,6 +33,8 @@ public:
     virtual void SetSize(float width, float height);
     virtual void Update();
     virtual bool OnMouseDown(int mouse_btn);
+    // A fast second left down comes as a double click (CUIWindow::OnMouseAction): a left down of the spot too
+    bool OnDbClick() override;
     virtual void OnFocusLost();
 
     void show_static_border(bool status);

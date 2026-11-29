@@ -663,6 +663,10 @@ luabind::class_<CScriptGameObject>& script_register_game_object2(luabind::class_
         .def("set_actor_run_coef", &CScriptGameObject::SetActorRunCoef)
         .def("get_actor_runback_coef", &CScriptGameObject::GetActorRunBackCoef)
         .def("set_actor_runback_coef", &CScriptGameObject::SetActorRunBackCoef)
+        // gwd_skills (spec.md A17): multipliers of the actor - dispersion, recoil, reload_speed, draw_speed,
+        // visibility, noise (0.1..3, 1 after every load)
+        .def("get_actor_factor", &CScriptGameObject::GetActorFactor)
+        .def("set_actor_factor", &CScriptGameObject::SetActorFactor)
         //-AVO
 
         ;

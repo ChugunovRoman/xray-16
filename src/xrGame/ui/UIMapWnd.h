@@ -171,10 +171,45 @@ public:
     void MoveScrollV(float dy);
     void MoveScrollH(float dx);
 
+    // The menu of a spot window (CUILevelMap, MAP_SELECT_SPOT2); w nullptr - only clears the box
     void ActivatePropertiesBox(CUIWindow* w);
+    // P46 stage 2: a spot under the cursor got a down of a button (CMapSpot::OnMouseDown, any button, a left double
+    // click too; button: 0 left, 1 right, 2 middle). The topmost spot of the down is kept: the click of this press goes
+    // to Lua on the up of the button with this spot (then the task of the spot / the menu of the spot)
+    void SpotPressed(CMapLocation* location, int button);
     // Right click on an empty place of a level map: calls pda.map_empty_menu(level_name, x, z). true - a level map
     // under the cursor got the click
     bool ActivateEmptyMapMenu();
+    // The level map under the cursor and the real point (x, z of the level) there; false - no level map / outside it
+    bool CursorToLevelPoint(shared_str& level_name, Fvector2& real);
+    // P46 stage 2 (plans/addon_api_ideas/pda_map_input_plan.md): a click of the map to Lua -
+    // pda.map_click(button, spot_id, spot_type, level_name, x, z, modifiers) -> true when Lua took it (the engine then
+    // does nothing more). button: "left" / "right" / "middle"; spot_id -1 and spot_type "" - an empty place; x, z - the
+    // point of the level under the cursor (level_name "" - none: the global map)
+    bool MapClickToScript(pcstr button, CMapLocation* location);
+    // The spot type a location was added with ("" - not in the map manager any more)
+    static shared_str SpotTypeOf(CMapLocation* location);
+
+private:
+    // P46 stage 2: a press of the left / right / middle button over the map - where it went down and the spot under the
+    // cursor then (location nullptr - an empty place). A click is an up near the down, not a drag of the map. The
+    // location is only compared (CMapManager::FindLocationInfo, with its id and spot type) before use on the up: it may
+    // be removed and deleted meanwhile
+    struct SMapPress
+    {
+        Fvector2 pos{};
+        CMapLocation* location{};
+        shared_str spot_type;
+        u16 spot_id{};
+        bool down{};
+    };
+    SMapPress m_press[3];
+    // The up of a button that went down over the map (press): the click to Lua, then the engine way of the click
+    void MapClickUp(int button, const SMapPress& press, const Fvector2& cursor);
+    // The menu of a spot: pda.property_box_add_properties fills the box (no Lua click call)
+    void ShowSpotMenu(CMapLocation* location);
+    // A left click on a spot: the task of the spot becomes the active one
+    void ActivateSpotTask(CMapLocation* location);
 
 public:
     CUICustomMap* m_tgtMap;

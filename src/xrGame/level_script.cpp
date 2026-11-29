@@ -28,6 +28,7 @@
 #include "game_cl_single.h"
 #include "game_sv_single.h"
 #include "map_manager.h"
+#include "xrCore/Threading/ScopeLock.hpp"
 #include "map_spot.h"
 #include "map_location.h"
 #include "alife_simulator.h"
@@ -326,17 +327,24 @@ bool draw_polyline(pcstr id, const luabind::object& points, bool closed, u32 col
 void map_add_object_spot(u16 id, LPCSTR spot_type, LPCSTR text)
 {
     CMapLocation* ml = Level().MapManager().AddMapLocation(spot_type, id);
+    ScopeLock lock(&Level().MapManager().LocationsLock()); // K4: Update on main must not touch it meanwhile
+    if (ml->Released())
+        return;
     if (xr_strlen(text))
         ml->SetHint(text);
 }
 void map_set_object_spot(u16 id, LPCSTR spot_type, LPCSTR text)
 {
     CMapLocation* ml = Level().MapManager().SetMapLocation(spot_type, id);
+    ScopeLock lock(&Level().MapManager().LocationsLock()); // K4: Update on main must not touch it meanwhile
+    if (ml->Released())
+        return;
     if (xr_strlen(text))
         ml->SetHint(text);
 }
 void map_change_spot_size(u16 id, LPCSTR spot_type, float width, float height)
 {
+    ScopeLock lock(&Level().MapManager().LocationsLock()); // K4: Update on main must not touch it meanwhile
     CMapLocation* ml = Level().MapManager().GetMapLocation(spot_type, id);
     if (!ml)
         return;
@@ -344,6 +352,7 @@ void map_change_spot_size(u16 id, LPCSTR spot_type, float width, float height)
 }
 void map_change_spot_texture(u16 id, LPCSTR spot_type, LPCSTR path)
 {
+    ScopeLock lock(&Level().MapManager().LocationsLock()); // K4: Update on main must not touch it meanwhile
     CMapLocation* ml = Level().MapManager().GetMapLocation(spot_type, id);
     if (!ml)
         return;
@@ -351,6 +360,7 @@ void map_change_spot_texture(u16 id, LPCSTR spot_type, LPCSTR path)
 }
 void map_change_spot_texture_rect(u16 id, LPCSTR spot_type, Frect rect)
 {
+    ScopeLock lock(&Level().MapManager().LocationsLock()); // K4: Update on main must not touch it meanwhile
     CMapLocation* ml = Level().MapManager().GetMapLocation(spot_type, id);
     if (!ml)
         return;
@@ -358,6 +368,7 @@ void map_change_spot_texture_rect(u16 id, LPCSTR spot_type, Frect rect)
 }
 void map_change_spot_texture_offset(u16 id, LPCSTR spot_type, float x, float y)
 {
+    ScopeLock lock(&Level().MapManager().LocationsLock()); // K4: Update on main must not touch it meanwhile
     CMapLocation* ml = Level().MapManager().GetMapLocation(spot_type, id);
     if (!ml)
         return;
@@ -365,6 +376,7 @@ void map_change_spot_texture_offset(u16 id, LPCSTR spot_type, float x, float y)
 }
 void map_change_spot_texture_offset_x(u16 id, LPCSTR spot_type, float x)
 {
+    ScopeLock lock(&Level().MapManager().LocationsLock()); // K4: Update on main must not touch it meanwhile
     CMapLocation* ml = Level().MapManager().GetMapLocation(spot_type, id);
     if (!ml)
         return;
@@ -372,6 +384,7 @@ void map_change_spot_texture_offset_x(u16 id, LPCSTR spot_type, float x)
 }
 void map_change_spot_texture_offset_y(u16 id, LPCSTR spot_type, float y)
 {
+    ScopeLock lock(&Level().MapManager().LocationsLock()); // K4: Update on main must not touch it meanwhile
     CMapLocation* ml = Level().MapManager().GetMapLocation(spot_type, id);
     if (!ml)
         return;
@@ -379,6 +392,7 @@ void map_change_spot_texture_offset_y(u16 id, LPCSTR spot_type, float y)
 }
 void map_change_spot_color(u16 id, LPCSTR spot_type, u32 color)
 {
+    ScopeLock lock(&Level().MapManager().LocationsLock()); // K4: Update on main must not touch it meanwhile
     CMapLocation* ml = Level().MapManager().GetMapLocation(spot_type, id);
     if (!ml)
         return;
@@ -391,6 +405,9 @@ void map_change_spot_color(u16 id, LPCSTR spot_type, u32 color)
 void map_add_object_spot_ser(u16 id, LPCSTR spot_type, LPCSTR text)
 {
     CMapLocation* ml = Level().MapManager().AddMapLocation(spot_type, id);
+    ScopeLock lock(&Level().MapManager().LocationsLock()); // K4: Update on main must not touch it meanwhile
+    if (ml->Released())
+        return;
     if (xr_strlen(text))
         ml->SetHint(text);
 
@@ -399,6 +416,7 @@ void map_add_object_spot_ser(u16 id, LPCSTR spot_type, LPCSTR text)
 
 void map_change_spot_hint(u16 id, LPCSTR spot_type, LPCSTR text)
 {
+    ScopeLock lock(&Level().MapManager().LocationsLock()); // K4: Update on main must not touch it meanwhile
     CMapLocation* ml = Level().MapManager().GetMapLocation(spot_type, id);
     if (!ml)
         return;
@@ -410,6 +428,7 @@ void map_change_spot_hint(u16 id, LPCSTR spot_type, LPCSTR text)
 // An empty name removes the provider. false - the object has no such spot. Not saved with the spot.
 bool map_set_spot_hint_provider(u16 id, LPCSTR spot_type, LPCSTR function)
 {
+    ScopeLock lock(&Level().MapManager().LocationsLock()); // K4: Update on main must not touch it meanwhile
     CMapLocation* ml = Level().MapManager().GetMapLocation(spot_type, id);
     if (!ml)
         return false;
@@ -419,7 +438,196 @@ bool map_set_spot_hint_provider(u16 id, LPCSTR spot_type, LPCSTR function)
 
 void map_remove_object_spot(u16 id, LPCSTR spot_type) { Level().MapManager().RemoveMapLocation(spot_type, id); }
 u16 map_has_object_spot(u16 id, LPCSTR spot_type) { return Level().MapManager().HasMapLocation(spot_type, id); }
+
+// gwd_compass (plans/addons_gwd_wave/spec.md A7): level.map_spots([spot_type]) - the map locations as an array of
+// {id = object id, type = spot type, user = placed by the player with the map tool, serializable = saved with the
+// game}; only the actual ones, one entry per location (an object may have several). No argument or "" - all, the
+// automatic relation spots of NPCs included (friend_location, deadbody_location, ...): filter by type. Copied under
+// the lock of the list, built after it; the hint is not read here (it may call a Lua hint provider)
+static luabind::object map_spots_impl(lua_State* L, pcstr spot_type)
+{
+    luabind::object result = luabind::newtable(L);
+    if (!g_pGameLevel)
+        return result;
+    struct SpotFlags
+    {
+        bool user;
+        bool serializable;
+    };
+    xr_vector<SLocationKey> keys;
+    xr_vector<SpotFlags> flags;
+    {
+        // the flags of a location are read under the lock of the list too (K4): after it Update on main may release
+        // the location. The lock is recursive, CollectLocations takes it again
+        ScopeLock lock(&Level().MapManager().LocationsLock());
+        Level().MapManager().CollectLocations(spot_type ? spot_type : "", keys);
+        flags.reserve(keys.size());
+        for (const SLocationKey& key : keys)
+            flags.push_back(SpotFlags{key.location->IsUserDefined(), key.location->Serializable()});
+    }
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        luabind::object item = luabind::newtable(L);
+        item["id"] = int(keys[i].object_id);
+        item["type"] = keys[i].spot_type.c_str();
+        item["user"] = flags[i].user;
+        item["serializable"] = flags[i].serializable;
+        result[int(i) + 1] = item;
+    }
+    return result;
+}
+static luabind::object map_spots_all(lua_State* L) { return map_spots_impl(L, nullptr); }
+static luabind::object map_spots_of_type(lua_State* L, pcstr spot_type) { return map_spots_impl(L, spot_type); }
 bool patrol_path_exists(LPCSTR patrol_path) { return (!!ai().patrol_paths().path(patrol_path, true)); }
+
+namespace
+{
+// [GW] what the ini parser ends with a fatal error on (CInifile::Load), checked in an ltx text before the parse: a
+// section header without "]", a section declared twice, a parent of "[sec]:parent" not declared above it. Not a
+// parser - only these cases. "#include" is not supported in a text: such a line is blanked in `out` (in the log).
+// false - the text must not be parsed (the reason is in the log)
+bool patrol_text_precheck(pcstr text, size_t len, xr_string& out)
+{
+    constexpr pcstr src = "level.patrol_paths_load";
+    constexpr size_t npos = xr_string::npos;
+    const auto lower = [](xr_string s)
+    {
+        for (char& c : s)
+            c = char(tolower(u8(c)));
+        return s;
+    };
+    const auto trim = [](const xr_string& s) -> xr_string
+    {
+        const size_t first = s.find_first_not_of(" \t\r");
+        if (first == xr_string::npos)
+            return xr_string();
+        return s.substr(first, s.find_last_not_of(" \t\r") - first + 1);
+    };
+    out.assign(text, len);
+    xr_set<xr_string> sections;
+    bool in_string = false; // inside a "..." value that goes on over the next lines
+    u32 line_no = 0;
+    for (size_t pos = 0; pos < out.size();)
+    {
+        size_t end = out.find('\n', pos);
+        if (end == npos)
+            end = out.size();
+        const size_t line_begin = pos;
+        pos = end + 1;
+        ++line_no;
+        xr_string line = out.substr(line_begin, end - line_begin);
+        if (line_no == 1 && line.size() >= 3 && u8(line[0]) == 0xEF && u8(line[1]) == 0xBB && u8(line[2]) == 0xBF)
+            line.erase(0, 3);
+        line = trim(line);
+        if (in_string)
+        {
+            if (std::count(line.begin(), line.end(), '"') % 2)
+                in_string = false;
+            continue;
+        }
+        // the comments are cut the way CInifile::Load does: ';' or "//" (the first '/'), not inside quotes
+        size_t comm = line.find(';');
+        const size_t slash = line.find('/');
+        if (slash != npos && slash + 1 < line.size() && line[slash + 1] == '/' && (comm == npos || slash < comm))
+            comm = slash;
+        if (comm != npos)
+        {
+            const size_t q1 = line.find('"');
+            const size_t q2 = q1 != npos && q1 < comm ? line.find('"', q1 + 1) : npos;
+            if (q2 == npos || q2 < comm)
+                line.erase(comm);
+        }
+        if (line.empty())
+            continue;
+        if (line[0] == '#' && line.find("#include") != npos)
+        {
+            Msg("! [GW] %s: line %u: #include is not supported in a text - the line is skipped", src, line_no);
+            std::fill(out.begin() + line_begin, out.begin() + end, ' ');
+            continue;
+        }
+        if (line[0] == '[')
+        {
+            const size_t close = line.find(']');
+            if (close == npos)
+            {
+                Msg("! [GW] %s: line %u: the section header \"%s\" has no ']' - nothing is loaded", src, line_no,
+                    line.c_str());
+                return false;
+            }
+            const xr_string name = lower(line.substr(1, close - 1));
+            // the parents are looked up among the sections above (CInifile::r_section), the section itself is not there
+            if (line.compare(close, 2, "]:") == 0)
+            {
+                const xr_string parents = line.substr(close + 2);
+                for (size_t from = 0; from <= parents.size();)
+                {
+                    size_t comma = parents.find(',', from);
+                    if (comma == npos)
+                        comma = parents.size();
+                    const xr_string parent = lower(trim(parents.substr(from, comma - from)));
+                    from = comma + 1;
+                    if (!parent.empty() && sections.find(parent) == sections.end())
+                    {
+                        Msg("! [GW] %s: line %u: the parent [%s] of the section [%s] is not declared above it - "
+                            "nothing is loaded", src, line_no, parent.c_str(), name.c_str());
+                        return false;
+                    }
+                }
+            }
+            if (!sections.insert(name).second)
+            {
+                Msg("! [GW] %s: line %u: the section [%s] is declared twice - nothing is loaded", src, line_no,
+                    name.c_str());
+                return false;
+            }
+            continue;
+        }
+        // name = value: an odd count of quotes in the value goes on over the next lines
+        const size_t eq = line.find('=');
+        if (eq != npos && std::count(line.begin() + eq + 1, line.end(), '"') % 2)
+            in_string = true;
+    }
+    return true;
+}
+
+// [GW] runtime patrol paths (plans/mode_level_editor/01-plan.md, R3-B): the [patrol@<level>@<name>] sections of an ltx
+// text (the format of way_*.ltx). A runtime path of the same name is replaced only with replace; a path of the spawn
+// or of [gw_patrol_files] is never touched. The paths live until the storage is built again (a load, a new game).
+// Returns how many paths were added; names - their names as the engine has them (a name of a section is lower case)
+u32 patrol_paths_load_text(pcstr ltx_text, size_t len, bool replace, xr_vector<shared_str>& names)
+{
+    if (!ltx_text || !len)
+        return 0;
+    xr_string text;
+    if (!patrol_text_precheck(ltx_text, len, text))
+        return 0;
+    IReader reader((void*)text.data(), text.size());
+    CInifile ini(&reader, FS.get_path("$game_config$")->m_Path);
+    return ai().patrol_paths_load_ini(ini, "level.patrol_paths_load", replace, &names);
+}
+
+// level.patrol_paths_load(text[, replace = true]) -> count, {name, ...}: a raw Lua function, luabind gives one result
+int patrol_paths_load_lua(lua_State* L)
+{
+    size_t len = 0;
+    const pcstr text = lua_type(L, 1) == LUA_TSTRING ? lua_tolstring(L, 1, &len) : nullptr;
+    const bool replace = lua_isnoneornil(L, 2) ? true : !!lua_toboolean(L, 2);
+    if (!text && !lua_isnoneornil(L, 1))
+        Msg("! [GW] level.patrol_paths_load: the text is a %s, not a string - nothing is loaded",
+            lua_typename(L, lua_type(L, 1)));
+    xr_vector<shared_str> names;
+    const u32 added = patrol_paths_load_text(text, len, replace, names);
+    lua_pushinteger(L, lua_Integer(added));
+    lua_createtable(L, int(names.size()), 0);
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        lua_pushstring(L, names[i].c_str());
+        lua_rawseti(L, -2, int(i + 1));
+    }
+    return 2;
+}
+} // namespace
+
 void prefetch_sound(LPCSTR name) { Level().PrefetchSound(name); }
 CClientSpawnManager& get_client_spawn_manager() { return (Level().client_spawn_manager()); }
 
@@ -1135,6 +1343,8 @@ void CLevel::script_register(lua_State* luaState)
         def("vertex_in_direction", vertex_in_direction),
         def("rain_factor", rain_factor),
         def("patrol_path_exists", patrol_path_exists),
+        def("patrol_path_remove", +[](pcstr name) -> bool { return ai().patrol_path_remove(name); }),
+        def("patrol_path_is_runtime", +[](pcstr name) -> bool { return ai().patrol_path_is_runtime(name); }),
         def("vertex_position", vertex_position),
         def("game_vertex_id", game_vertex_id), // RS4 (plans/addon_runtime_smarts): cross table, 65535 on an error
         def("name", +[]() { return Level().name().c_str(); }),
@@ -1155,6 +1365,8 @@ void CLevel::script_register(lua_State* luaState)
         // def("map_add_object_spot_complex", map_add_object_spot_complex),
         def("map_remove_object_spot", map_remove_object_spot),
         def("map_has_object_spot", map_has_object_spot),
+        def("map_spots", &map_spots_all),
+        def("map_spots", &map_spots_of_type),
         def("map_change_spot_hint", map_change_spot_hint),
         def("map_set_spot_hint_provider", map_set_spot_hint_provider),
 
@@ -1340,6 +1552,16 @@ void CLevel::script_register(lua_State* luaState)
         def("ui_anchor_remove", +[](CUIWindow* wnd) -> bool { return gw::world_draw::AnchorRemove(wnd); }),
         def("ui_anchor_clear", +[]() { gw::world_draw::AnchorClear(); })
     ];
+
+    // [GW] level.patrol_paths_load returns two values (the count, the names): a raw function in the table of the
+    // namespace (luabind makes it a plain global table)
+    lua_getglobal(luaState, "level");
+    if (lua_istable(luaState, -1))
+    {
+        lua_pushcfunction(luaState, &patrol_paths_load_lua);
+        lua_setfield(luaState, -2, "patrol_paths_load");
+    }
+    lua_pop(luaState, 1);
 
     module(luaState, "actor_stats")
     [

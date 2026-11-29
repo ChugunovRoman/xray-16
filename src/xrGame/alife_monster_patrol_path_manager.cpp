@@ -35,19 +35,28 @@ CALifeMonsterPatrolPathManager::CALifeMonsterPatrolPathManager(object_type* obje
 }
 
 void CALifeMonsterPatrolPathManager::path(const shared_str& path_name) { path(ai().patrol_paths().path(path_name)); }
+
+// [GW] a runtime patrol path may be removed (level.patrol_path_remove) or replaced by a shorter one while the logic
+// still names it: no path or no current point - the target is where the monster is (it stays), not a null dereference
 const CALifeMonsterPatrolPathManager::_GRAPH_ID& CALifeMonsterPatrolPathManager::target_game_vertex_id() const
 {
-    return (path().vertex(m_current_vertex_index)->data().game_vertex_id());
+    if (const CPatrolPath::CVertex* vertex = m_path ? m_path->vertex(m_current_vertex_index) : nullptr)
+        return (vertex->data().game_vertex_id());
+    return object().get_object().m_tGraphID;
 }
 
 u32 CALifeMonsterPatrolPathManager::target_level_vertex_id() const
 {
-    return (path().vertex(m_current_vertex_index)->data().level_vertex_id());
+    if (const CPatrolPath::CVertex* vertex = m_path ? m_path->vertex(m_current_vertex_index) : nullptr)
+        return (vertex->data().level_vertex_id());
+    return object().get_object().m_tNodeID;
 }
 
 const Fvector& CALifeMonsterPatrolPathManager::target_position() const
 {
-    return (path().vertex(m_current_vertex_index)->data().position());
+    if (const CPatrolPath::CVertex* vertex = m_path ? m_path->vertex(m_current_vertex_index) : nullptr)
+        return (vertex->data().position());
+    return object().get_object().o_Position;
 }
 
 void CALifeMonsterPatrolPathManager::select_nearest()
@@ -128,7 +137,16 @@ bool CALifeMonsterPatrolPathManager::location_reached() const
 
 void CALifeMonsterPatrolPathManager::navigate()
 {
-    const CPatrolPath::CVertex& vertex = *path().vertex(m_current_vertex_index);
+    const CPatrolPath::CVertex* current = path().vertex(m_current_vertex_index);
+    if (!current)
+    {
+        // [GW] the start point is not on the path (a shorter path of the same name): the patrol is over
+        Msg("! [GW] ALife monster [%s]: the patrol path [%s] has no point %u - the patrol is completed",
+            object().get_object().name_replace(), path().m_name.c_str(), m_current_vertex_index);
+        m_completed = true;
+        return;
+    }
+    const CPatrolPath::CVertex& vertex = *current;
 
     typedef CPatrolPath::CVertex::EDGES EDGES;
     EDGES::const_iterator I = vertex.edges().begin(), B = I;

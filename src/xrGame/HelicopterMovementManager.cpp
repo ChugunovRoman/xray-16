@@ -212,7 +212,22 @@ void SHeliMovementState::goPatrolByPatrolPath(LPCSTR path_name, int start_idx)
 
     currPatrolPath = ai().patrol_paths().path(patrol_path_name);
     need_to_del_path = false;
-    currPatrolVertex = currPatrolPath->vertex(patrol_begin_idx);
+    // [GW] a runtime patrol path may be removed or replaced by a shorter one (level.patrol_path_remove /
+    // patrol_paths_load) while the heli logic still names it: no path - no patrol, no point - the first one
+    currPatrolVertex = currPatrolPath ? currPatrolPath->vertex(patrol_begin_idx) : nullptr;
+    if (!currPatrolVertex && currPatrolPath && !currPatrolPath->vertices().empty())
+    {
+        currPatrolVertex = currPatrolPath->vertices().begin()->second;
+        Msg("! [GW] helicopter: the patrol path [%s] has no point %d - the point %u is taken",
+            patrol_path_name.c_str(), start_idx, currPatrolVertex->vertex_id());
+    }
+    if (!currPatrolVertex)
+    {
+        Msg("! [GW] helicopter: there is no patrol path [%s] - the patrol is not started", patrol_path_name.c_str());
+        currPatrolPath = nullptr;
+        type = eMovNone;
+        return;
+    }
 
     desiredPoint = currPatrolVertex->data().position();
 
@@ -289,7 +304,16 @@ void SHeliMovementState::load(IReader& input_packet)
     {
         currPatrolPath = ai().patrol_paths().path(patrol_path_name);
         int idx = input_packet.r_s32();
-        currPatrolVertex = currPatrolPath->vertex(idx);
+        // [GW] a runtime patrol path is not there yet on a load (Lua adds it again later) or it is shorter now:
+        // the saved data is read anyway, the patrol stops instead of a null dereference
+        currPatrolVertex = currPatrolPath ? currPatrolPath->vertex(idx) : nullptr;
+        if (!currPatrolVertex)
+        {
+            Msg("! [GW] helicopter: the saved patrol path [%s] (point %d) is not there - the patrol is stopped",
+                patrol_path_name.c_str(), idx);
+            currPatrolPath = nullptr;
+            type = eMovNone;
+        }
     }
     if (type == eMovRoundPath)
     {

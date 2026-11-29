@@ -76,7 +76,29 @@ void CALifeSmartTerrainTask::setup_patrol_point(const shared_str& patrol_path_na
     const CPatrolPath* patrol_path = GetPatrolPath(patrol_path_name);
     VERIFY(patrol_path);
 
-    m_patrol_point = &patrol_path->vertex(patrol_point_index)->data();
+    // [GW] a runtime patrol path may be removed (level.patrol_path_remove) or replaced by a shorter one while the
+    // logic of a smart terrain still names it: report it and fall back instead of dereferencing null
+    const CPatrolPath::CVertex* vertex = patrol_path ? patrol_path->vertex(patrol_point_index) : nullptr;
+    if (!vertex && patrol_path && !patrol_path->vertices().empty())
+    {
+        vertex = patrol_path->vertices().begin()->second;
+        Msg("! [GW] CALifeSmartTerrainTask: the patrol path [%s] has no point %u (%u points) - the point %u is taken",
+            patrol_path_name.c_str(), patrol_point_index, u32(patrol_path->vertices().size()), vertex->vertex_id());
+    }
+    if (!vertex)
+    {
+        // no path at all: a game vertex of the current level (else the first one), the task stays usable
+        GameGraph::_GRAPH_ID gvid = GameGraph::_GRAPH_ID(0);
+        if (ai().get_level_graph() && ai().game_graph().valid_vertex_id(ai().game_graph().current_level_vertex()))
+            gvid = ai().game_graph().current_level_vertex();
+        m_game_vertex_id = gvid;
+        m_level_vertex_id = ai().game_graph().vertex(gvid)->level_vertex_id();
+        Msg("! [GW] CALifeSmartTerrainTask: there is no patrol path [%s] (point %u) - the game vertex %u is taken",
+            patrol_path_name.c_str(), patrol_point_index, u32(gvid));
+        return;
+    }
+
+    m_patrol_point = &vertex->data();
     VERIFY(m_patrol_point);
 }
 

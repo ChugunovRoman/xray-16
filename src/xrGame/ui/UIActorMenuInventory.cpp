@@ -558,6 +558,8 @@ void CUIActorMenu::InitCellForSlot(u16 slot_idx)
     //	helmet->ReloadBonesProtection();
 }
 
+bool is_item_in_list(CUIDragDropListEx* pList, PIItem item); // UIActorMenuTrade.cpp
+
 void CUIActorMenu::InitInventoryContents(CUIDragDropListEx* pBagList, bool onlyBagList /*= false*/)
 {
     ClearAllLists();
@@ -565,8 +567,19 @@ void CUIActorMenu::InitInventoryContents(CUIDragDropListEx* pBagList, bool onlyB
     m_UIPropertiesBox->Hide();
     SetCurrentItem(NULL);
 
-    CUIDragDropListEx* curr_list = pBagList;
+    FillActorBag(pBagList, onlyBagList, nullptr);
 
+    if (onlyBagList)
+        return;
+
+    InitEquipmentCells();
+
+    if (m_pQuickSlot)
+        m_pQuickSlot->ReloadReferences(m_pActorInvOwner);
+}
+
+void CUIActorMenu::FillActorBag(CUIDragDropListEx* curr_list, bool onlyBagList, CUIDragDropListEx* exclude)
+{
     SetInvGridSize(curr_list);
 
     TIItemContainer ruck_list;
@@ -576,11 +589,14 @@ void CUIActorMenu::InitInventoryContents(CUIDragDropListEx* pBagList, bool onlyB
         ruck_list = m_pActorInvOwner->inventory().m_ruck;
 
     std::sort(ruck_list.begin(), ruck_list.end(), InventoryUtilities::GreaterRoomInRuck);
+    ArrangeBagItems(ruck_list, "actor_bag");
 
     for (PIItem item : ruck_list)
     {
         CMPPlayersBag* bag = smart_cast<CMPPlayersBag*>(&item->object());
         if (bag)
+            continue;
+        if (exclude && is_item_in_list(exclude, item))
             continue;
 
         CUICellItem* itm = create_cell_item(item);
@@ -588,14 +604,111 @@ void CUIActorMenu::InitInventoryContents(CUIDragDropListEx* pBagList, bool onlyB
         if (m_currMenuMode == mmTrade && m_pPartnerInvOwner)
             ColorizeItem(itm, !CanMoveToPartner(item));
     }
+}
 
-    if (onlyBagList)
+void CUIActorMenu::ArrangeBagItems(TIItemContainer& items, pcstr list_name) const
+{
+    if (items.empty())
         return;
 
-    InitEquipmentCells();
+    luabind::functor<luabind::object> funct;
+    if (!GEnv.ScriptEngine->functor("actor_menu_inventory.CUIActorMenu_ArrangeItems", funct))
+        return;
 
-    if (m_pQuickSlot)
-        m_pQuickSlot->ReloadReferences(m_pActorInvOwner);
+    lua_State* L = GEnv.ScriptEngine->lua();
+    luabind::object ids = luabind::newtable(L);
+    int index = 1;
+    for (PIItem item : items)
+        ids[index++] = int(item->object_id());
+
+    const luabind::object result = funct(ids, list_name, int(m_currMenuMode));
+    if (!result.is_valid() || luabind::type(result) != LUA_TTABLE)
+        return; // nil: the default order, everything shown
+
+    // the array part in its order; an unknown or a repeated id is skipped, a missing item is not shown
+    TIItemContainer arranged;
+    arranged.reserve(items.size());
+    const int limit = int(items.size()) * 2 + 1;
+    for (int i = 1; i <= limit; ++i)
+    {
+        const luabind::object value = result[i];
+        const int type = luabind::type(value);
+        if (type == LUA_TNIL)
+            break;
+        if (type != LUA_TNUMBER)
+            continue;
+        const int id = luabind::object_cast<int>(value);
+        const auto found = std::find_if(items.begin(), items.end(),
+            [id](PIItem item) { return item && int(item->object_id()) == id; });
+        if (found == items.end())
+            continue;
+        arranged.push_back(*found);
+        *found = nullptr;
+    }
+    items.swap(arranged);
+}
+
+void CUIActorMenu::RequestReloadLists()
+{
+    if (m_currMenuMode == mmUndefined || m_currMenuMode == mmUpgrade)
+        return;
+    // the net events of the moves of Lua are handled within a frame or two
+    m_reload_lists_frame = Device.dwFrame + 2;
+}
+
+void CUIActorMenu::ReloadBagLists()
+{
+    m_pMouseCapturer = nullptr;
+    m_UIPropertiesBox->Hide();
+    SetCurrentItem(nullptr);
+
+    switch (m_currMenuMode)
+    {
+    case mmInventory:
+    {
+        InitInventoryContents(m_pLists[eInventoryBagList]);
+        UpdateOutfit();
+        UpdateActor();
+        break;
+    }
+    case mmTrade:
+    {
+        if (!EnsureTradePartnerValid())
+            break;
+        // the deal lists stay as they are: only the bags are refilled, the items of the deal are not repeated
+        CUIDragDropListEx* actor_bag = m_pLists[eTradeActorBagList];
+        actor_bag->ClearAll(true);
+        FillActorBag(actor_bag, m_pLists[eSearchLootActorBagList] != m_pLists[eInventoryBagList],
+            m_pLists[eTradeActorList]);
+        InitPartnerInventoryContents();
+        UpdatePrices();
+        break;
+    }
+    case mmDeadBodySearch:
+    {
+        // The body / the box may be gone since the window opened (removed, then addons.inventory_reload or an earlier
+        // RequestReloadLists): close the window, nothing is read from the freed object (the partner and the box are
+        // looked up by their ids)
+        const bool has_partner = m_pPartnerInvOwner || m_partnerInvOwnerNetId != u16(-1);
+        if (has_partner ? !EnsureTradePartnerValid() : !EnsureInvBoxValid())
+        {
+            HideDialog();
+            return;
+        }
+        CUIDragDropListEx* actor_bag = m_pLists[eSearchLootActorBagList];
+        InitInventoryContents(actor_bag, actor_bag != m_pLists[eInventoryBagList]);
+        if (m_pEquipOwner)
+            FillPartnerEquipmentBag();
+        else
+            FillSearchPartnerBag();
+        UpdateDeadBodyBag();
+        UpdateOutfit();
+        UpdateActor();
+        break;
+    }
+    default: break;
+    }
+    highlight_equipped();
 }
 
 void CUIActorMenu::InitEquipmentCells()

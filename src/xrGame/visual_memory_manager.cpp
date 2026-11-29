@@ -417,6 +417,11 @@ float CVisualMemoryManager::get_visible_value(const CGameObject* game_object,
     if (distance <= always_visible_distance + EPS_L)
         return (current_state().m_visibility_threshold);
 
+    // gwd_skills (spec.md A17): how fast NPCs notice the actor (its visibility multiplier); the "always visible"
+    // distance above is not changed
+    const float actor_factor =
+        (g_actor && game_object == g_actor) ? g_actor->GwFactor(CActor::gwafVisibility) : 1.f;
+
     if (npc_perf_visible_value_native)
     {
         // visual_memory_manager.get_visible_value of the scripts (Alundaio's formula: the distance to the object
@@ -426,17 +431,17 @@ float CVisualMemoryManager::get_visible_value(const CGameObject* game_object,
         float light = luminocity <= 0.f ? 0.0001f : luminocity;
         if (LevelUnderground())
             light += 0.35f;
-        return time_delta / current_state().m_time_quant * light *
+        return actor_factor * time_delta / current_state().m_time_quant * light *
             (1.f + current_state().m_velocity_factor * object_velocity) * (dist - object_distance) / dist;
     }
 
     //Alundaio: hijack not_yet_visible_object to lua
     luabind::functor<float> funct;
     if (GEnv.ScriptEngine->functor("visual_memory_manager.get_visible_value", funct))
-        return (funct(m_object ? m_object->lua_game_object() : nullptr, game_object ? game_object->lua_game_object() : nullptr, time_delta, current_state().m_time_quant, luminocity, current_state().m_velocity_factor, object_velocity, distance, object_distance, always_visible_distance));
+        return actor_factor * (funct(m_object ? m_object->lua_game_object() : nullptr, game_object ? game_object->lua_game_object() : nullptr, time_delta, current_state().m_time_quant, luminocity, current_state().m_velocity_factor, object_velocity, distance, object_distance, always_visible_distance));
     //-Alundaio
 
-    return (time_delta / current_state().m_time_quant * luminocity *
+    return actor_factor * (time_delta / current_state().m_time_quant * luminocity *
         (1.f + current_state().m_velocity_factor * object_velocity) * (distance - object_distance) /
         (distance - always_visible_distance));
 }

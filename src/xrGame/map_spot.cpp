@@ -4,6 +4,7 @@
 
 #include "ui/UIXmlInit.h"
 #include "ui/UIMapWnd.h"
+#include "ui/UIMap.h"
 #include "Level.h"
 #include "ui/UIInventoryUtilities.h"
 #include "xrEngine/xr_object.h"
@@ -80,26 +81,32 @@ void CMapSpot::Update()
 
 bool CMapSpot::OnMouseDown(int mouse_btn)
 {
+    // P46 stage 2: the PDA map window keeps the spot a button went down on (any button): the click goes to Lua on the up
+    // of that button with this spot, then the task of the spot becomes active (left) / its menu opens (right) - see
+    // CUIMapWnd::MapClickUp. The spots of the mini map have no map window
+    const int button = mouse_btn == MOUSE_1 ? 0 : mouse_btn == MOUSE_2 ? 1 : mouse_btn == MOUSE_3 ? 2 : -1;
+    if (button >= 0)
+    {
+        if (CUILevelMap* level_map = smart_cast<CUILevelMap*>(GetMessageTarget()))
+        {
+            if (CUIMapWnd* map_wnd = level_map->MapWnd())
+                map_wnd->SpotPressed(m_map_location, button);
+        }
+    }
+
     switch (mouse_btn)
     {
-    case MOUSE_1:
-    {
-        CGameTask* t = Level().GameTaskManager().HasGameTask(m_map_location, true);
-        if (t)
-        {
-            GetMessageTarget()->SendMessage(this, MAP_SELECT_SPOT);
-            return true;
-        }
-        return false;
+    // the down stays taken as before: on a task spot (left) and on any spot (right)
+    case MOUSE_1: return Level().GameTaskManager().HasGameTask(m_map_location, true) != nullptr;
+    case MOUSE_2: return true;
+    default: return false;
     }
-    case MOUSE_2:
-    {
-        GetMessageTarget()->SendMessage(this, MAP_SELECT_SPOT2);
-        return true;
-    }
-    default:
-        return false;
-    }
+}
+
+bool CMapSpot::OnDbClick()
+{
+    inherited::OnDbClick();
+    return OnMouseDown(MOUSE_1);
 }
 
 void CMapSpot::OnFocusLost()

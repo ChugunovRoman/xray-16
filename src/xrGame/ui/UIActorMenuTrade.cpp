@@ -96,6 +96,7 @@ void CUIActorMenu::InitPartnerInventoryContents()
     TIItemContainer items_list;
     m_pPartnerInvOwner->inventory().AddAvailableItems(items_list, true);
     std::sort(items_list.begin(), items_list.end(), InventoryUtilities::GreaterRoomInRuck);
+    ArrangeBagItems(items_list, "partner_bag");
 
     m_pLists[eTradePartnerBagList]->ClearAll(true);
 

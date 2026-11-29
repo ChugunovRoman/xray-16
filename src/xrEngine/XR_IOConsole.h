@@ -138,6 +138,12 @@ public:
     using ExecuteHook = void (*)(pcstr name, pcstr args);
     static void SetExecuteHook(ExecuteHook hook);
 
+    // True only while ExecuteCommand runs a command typed by the player in the console (record_cmd); commands from
+    // configs, scripts and plugins, and commands that a typed one runs in turn, see false. Lua: is_user_command().
+    // Per thread (a thread_local flag in XR_IOConsole.cpp): a command run on another thread meanwhile (Lua of the
+    // game logic thread beside the input on main) neither sees nor changes the flag of this one
+    bool IsUserCommand() const;
+
     bool GetBool(pcstr cmd) const;
     float GetFloat(pcstr cmd, float& min, float& max) const;
     int GetInteger(pcstr cmd, int& min, int& max) const;

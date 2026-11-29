@@ -119,6 +119,7 @@ void CUIActorMenu::SetInvBox(CInventoryBox* box)
 {
     R_ASSERT(!IsShown());
     m_pInvBox = box;
+    m_invBoxNetId = box ? box->ID() : u16(-1);
     if (box)
     {
         m_pInvBox->set_in_use(true);
@@ -133,6 +134,7 @@ void CUIActorMenu::SetMenuMode(EMenuMode mode)
         m_hint_wnd->set_text(NULL);
     m_message_static = nullptr;
 
+    m_reload_lists_frame = 0;
     if (mode != m_currMenuMode)
     {
         switch (m_currMenuMode)
@@ -335,6 +337,14 @@ void CUIActorMenu::Update()
     default: R_ASSERT(0); break;
     }
 
+    // CUIActorMenu:reload_lists() of Lua: the mode could have closed the window above
+    if (m_reload_lists_frame && Device.dwFrame >= m_reload_lists_frame && !CUIDragDropListEx::m_drag_item &&
+        m_currMenuMode != mmUndefined)
+    {
+        m_reload_lists_frame = 0;
+        ReloadBagLists();
+    }
+
     inherited::Update();
     if (m_ItemInfo)
         m_ItemInfo->Update();
@@ -403,6 +413,38 @@ bool CUIActorMenu::EnsureTradePartnerValid()
     }
     m_partnerInvOwnerNetId = go->ID();
     return EnsureTradePartnerValid();
+}
+
+CInventoryOwner* CUIActorMenu::GetValidPartner()
+{
+    if (m_currMenuMode == mmUndefined || m_currMenuMode == mmInventory)
+        return nullptr;
+    return EnsureTradePartnerValid() ? m_pPartnerInvOwner : nullptr;
+}
+
+bool CUIActorMenu::EnsureInvBoxValid()
+{
+    if (!g_pGameLevel || m_invBoxNetId == u16(-1))
+        return false;
+
+    // By the id: the box may have been destroyed since SetInvBox, m_pInvBox is not touched before it is found
+    IGameObject* found = Level().Objects.net_Find(m_invBoxNetId);
+    CInventoryBox* box = found ? smart_cast<CInventoryBox*>(found) : nullptr;
+    if (!box)
+    {
+        m_pInvBox = nullptr;
+        m_invBoxNetId = u16(-1);
+        return false;
+    }
+    m_pInvBox = box;
+    return true;
+}
+
+CInventoryBox* CUIActorMenu::GetValidInvBox()
+{
+    if (m_currMenuMode != mmDeadBodySearch)
+        return nullptr;
+    return EnsureInvBoxValid() ? m_pInvBox : nullptr;
 }
 
 void CUIActorMenu::CheckDistance()

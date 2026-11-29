@@ -455,6 +455,24 @@ public:
     float m_fWalk_StrafeFactor;
     float m_fRun_StrafeFactor;
 
+    // gwd_skills (plans/addons_gwd_wave/spec.md A17, the second queue): multipliers of the actor that Lua sets
+    // (game_object:set_actor_factor / get_actor_factor, 0.1..3). Back to 1 on every load of the actor (CActor::Load):
+    // not saved, the addon applies them again. Where they act: dispersion - CWeapon::GetFireDispersion of a weapon the
+    // actor holds; recoil - the camera recoil of its shots; reload_speed / draw_speed - the reload and show / hide HUD
+    // motions; visibility - how fast NPCs notice it; noise - the power of its steps and item sounds (not its shots)
+    enum EGwActorFactor : u8
+    {
+        gwafDispersion,
+        gwafRecoil,
+        gwafReloadSpeed,
+        gwafDrawSpeed,
+        gwafVisibility,
+        gwafNoise,
+        gwafCount
+    };
+    float m_gw_factor[gwafCount]{1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
+    float GwFactor(EGwActorFactor factor) const { return m_gw_factor[factor]; }
+
 public:
     Fvector GetMovementSpeed() { return NET_SavedAccel; };
     //////////////////////////////////////////////////////////////////////////

@@ -84,6 +84,9 @@ protected:
     u32 m_startedMotionState;
     u8 m_started_rnd_anim_idx;
     bool m_bStopAtEndAnimIsRunning;
+    // The actor's reload / draw speed multiplier the current motion was started with (1 for the others): motion marks
+    // are set in the motion time, which runs this many times faster than the real one
+    float m_current_motion_speed;
 
 public:
     virtual void Load(LPCSTR section);

@@ -27,9 +27,9 @@
 #include "client_spawn_manager.h"
 #include "memory_manager.h"
 #include "xrEngine/IGame_Persistent.h"
+#include "Actor.h"
 
 #ifndef MASTER_GOLD
-#include "Actor.h"
 #include "ai_debug.h"
 #endif // MASTER_GOLD
 
@@ -145,6 +145,12 @@ void CSoundMemoryManager::feel_sound_new(
 #endif
 
     VERIFY(_valid(m_sound_threshold));
+    // gwd_skills (spec.md A17): the noise multiplier of the actor - its steps and the sounds of its items, not its shots
+    if (g_actor && object && !is_sound_type(sound_type, SOUND_TYPE_WEAPON_SHOOTING) &&
+        (object == g_actor || object->H_Parent() == g_actor))
+    {
+        sound_power *= g_actor->GwFactor(CActor::gwafNoise);
+    }
     {
         PERF_SCOPE(npc_sound_t_callback); // the hear callback queue (CScriptEntity::sound_callback)
         m_object->sound_callback(object, sound_type, position, sound_power);

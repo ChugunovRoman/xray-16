@@ -30,6 +30,19 @@ CPatrolPoint::CPatrolPoint(const CPatrolPath* path)
     reset_remap_cache();
 }
 
+CPatrolPoint::CPatrolPoint(const CPatrolPath* path, const Fvector& position, u32 flags, shared_str name,
+    u32 level_vertex_id, GameGraph::_GRAPH_ID game_vertex_id)
+    : m_name(name), m_position(position), m_flags(flags), m_level_vertex_id(level_vertex_id),
+      m_game_vertex_id(game_vertex_id)
+#ifdef DEBUG
+    , m_initialized(true), m_path(path)
+#endif
+{
+    // no correct_position here: the level graph of the point may be not loaded (a point of another level). The
+    // lazy remap of level_vertex_id() finds the vertex by the position once the level of the point is loaded
+    reset_remap_cache();
+}
+
 CPatrolPoint::CPatrolPoint(const CPatrolPoint& other)
     : ISerializable(other), m_name(other.m_name), m_position(other.m_position), m_flags(other.m_flags),
       m_level_vertex_id(other.m_level_vertex_id), m_game_vertex_id(other.m_game_vertex_id),

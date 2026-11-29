@@ -32,6 +32,8 @@ protected:
 
     bool m_actived;
     bool m_single_shot;
+    // gwd_skills (spec.md A17): the recoil multiplier of the actor, set before every Shot (1 - as configured)
+    float m_angle_factor{1.f};
 
 private:
     CRandom m_Random;
@@ -50,6 +52,7 @@ public:
     void Update();
 
     void SetRndSeed(s32 Seed);
+    void SetAngleFactor(float factor) { m_angle_factor = factor; }
 
     void Shot(CWeapon* weapon);
     void Shot2(float angle);

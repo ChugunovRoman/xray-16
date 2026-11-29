@@ -63,6 +63,8 @@ void CConsole::script_register(lua_State* luaState)
                 return val;
             })
             .def("get_token", &CConsole::GetToken)
+            // true while a command typed by the player runs (on_console_execute handlers tell it from scripts)
+            .def("is_user_command", &CConsole::IsUserCommand)
             .def("execute_deferred", +[](CConsole*, pcstr string_to_execute)
             {
                 Engine.Event.Defer("KERNEL:console", size_t(xr_strdup(string_to_execute)));

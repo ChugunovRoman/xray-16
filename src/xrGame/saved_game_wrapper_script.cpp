@@ -20,6 +20,7 @@
 #include "addon_host.h"
 #include "alife_simulator.h"
 #include "alife_object_registry.h"
+#include "xrCore/ContentPatches.h"
 
 void CSavedGameWrapper::script_register(lua_State* luaState)
 {
@@ -375,6 +376,51 @@ void CSavedGameWrapper::script_register(lua_State* luaState)
             // luabind copies the string into Lua on return; the main thread only
             static xr_string owner;
             owner = gw::addons::AddonScriptModuleOwner(module);
+            return owner.c_str();
+        }),
+        // file_owner(alias, name): the addon whose layer serves the file <alias>\<name> of the index
+        // ("$game_meshes$", "dynamics\box\box_wood_01.ogf") - content_patches::FileOwner: the id of the addon, the
+        // layer id for a layer without an addon, "base" for the base; "" - no such file. The level layout editor
+        // (gwd_level_editor) finds the addons of the decor models with it
+        def("file_owner", +[](pcstr alias, pcstr name) -> pcstr
+        {
+            // luabind copies the string into Lua on return; the main thread only
+            static xr_string owner;
+            owner.clear();
+            string_path full;
+            // path_exist first: exist() with an unknown alias asserts (update_path crashes on a missing alias)
+            if (alias && name && name[0] && FS.path_exist(alias) && FS.exist(full, alias, name))
+                xray::content_patches::FileOwner(full, owner);
+            return owner.c_str();
+        }),
+        // section_owner(section): the addon whose DLTX patch of system.ltx declared [section] (the last one of the
+        // patches that declared or deleted it: content_patches::AtomOwners); "base" - the tree of system.ltx has it
+        // (no patch declared it); "" - no such section in system_ini(), or the owners are not known (the cache of the patches
+        // was dropped by a mount of a layer). The level layout editor finds the addons of
+        // the decor sections with it
+        def("section_owner", +[](pcstr section) -> pcstr
+        {
+            static xr_string owner;
+            owner.clear();
+            if (!section || !section[0] || !pSettings->section_exist(section))
+                return owner.c_str();
+            string256 lower;
+            xr_strcpy(lower, section);
+            xr_strlwr(lower);
+            xr_vector<xr_string> owners;
+            const xr_string atom = xr_string("[") + lower + "]";
+            xray::content_patches::AtomOwners(xray::content_patches::AtomKind::Ltx, "system.ltx", atom.c_str(), owners);
+            if (owners.empty())
+            {
+                // no atom of system.ltx at all while patches lie there: the cache was dropped (a layer mounted after
+                // system.ltx was read) - the owner is unknown, not the base
+                if (!xray::content_patches::AnyAtoms(xray::content_patches::AtomKind::Ltx, "system.ltx") &&
+                    xray::content_patches::AnyModFiles("ltx"))
+                    return owner.c_str();
+                owner = xray::content_patches::kBaseOwner;
+            }
+            else
+                owner = owners.back();
             return owner.c_str();
         }),
         // plans/addon_api_ideas/spec.md P06 (Lua addons.list / addons.api_version, gw_addon_info.script):

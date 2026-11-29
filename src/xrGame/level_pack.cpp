@@ -766,6 +766,52 @@ bool SaveValueString(const GwpValue* value, xr_string& out)
     return true;
 }
 
+// The addon a save needs for its game mode or challenge (gw/game/game_mode_addon, gw/game/challenge_addon; the base
+// writes no such key): true - one of them is not installed or does not work in this run, `addon_id` and `title` (the
+// name of the mode / challenge at the save, may be empty) say which. A save without the keys, a missing or invalid
+// save - false (the callers report those themselves)
+static bool FindSaveMissingAddon(pcstr save_name, xr_string& addon_id, xr_string& title)
+{
+    gw::addons::data::SaveValues values;
+    if (!CSavedGameWrapper::saved_game_data(save_name, values))
+        return false;
+    const auto find = [&values](pcstr key) -> const GwpValue* {
+        const auto it = values.find(key);
+        return it != values.end() ? &it->second.view() : nullptr;
+    };
+    const std::pair<pcstr, pcstr> keys[] = {
+        {kSaveGameModeAddonKey, kSaveGameModeTitleKey}, {kSaveChallengeAddonKey, kSaveChallengeTitleKey}};
+    xr_vector<addons::AddonInfo> installed;
+    bool listed = false;
+    for (const auto& [addon_key, title_key] : keys)
+    {
+        xr_string id;
+        if (!SaveValueString(find(addon_key), id) || id.empty())
+            continue;
+        if (!listed)
+        {
+            installed = addons::ListAddons();
+            listed = true;
+        }
+        bool works = false;
+        for (const addons::AddonInfo& info : installed)
+        {
+            if (info.id == id)
+            {
+                works = info.active && !slots::AddonFailed(info.id.c_str());
+                break;
+            }
+        }
+        if (works)
+            continue;
+        addon_id = id;
+        if (!SaveValueString(find(title_key), title))
+            title.clear();
+        return true;
+    }
+    return false;
+}
+
 bool CanLoadSaveLevelPack(pcstr save_name)
 {
     // -addon_strict: the load would be refused at its start anyway (CanStartLevel) - here, before the menu leaves. Only
@@ -808,6 +854,20 @@ bool CanLoadSaveLevelPack(pcstr save_name)
             Msg("! [slots] Lua function gw_slots.on_save_provider_missing not found");
         return false;
     }
+    }
+    // The game mode or the challenge of the save is of an addon that is gone or switched off: its logic lives in that
+    // addon, the save cannot be played without it (plans/game_modes_challenges_api/plan.md, 3.3)
+    {
+        xr_string addon_id, title;
+        if (FindSaveMissingAddon(save_name, addon_id, title))
+        {
+            Msg("! Cannot load saved game %s: its game mode or challenge needs the addon '%s' that is not installed or "
+                "does not work", save_name, addon_id.c_str());
+            if (addons::CallLuaProtected("ui_load_dialog.on_save_addon_missing",
+                    {save_name, addon_id.c_str(), title.c_str()}) == addons::ELuaCall::NotFound)
+                Msg("! [level_pack] Lua function ui_load_dialog.on_save_addon_missing not found");
+            return false;
+        }
     }
     if (!content.pack)
         return !strict_refuses(); // a save without the pack key, a missing or invalid one

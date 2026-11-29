@@ -2369,6 +2369,50 @@ void CScriptGameObject::SetActorRunCoef(float run_coef)
     pActor->m_fRunFactor = run_coef;
 }
 
+// gwd_skills (spec.md A17): the name of a multiplier of the actor -> its index, gwafCount for an unknown name
+static CActor::EGwActorFactor GwActorFactorByName(pcstr name)
+{
+    static constexpr std::pair<pcstr, CActor::EGwActorFactor> names[] = {
+        {"dispersion", CActor::gwafDispersion}, {"recoil", CActor::gwafRecoil},
+        {"reload_speed", CActor::gwafReloadSpeed}, {"draw_speed", CActor::gwafDrawSpeed},
+        {"visibility", CActor::gwafVisibility}, {"noise", CActor::gwafNoise}};
+    if (name)
+    {
+        for (const auto& [factor_name, factor] : names)
+        {
+            if (0 == xr_strcmp(name, factor_name))
+                return factor;
+        }
+    }
+    return CActor::gwafCount;
+}
+
+float CScriptGameObject::GetActorFactor(pcstr name) const
+{
+    CActor* pActor = smart_cast<CActor*>(&object());
+    const CActor::EGwActorFactor factor = GwActorFactorByName(name);
+    if (!pActor || factor == CActor::gwafCount)
+    {
+        GEnv.ScriptEngine->script_log(LuaMessageType::Error,
+            "get_actor_factor: not the actor or an unknown factor [%s]", name ? name : "");
+        return 1.f;
+    }
+    return pActor->m_gw_factor[factor];
+}
+
+void CScriptGameObject::SetActorFactor(pcstr name, float value)
+{
+    CActor* pActor = smart_cast<CActor*>(&object());
+    const CActor::EGwActorFactor factor = GwActorFactorByName(name);
+    if (!pActor || factor == CActor::gwafCount)
+    {
+        GEnv.ScriptEngine->script_log(LuaMessageType::Error,
+            "set_actor_factor: not the actor or an unknown factor [%s]", name ? name : "");
+        return;
+    }
+    pActor->m_gw_factor[factor] = _valid(value) ? clampr(value, 0.1f, 3.f) : 1.f;
+}
+
 float CScriptGameObject::GetActorRunBackCoef() const
 {
     CActor* pActor = smart_cast<CActor*>(&object());

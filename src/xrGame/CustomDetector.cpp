@@ -14,6 +14,27 @@
 
 float _lerp(const float& _val_a, const float& _val_b, const float& _factor);
 
+// A detector that stays in an aim state this long while the weapon in the right hand does not aim leaves the aim, ms
+constexpr u32 DETECTOR_ZOOM_HEAL_MS = 500;
+
+// The detector is in the hand and not on its way in or out (shown, aiming with the weapon, throwing a bolt): it may be
+// hidden from any of these states
+static bool IsDetectorShownState(u32 state)
+{
+    switch (state)
+    {
+    case CHUDState::eIdle:
+    case CHUDState::eBore:
+    case CHUDState::eBoltThrowStart:
+    case CHUDState::eBoltThrowIdle:
+    case CHUDState::eBoltThrowEnd:
+    case CHUDState::eWpnZoomStart:
+    case CHUDState::eWpnZoomIdle:
+    case CHUDState::eWpnZoomEnd: return true;
+    default: return false;
+    }
+}
+
 ITEM_INFO::ITEM_INFO() : snd_time(0), cur_period(0)
 {
     pParticle = nullptr;
@@ -81,7 +102,7 @@ bool CCustomDetector::CheckCompatibility(CHudItem* itm)
 
 void CCustomDetector::HideDetector(EDetectorFastModes bFastMode)
 {
-    if (GetState() == eIdle || GetState() == eWpnZoomEnd)
+    if (IsDetectorShownState(GetState()))
         ToggleDetector(bFastMode);
 }
 
@@ -126,7 +147,9 @@ void CCustomDetector::ToggleDetector(EDetectorFastModes bFastMode)
             }
         }
     }
-    else if (GetState() == eIdle)
+    // Not only from eIdle: a detector left in an aim or bolt throw state (its states come from the weapon) must still
+    // be hidden by its key and by a two-handed weapon, otherwise it blocks the hands
+    else if (IsDetectorShownState(GetState()))
         SwitchState(eHiding);
 }
 
@@ -231,6 +254,9 @@ void CCustomDetector::OnStateSwitch(u32 S, u32 oldState)
     case eIdle:
     {
         PlayAnimIdle();
+        // The end of eShowing may be cut by an aim state of the weapon: the detector in the hand is active anyway,
+        // otherwise CInventory would keep the weapon keys waiting for it
+        m_bDetectorActive = true;
         SetPending(FALSE);
     }
     break;
@@ -244,7 +270,17 @@ void CCustomDetector::OnAnimationEnd(u32 state)
     {
     case eShowing:
     {
-        SwitchState(eIdle);
+        // An aim of the weapon started during the show was dropped (player_hud::set_detector_state ignores eShowing):
+        // enter the aim pose now instead of the plain idle one, as if the aim had started from eIdle
+        attachable_hud_item* hand = g_player_hud[0]->attached_item();
+        const CWeapon* aim_wpn = hand ? smart_cast<CWeapon*>(hand->m_parent_hud_item) : nullptr;
+        if (aim_wpn && (aim_wpn->IsZoomed() || aim_wpn->IsSecondZoomed()))
+        {
+            SetPending(FALSE);
+            SwitchState(eWpnZoomStart);
+        }
+        else
+            SwitchState(eIdle);
         m_bDetectorActive = true;
         if (IsUsingCondition() && m_fDecayRate > 0.f)
             this->SetCondition(-m_fDecayRate);
@@ -294,6 +330,7 @@ CCustomDetector::CCustomDetector()
     m_bFastAnimMode = EDetectorFastModes::eNone;
     m_bNeedActivation = false;
     m_fLR_MovingFactor = 0.f;
+    m_bDetectorActive = false;
     m_fLR_CameraFactor = 0.f;
     m_fLR_InertiaFactor = 0.f;
     m_fUD_InertiaFactor = 0.f;
@@ -354,6 +391,22 @@ void CCustomDetector::UpfateWork()
 void CCustomDetector::UpdateVisibility()
 {
     // check visibility
+    // Aim states come from the weapon (player_hud::set_detector_state) through asynchronous state events: the end of
+    // an aim animation may send its stale next state after the weapon already left the aim, and the detector would stay
+    // in the aim for good. It leaves the aim when the weapon in the right hand aims no more.
+    const u32 det_state = GetState();
+    if ((det_state == eWpnZoomStart || det_state == eWpnZoomIdle) && GetNextState() != eWpnZoomEnd &&
+        HudItemData() && CurrStateTime() > DETECTOR_ZOOM_HEAL_MS)
+    {
+        attachable_hud_item* hand = g_player_hud[0]->attached_item();
+        const CWeapon* aim_wpn = hand ? smart_cast<CWeapon*>(hand->m_parent_hud_item) : nullptr;
+        if (!aim_wpn || (!aim_wpn->IsZoomed() && !aim_wpn->IsSecondZoomed()))
+        {
+            SwitchState(eWpnZoomEnd);
+            return;
+        }
+    }
+
     attachable_hud_item* i0 = g_player_hud[0]->attached_item();
     if (i0 && HudItemData())
     {

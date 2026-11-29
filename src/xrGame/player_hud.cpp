@@ -85,6 +85,23 @@ float CalcMotionSpeed(const shared_str& anim_name, const float anim_speed)
         return (anim_name == "anm_show" || anim_name == "anm_hide") ? 2.0f : 1.0f;
 }
 
+// gwd_skills (plans/addons_gwd_wave/spec.md A17): the reload / draw speed multipliers of the actor
+// (game_object:set_actor_factor) for a motion alias of its HUD: anm_reload*, the reload stages of shotguns
+// (anm_open*, anm_add_cartridge*, anm_close*) - reload_speed; anm_show* / anm_hide* - draw_speed. 1 for the rest,
+// without the actor and in multiplayer. Only for the actor's own items: the HUD (attachable_hud_item::anim_play) is the
+// actor's only, an item simulated without the HUD passes the factor to player_hud::motion_length() itself (CHudItem)
+float GwActorMotionFactor(pcstr alias)
+{
+    if (!alias || !g_actor || !IsGameTypeSingle())
+        return 1.f;
+    const auto starts = [alias](pcstr prefix) { return 0 == strncmp(alias, prefix, xr_strlen(prefix)); };
+    if (starts("anm_reload") || starts("anm_open") || starts("anm_add_cartridge") || starts("anm_close"))
+        return g_actor->GwFactor(CActor::gwafReloadSpeed);
+    if (starts("anm_show") || starts("anm_hide"))
+        return g_actor->GwFactor(CActor::gwafDrawSpeed);
+    return 1.f;
+}
+
 const player_hud_motion* player_hud_motion_container::find_motion(const shared_str& name) const
 {
     const auto it = m_anims.find(name);
@@ -966,7 +983,8 @@ u32 attachable_hud_item::anim_play(const shared_str& anm_name_b, BOOL bMixIn, co
                                             m_visual_name.c_str(), anim_name_r)
                                             .c_str());
 
-    const float speed = CalcMotionSpeed(anm->m_base_name, anm->m_anim_speed);
+    // gwd_skills (spec.md A17): the reload / draw speed of the actor; the length below uses the same speed
+    const float speed = CalcMotionSpeed(anm->m_base_name, anm->m_anim_speed) * GwActorMotionFactor(anm_name_b.c_str());
 
     // Поза покоя должна быть детерминированной: для неё всегда берём первый вариант анимации,
     // иначе опорная точка ЛЦУ прыгала бы между вариантами при каждом перепримировании.
@@ -1200,11 +1218,19 @@ void player_hud::set_detector_state(const u32 state)
     if (!detector)
         return;
 
+    // An aim / bolt throw state of the weapon must not cut the show or the hide of the detector: the cut eShowing never
+    // makes the detector active and the cut eHiding leaves it in the hand
+    const u32 cur = detector->GetState();
+    if (cur == CHUDState::eShowing || cur == CHUDState::eHiding || cur == CHUDState::eHidden)
+        return;
+
     detector->SwitchState(state);
 }
 
 void player_hud::set_bone_visible(const shared_str& bone_name, BOOL bVisibility, BOOL bSilent)
 {
+    if (!m_model)
+        return; // no hands model yet (see after_detach_item_idx)
     const u16 bone_id = m_model->dcast_PKinematics()->LL_BoneID(bone_name);
 
     if (bone_id == BI_NONE)
@@ -1259,9 +1285,12 @@ void player_hud::render_hud(u32 context_id, IRenderable* root)
 
 #include "xrCore/Animation/Motion.hpp"
 
-u32 player_hud::motion_length(const shared_str& anim_name, const shared_str& hud_name, const CMotionDef*& md)
+u32 player_hud::motion_length(const shared_str& anim_name, const shared_str& hud_name, const CMotionDef*& md,
+    float speed_factor /*= 1.f*/)
 {
-    const float speed = CalcMotionSpeed(anim_name, 1.0f);
+    // No GwActorMotionFactor here: the length by name serves the items of NPCs as well (no HUD data), the caller
+    // passes the actor's factor in speed_factor for the actor's own item
+    const float speed = CalcMotionSpeed(anim_name, 1.0f) * speed_factor;
     attachable_hud_item* pi = create_hud_item(hud_name);
     const player_hud_motion* pm = pi->m_hand_motions.find_motion(anim_name);
 

@@ -158,6 +158,13 @@ void GuiDialog(pcstr name, pcstr window_class, bool shown);
 // collects them (only while WantsMapSpotRemoved) and sends them at the start of its next Update (the next frame).
 bool WantsMapSpotRemoved();
 void MapSpotRemoved(u16 id, pcstr spot_type);
+// gwd_compass (plans/addons_gwd_wave/spec.md A7): map_spot_on_added(id, spot_type) - a map location was added by
+// CMapManager::AddMapLocation / SetMapLocation (level.map_add_object_spot[_ser], tasks, plugins). Not for the automatic
+// relation locations of NPCs (friend_location, deadbody_location, ...). CMapManager queues them (only while
+// WantsMapSpotAdded) in one queue with the removed ones and sends both in the order they happened, in the next game
+// logic frame (DispatchRemovedSpots).
+bool WantsMapSpotAdded();
+void MapSpotAdded(u16 id, pcstr spot_type);
 
 // engine gaps P08/P10/P30 (plans/addon_api_ideas/spec.md): events with a result and an upgrade event. Not in
 // kEngineEvents (no Lua source to replace): the schemas live in intercepts of axr_main.script, the result field of Lua

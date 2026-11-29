@@ -489,8 +489,24 @@ void CConsole::IR_OnTextInput(pcstr text)
     Device.editor().IR_OnTextInput(text);
 }
 
+// IsUserCommand of the command that ExecuteCommand runs on this thread. thread_local, not a member: the input runs
+// commands on main while Lua of the game logic thread may run its own, a shared flag would mix them. Not a static
+// member either: thread_local data cannot be a part of an exported class (MSVC C2492)
+static thread_local bool s_user_command = false;
+
+bool CConsole::IsUserCommand() const { return s_user_command; }
+
 void CConsole::ExecuteCommand(pcstr cmd_str, bool record_cmd)
 {
+    // IsUserCommand: true for the typed command (record_cmd) while it runs, false for any nested ExecuteCommand
+    struct UserCommandScope
+    {
+        bool& flag;
+        const bool prev;
+        UserCommandScope(bool& f, bool value) : flag(f), prev(f) { flag = value; }
+        ~UserCommandScope() { flag = prev; }
+    } user_command_scope(s_user_command, record_cmd);
+
     auto is_valid_pending_name = [](pcstr name)
     {
         if (!name || !name[0])

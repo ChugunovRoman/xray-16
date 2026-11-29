@@ -22,6 +22,7 @@
 #include "game_news.h"
 #include "map_location.h"
 #include "map_manager.h"
+#include "xrCore/Threading/ScopeLock.hpp"
 #include "script_particles.h"
 #include "Include/xrRender/Kinematics.h"
 #include "xrEngine/StringTable/StringTable.h"
@@ -702,7 +703,9 @@ GwpResult GWP_CALL ApiMapSpotAdd(const GwpPlugin* self, GwpObjectId object, cons
     CMapLocation* location = map->GetMapLocation(spot_type, object);
     if (!location)
         location = map->AddMapLocation(spot_type, object);
-    if (hint_id && *hint_id)
+    // K4: the lock after the add (its actor callback runs Lua); the location may have been released meanwhile
+    ScopeLock lock(&map->LocationsLock());
+    if (hint_id && *hint_id && !location->Released())
         location->SetHint(hint_id); // an id: CMapLocation::GetHint translates it when the map shows it
     return GWP_OK;
 }
@@ -740,6 +743,8 @@ GwpResult GWP_CALL ApiMapSpotSetHint(
     CMapManager* map = FeedbackMapManager();
     if (!map)
         return api::PluginRefusal(self, "map_spot_set_hint", GWP_ERROR_INVALID_STATE, "no level");
+    // K4: Update on main must not touch the location while it changes (the lock of the list is recursive)
+    ScopeLock lock(&map->LocationsLock());
     CMapLocation* location = map->GetMapLocation(spot_type, object);
     if (!location)
         return GWP_ERROR_NOT_FOUND;

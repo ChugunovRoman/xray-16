@@ -12,6 +12,7 @@ IC CPatrolPathStorage::CPatrolPathStorage() {}
 IC const CPatrolPathStorage::PATROL_REGISTRY& CPatrolPathStorage::patrol_paths() const { return (m_registry); }
 IC const CPatrolPath* CPatrolPathStorage::path(shared_str patrol_name, bool no_assert) const
 {
+    std::shared_lock<std::shared_mutex> lock(m_lock);
     const_iterator I = patrol_paths().find(patrol_name);
     if (I == patrol_paths().end())
     {

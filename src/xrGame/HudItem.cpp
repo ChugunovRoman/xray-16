@@ -25,6 +25,7 @@ CHudItem::CHudItem()
     m_bStopAtEndAnimIsRunning = false;
     m_current_motion_def = NULL;
     m_started_rnd_anim_idx = u8(-1);
+    m_current_motion_speed = 1.f;
 }
 
 IFactoryObject* CHudItem::_construct()
@@ -223,8 +224,9 @@ void CHudItem::UpdateCL()
             const xr_vector<motion_marks>& marks = m_current_motion_def->marks;
             if (!marks.empty())
             {
-                float motion_prev_time = ((float)m_dwMotionCurrTm - (float)m_dwMotionStartTm) / 1000.0f;
-                float motion_curr_time = ((float)Device.dwTimeGlobal - (float)m_dwMotionStartTm) / 1000.0f;
+                // Marks are in the motion time: scale the real time by the actor's speed multiplier of the motion
+                float motion_prev_time = ((float)m_dwMotionCurrTm - (float)m_dwMotionStartTm) / 1000.0f * m_current_motion_speed;
+                float motion_curr_time = ((float)Device.dwTimeGlobal - (float)m_dwMotionStartTm) / 1000.0f * m_current_motion_speed;
 
                 xr_vector<motion_marks>::const_iterator it = marks.begin();
                 xr_vector<motion_marks>::const_iterator it_e = marks.end();
@@ -329,13 +331,18 @@ u32 CHudItem::PlayHUDMotion_noCB(const shared_str& motion_name, BOOL bMixIn)
         Msg("-[%s] as[%d] [%d]anim_play [%s][%d]", HudItemData() ? "HUD" : "Simulating",
             item().m_pInventory->GetActiveSlot(), item().object_id(), motion_name.c_str(), Device.dwFrame);
     }
+    // gwd_skills (spec.md A17): the reload / draw speed of the actor applies to the actor's own items only. The HUD is
+    // the actor's only (anim_play applies the same factor itself); an item without the HUD data is simulated, and only
+    // the one in the actor's hands gets the factor - an NPC weapon keeps the normal speed
+    const bool actor_item = HudItemData() || smart_cast<CActor*>(object().H_Parent());
+    m_current_motion_speed = actor_item ? GwActorMotionFactor(motion_name.c_str()) : 1.f;
     if (HudItemData())
     {
         return HudItemData()->anim_play(motion_name, bMixIn, m_current_motion_def, m_started_rnd_anim_idx);
     }
     else
     {
-        return g_player_hud[0]->motion_length(motion_name, HudSection(), m_current_motion_def);
+        return g_player_hud[0]->motion_length(motion_name, HudSection(), m_current_motion_def, m_current_motion_speed);
     }
 }
 
@@ -556,6 +563,10 @@ void CHudItem::DetachCurrentHudItemData()
     {
         g_player_hud[1]->detach_item(this);
         g_player_hud[0]->after_detach_item_idx(this);
+        // The weapon hides its left arm while the second hud holds an item (CActor::UpdateCL); only the end of the
+        // hide animation and OnMoveToRuck gave it back. An item destroyed or dropped from the left hand (a thrown
+        // glowstick) skips both, so the weapon stayed one-handed until the next item of the left hand was hidden
+        g_player_hud[0]->set_bone_visible("l_clavicle", TRUE, TRUE);
     }
 }
 

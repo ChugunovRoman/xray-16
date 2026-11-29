@@ -1317,6 +1317,19 @@ bool CUIMapWnd::OnControllerAction(int axis, const ControllerAxisState& state, E
     return inherited::OnControllerAction(axis, state, controller_action);
 }
 
+// P46 stage 2: the button of a down / up of the mouse: 0 left, 1 right, 2 middle, -1 - not a button. A fast second left
+// down comes as a double click (CUIWindow::OnMouseAction): it is a left down too
+static int MapMouseButton(EUIMessages action)
+{
+    switch (action)
+    {
+    case WINDOW_LBUTTON_DOWN: case WINDOW_LBUTTON_DB_CLICK: case WINDOW_LBUTTON_UP: return 0;
+    case WINDOW_RBUTTON_DOWN: case WINDOW_RBUTTON_UP: return 1;
+    case WINDOW_CBUTTON_DOWN: case WINDOW_CBUTTON_UP: return 2;
+    default: return -1;
+    }
+}
+
 bool CUIMapWnd::OnMouseAction(float x, float y, EUIMessages mouse_action)
 {
     Fvector2 cursor_pos1 = GetUICursor().GetCursorPosition();
@@ -1338,6 +1351,21 @@ bool CUIMapWnd::OnMouseAction(float x, float y, EUIMessages mouse_action)
         }
     }
 
+    // P46 stage 2: every click of the map (a spot or an empty place, any button) goes on the up of its button. A down
+    // starts a new press: a spot under the cursor records itself in it (SpotPressed, from inherited::OnMouseAction
+    // below), otherwise the empty place branch does. An up ends the press of its button wherever it comes (taken by a
+    // child, outside the map); the branch below decides whether it was a click
+    const int button = MapMouseButton(mouse_action);
+    const bool button_down = mouse_action == WINDOW_LBUTTON_DOWN || mouse_action == WINDOW_LBUTTON_DB_CLICK ||
+        mouse_action == WINDOW_RBUTTON_DOWN || mouse_action == WINDOW_CBUTTON_DOWN;
+    SMapPress press;
+    if (button >= 0)
+    {
+        if (!button_down)
+            press = m_press[button];
+        m_press[button] = SMapPress{};
+    }
+
     const bool inheritedHandled = inherited::OnMouseAction(x, y, mouse_action);
 
     if (UsingExternalDataSource() && ActiveMapRect().in(cursor_pos1))
@@ -1355,23 +1383,27 @@ bool CUIMapWnd::OnMouseAction(float x, float y, EUIMessages mouse_action)
 
     if (GlobalMap() && !GlobalMap()->Locked() && ActiveMapRect().in(cursor_pos1))
     {
-        switch (mouse_action)
+        if (button >= 0)
         {
-        case WINDOW_RBUTTON_UP:
-            ActivatePropertiesBox(NULL);
-            ActivateEmptyMapMenu();
-            break;
-        case WINDOW_MOUSE_MOVE:
-            if (pInput->iGetAsyncKeyState(MOUSE_1))
+            if (button_down)
             {
-                GlobalMap()->MoveWndDelta(GetUICursor().GetCursorPositionDelta());
-                UpdateScroll();
-                HideCurHint();
-                return true;
+                // a down on an empty place (a spot under the cursor has recorded the press already: it stays)
+                if (!m_press[button].down)
+                {
+                    m_press[button].down = true;
+                    m_press[button].pos = cursor_pos1;
+                }
             }
-            break;
-
-        } // switch (mouse_action)
+            else
+                MapClickUp(button, press, cursor_pos1);
+        }
+        else if (mouse_action == WINDOW_MOUSE_MOVE && pInput->iGetAsyncKeyState(MOUSE_1))
+        {
+            GlobalMap()->MoveWndDelta(GetUICursor().GetCursorPositionDelta());
+            UpdateScroll();
+            HideCurHint();
+            return true;
+        }
     }
 
     return false;
@@ -1431,9 +1463,8 @@ void CUIMapWnd::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
 // The real point (x, z of the level) under the cursor of a level map goes to Lua: pda.map_empty_menu(level_name, x, z).
 // The level map transform (zoom, kx, orthogonal or free rotation) is affine, so it is inverted from three samples of
 // ConvertRealToLocal with the same flag the external spots use (their local position is relative to the level map).
-bool CUIMapWnd::ActivateEmptyMapMenu()
+bool CUIMapWnd::CursorToLevelPoint(shared_str& level_name, Fvector2& real)
 {
-    m_cur_location = nullptr;
     const Fvector2 cursor = GetUICursor().GetCursorPosition();
 
     for (const auto& [name, map] : GameMaps())
@@ -1468,19 +1499,31 @@ bool CUIMapWnd::ActivateEmptyMapMenu()
         const float u = (delta.x * axisY.y - axisY.x * delta.y) / det;
         const float v = (axisX.x * delta.y - delta.x * axisX.y) / det;
 
-        Fvector2 real;
-        real.set(bound.lt.x + u * sizeX, bound.lt.y + v * sizeY);
+        Fvector2 point;
+        point.set(bound.lt.x + u * sizeX, bound.lt.y + v * sizeY);
         // Overlapping level frames: the point must be inside the level itself
-        if (!bound.in(real.x, real.y))
+        if (!bound.in(point.x, point.y))
             continue;
 
-        luabind::functor<void> funct;
-        if (GEnv.ScriptEngine->functor("pda.map_empty_menu", funct))
-            funct(name.c_str(), real.x, real.y);
+        level_name = name;
+        real = point;
         return true;
     }
-
     return false;
+}
+
+bool CUIMapWnd::ActivateEmptyMapMenu()
+{
+    m_cur_location = nullptr;
+    shared_str level_name;
+    Fvector2 real;
+    if (!CursorToLevelPoint(level_name, real))
+        return false;
+
+    luabind::functor<void> funct;
+    if (GEnv.ScriptEngine->functor("pda.map_empty_menu", funct))
+        funct(level_name.c_str(), real.x, real.y);
+    return true;
 }
 
 void CUIMapWnd::ActivatePropertiesBox(CUIWindow* w)
@@ -1491,9 +1534,90 @@ void CUIMapWnd::ActivatePropertiesBox(CUIWindow* w)
     if (!sp)
         return;
 
-    m_cur_location = sp->MapLocation();
-    if (!m_cur_location)
+    ShowSpotMenu(sp->MapLocation());
+}
+
+void CUIMapWnd::SpotPressed(CMapLocation* location, int button)
+{
+    if (button < 0 || button > 2 || !location || !g_pGameLevel)
         return;
+    // the topmost spot under the cursor comes first: the spots under it (a left down of a spot without a task goes on
+    // to them) do not replace it
+    SMapPress& press = m_press[button];
+    if (press.down)
+        return;
+    const Fvector2 cursor = GetUICursor().GetCursorPosition();
+    if (!GlobalMap() || !ActiveMapRect().in(cursor))
+        return;
+    u16 id;
+    shared_str spot_type;
+    if (!Level().MapManager().FindLocationInfo(location, id, spot_type))
+        return;
+    press.down = true;
+    press.pos = cursor;
+    press.location = location;
+    press.spot_id = id;
+    press.spot_type = spot_type;
+}
+
+void CUIMapWnd::MapClickUp(int button, const SMapPress& press, const Fvector2& cursor)
+{
+    static constexpr pcstr button_names[3] = {"left", "right", "middle"};
+    constexpr float click_move_limit = 5.f; // px of the UI between the down and the up
+    const bool click = press.down && press.pos.distance_to(cursor) <= click_move_limit;
+
+    // The spot of the press, if it is still on the map: it may have been removed since the down (then no click at all)
+    CMapLocation* location = nullptr;
+    if (press.location)
+    {
+        u16 id;
+        shared_str spot_type;
+        if (!g_pGameLevel || !Level().MapManager().FindLocationInfo(press.location, id, spot_type) ||
+            id != press.spot_id || spot_type != press.spot_type)
+        {
+            if (button == 1)
+                ActivatePropertiesBox(NULL);
+            return;
+        }
+        location = press.location;
+    }
+
+    if (button == 1)
+    {
+        // The right button keeps its old way when Lua does not take the click: a menu on the up (also after a move),
+        // the menu of the spot the press went down on or of the empty place. No press on the map (it went down
+        // elsewhere) - no menu
+        ActivatePropertiesBox(NULL);
+        if (!press.down)
+            return;
+        if (click && MapClickToScript(button_names[button], location))
+            return;
+        if (location)
+            ShowSpotMenu(location);
+        else
+            ActivateEmptyMapMenu();
+        return;
+    }
+
+    if (!click)
+        return;
+    if (MapClickToScript(button_names[button], location))
+        return;
+    // the left click on a task spot: the task becomes active (Lua did not take the click)
+    if (button == 0 && location && !location->Released())
+        ActivateSpotTask(location);
+}
+
+void CUIMapWnd::ShowSpotMenu(CMapLocation* location)
+{
+    m_UIPropertiesBox->RemoveAll();
+
+    m_cur_location = location;
+    if (!m_cur_location || m_cur_location->Released())
+    {
+        m_cur_location = nullptr;
+        return;
+    }
 
     luabind::functor<void> funct;
     if (GEnv.ScriptEngine->functor("pda.property_box_add_properties", funct))
@@ -1506,14 +1630,12 @@ void CUIMapWnd::ActivatePropertiesBox(CUIWindow* w)
             m_cur_location = nullptr;
             return;
         }
-        funct(m_UIPropertiesBox, m_cur_location->ObjectID(), (LPCSTR)m_cur_location->GetLevelName().c_str(), hint);
-    }
-
-    // Только для меток игрока
-    if (m_cur_location->IsUserDefined())
-    {
-        m_UIPropertiesBox->AddItem("st_pda_change_spot_hint", NULL, MAP_CHANGE_SPOT_HINT_ACT); // Изменяем название метки
-        m_UIPropertiesBox->AddItem("st_pda_delete_spot", NULL, MAP_REMOVE_SPOT_ACT); // Удаляем метку
+        // P46 stage 2: a spot the player made with the map tool (user defined) and its spot type go to Lua too - the
+        // one menu of gw_map_menu shows its lines (the engine box does not show any more: its own rename / delete
+        // lines had no handler)
+        const shared_str spot_type = SpotTypeOf(m_cur_location);
+        funct(m_UIPropertiesBox, m_cur_location->ObjectID(), (LPCSTR)m_cur_location->GetLevelName().c_str(), hint,
+            m_cur_location->IsUserDefined(), spot_type.c_str() ? spot_type.c_str() : "");
     }
 
     if (m_UIPropertiesBox->GetItemsCount() > 0)
@@ -1528,6 +1650,40 @@ void CUIMapWnd::ActivatePropertiesBox(CUIWindow* w)
         cursor_pos.sub(vis_rect.lt);
         m_UIPropertiesBox->Show(vis_rect, cursor_pos);
     }
+}
+
+shared_str CUIMapWnd::SpotTypeOf(CMapLocation* location)
+{
+    u16 id;
+    shared_str spot_type;
+    if (!location || !g_pGameLevel || !Level().MapManager().FindLocationInfo(location, id, spot_type))
+        return shared_str("");
+    return spot_type;
+}
+
+bool CUIMapWnd::MapClickToScript(pcstr button, CMapLocation* location)
+{
+    luabind::functor<bool> funct;
+    if (!GEnv.ScriptEngine->functor("pda.map_click", funct))
+        return false;
+
+    shared_str level_name;
+    Fvector2 real{};
+    if (!CursorToLevelPoint(level_name, real))
+        level_name = "";
+
+    int spot_id = -1;
+    shared_str spot_type("");
+    u16 id;
+    shared_str found_type;
+    // one lookup of the list: the location is still actual (not released) and its spot type
+    if (location && g_pGameLevel && Level().MapManager().FindLocationInfo(location, id, found_type))
+    {
+        spot_id = location->ObjectID();
+        spot_type = found_type;
+    }
+    return funct(button, spot_id, spot_type.c_str() ? spot_type.c_str() : "",
+        level_name.c_str() ? level_name.c_str() : "", real.x, real.y, int(CaptureUiMapClickModifiers()));
 }
 
 void CUIMapWnd::UpdateScroll()
@@ -1830,6 +1986,7 @@ void CUIMapWnd::Reset()
 #include "map_spot.h"
 #include "GameTask.h"
 
+// CUILevelMap, MAP_SELECT_SPOT. The spots do not send it any more (P46 stage 2: their clicks go on the up, MapClickUp)
 void CUIMapWnd::SpotSelected(CUIWindow* w)
 {
     CMapSpot* sp = smart_cast<CMapSpot*>(w);
@@ -1838,7 +1995,14 @@ void CUIMapWnd::SpotSelected(CUIWindow* w)
         return;
     }
 
-    CGameTask* t = Level().GameTaskManager().HasGameTask(sp->MapLocation(), true);
+    ActivateSpotTask(sp->MapLocation());
+}
+
+void CUIMapWnd::ActivateSpotTask(CMapLocation* location)
+{
+    if (!location)
+        return;
+    CGameTask* t = Level().GameTaskManager().HasGameTask(location, true);
     if (t)
     {
         Level().GameTaskManager().SetActiveTask(t);

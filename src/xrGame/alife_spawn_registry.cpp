@@ -161,6 +161,10 @@ void CALifeSpawnRegistry::load(IReader& file_stream, xrGUID* save_guid)
         Msg("! [ALife] Continuing load. Rebuild xrAI spawn (all.spawn) if level graph / smart issues appear.");
     }
 
+    // [GW] patrol paths of the ltx files of [gw_patrol_files] (addons of game modes, plans/mode_level_editor/01-plan.md):
+    // here - the game graph gives the game vertices of their points; before any object comes online
+    ai().patrol_paths_load_ltx_files();
+
     build_story_spawns();
 
     build_root_spawns();

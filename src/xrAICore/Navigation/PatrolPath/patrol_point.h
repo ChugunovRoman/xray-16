@@ -58,6 +58,10 @@ public:
     CPatrolPoint(const CLevelGraph* level_graph, const CGameLevelCrossTable* cross, const CGameGraph* game_graph,
         const CPatrolPath* path, const Fvector& position, u32 level_vertex_id, u32 flags, shared_str name);
     CPatrolPoint(const CPatrolPath* path = 0);
+    // [GW] a point of a patrol path of an ltx (plans/mode_level_editor/01-plan.md, R3): the ids are taken as they are,
+    // a level vertex id that does not fit the loaded level.ai is found by the position lazily (level_vertex_id())
+    CPatrolPoint(const CPatrolPath* path, const Fvector& position, u32 flags, shared_str name, u32 level_vertex_id,
+        GameGraph::_GRAPH_ID game_vertex_id);
     // atomic cache members delete the implicit copy constructor and copy assignment, restore both
     // manually: points are copied by CGraphAbstract::add_vertex and assigned by CGraphVertex::data()
     CPatrolPoint(const CPatrolPoint& other);

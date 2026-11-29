@@ -35,7 +35,21 @@ protected:
     void patrol_path_storage_raw(IReader& stream);
     void patrol_path_storage(IReader& stream);
     void patrol_path_storage_clear();
+    // [GW] the patrol paths of the ltx files of [gw_patrol_files] (system.ltx, DLTX of the addons): called by the ALife
+    // spawn registry once the game graph is there (plans/mode_level_editor/01-plan.md, R3-A)
+    void patrol_paths_load_ltx_files();
     void SetGameGraph(CGameGraph* gameGraph);
+
+public:
+    // [GW] runtime patrol paths (plans/mode_level_editor/01-plan.md, R3): the sections [patrol@<level>@<name>] of an
+    // ini (the format of way_*.ltx: points, <p>:name, <p>:position, <p>:flags, <p>:links, <p>:level_vertex_id,
+    // <p>:game_vertex_id). replace - a runtime path of the same name is replaced. added - the names of the paths taken
+    // (as the registry has them). from_file - the paths of [gw_patrol_files] (Lua cannot replace / remove them).
+    // Returns how many paths were added
+    u32 patrol_paths_load_ini(const CInifile& ini, pcstr source, bool replace, xr_vector<shared_str>* added = nullptr,
+        bool from_file = false);
+    bool patrol_path_remove(pcstr name);
+    bool patrol_path_is_runtime(pcstr name) const;
 
 public:
     virtual ~AISpaceBase();

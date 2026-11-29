@@ -29,6 +29,7 @@
 #include "xrAICore/Navigation/level_graph.h"
 #include "xrAICore/Navigation/game_graph.h"
 #include "movement_manager.h"
+#include "restricted_object.h"
 #include "EntityCondition.h"
 #include "sound_player.h"
 #include "Level.h"
@@ -1208,7 +1209,27 @@ bool CCustomMonster::net_Spawn(CSE_Abstract* DC)
             movement().set_game_dest_vertex(E->m_tNextGraphID);
 
         if (ai().level_graph().valid_vertex_id(ai_location().level_vertex_id()))
-            movement().set_level_dest_vertex(ai_location().level_vertex_id());
+        {
+            // GW: the monster may stand in a place its restrictors forbid (a mod spawns waves by a script position,
+            // a squad gets new borders, a save made while it was outside them). Its own vertex as the destination
+            // then gave the check_vertex error on spawn/load. Take the nearest allowed vertex instead, as
+            // CMovementManager::update_path does; it walks there once it starts moving.
+            u32 dest_vertex_id = ai_location().level_vertex_id();
+            if (!movement().restrictions().accessible(dest_vertex_id))
+            {
+                const Fvector vertex_position = ai().level_graph().vertex_position(dest_vertex_id);
+                if (!movement().restrictions().accessible(vertex_position))
+                {
+                    Fvector accessible_position;
+                    dest_vertex_id = movement().restrictions().accessible_nearest(vertex_position, accessible_position);
+                }
+            }
+            if (ai().level_graph().valid_vertex_id(dest_vertex_id) && movement().restrictions().accessible(dest_vertex_id))
+                movement().set_level_dest_vertex(dest_vertex_id);
+            else
+                Msg("! [GW] spawn of [%s]: no allowed level vertex near vertex %u, the destination is not set",
+                    cName().c_str(), ai_location().level_vertex_id());
+        }
     }
 
     // Eyes

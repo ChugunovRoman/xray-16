@@ -9,6 +9,9 @@ class player_hud;
 class CHudItem;
 class CMotionDef;
 
+// gwd_skills (spec.md A17): the reload / draw speed multiplier of the actor for a HUD motion alias (1 for the rest)
+float GwActorMotionFactor(pcstr alias);
+
 struct motion_descr
 {
     MotionID mid;
@@ -211,7 +214,9 @@ public:
     void calc_transform(u16 attach_slot_idx, const Fmatrix& offset, Fmatrix& result, Fmatrix& result2, Fmatrix& result3) const;
     void tune(Ivector values);
     u32 motion_length(const MotionID& M, const CMotionDef*& md, float speed, IKinematicsAnimated* itemModel) const;
-    u32 motion_length(const shared_str& anim_name, const shared_str& hud_name, const CMotionDef*& md);
+    // speed_factor: an extra speed multiplier of the motion (the actor's reload / draw speed for its own item)
+    u32 motion_length(const shared_str& anim_name, const shared_str& hud_name, const CMotionDef*& md,
+        float speed_factor = 1.f);
     void OnMovementChanged(ACTOR_DEFS::EMoveCommand cmd) const;
 
     bool CheckCompatibility(CHudItem* item);

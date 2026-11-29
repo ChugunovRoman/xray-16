@@ -997,6 +997,10 @@ public:
     void SetActorRunCoef(float run_coef);
     float GetActorRunBackCoef() const;
     void SetActorRunBackCoef(float run_back_coef);
+    // gwd_skills (spec.md A17): the multipliers of the actor (CActor::m_gw_factor) by name: "dispersion", "recoil",
+    // "reload_speed", "draw_speed", "visibility", "noise"; the value is clamped to 0.1..3
+    float GetActorFactor(pcstr name) const;
+    void SetActorFactor(pcstr name, float value);
 
     void SetCharacterIcon(pcstr iconName);
     //-Alundaio

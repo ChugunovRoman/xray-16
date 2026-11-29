@@ -127,6 +127,8 @@ protected:
     CInventoryOwner* m_pPartnerInvOwner{};
     u16 m_partnerInvOwnerNetId{ u16(-1) };
     CInventoryBox* m_pInvBox{};
+    // The id of m_pInvBox (SetInvBox): the box is looked up by it before use, like the partner (EnsureInvBoxValid)
+    u16 m_invBoxNetId{ u16(-1) };
 
     CTrade* m_actor_trade{};
     CTrade* m_partner_trade{};
@@ -261,6 +263,10 @@ public:
     CInventoryOwner* GetPartner() { return m_pPartnerInvOwner; };
     void SetInvBox(CInventoryBox* box);
     CInventoryBox* GetInvBox() { return m_pInvBox; };
+    // For scripts: the partner / the box of the current mode only. In the inventory mode the members may still point to
+    // the partner of an earlier trade or search that is gone now; the partner is checked by its net id.
+    CInventoryOwner* GetValidPartner();
+    CInventoryBox* GetValidInvBox();
 
 private:
     void PropertiesBoxForSlots(PIItem item, bool& b_show);
@@ -306,6 +312,18 @@ protected:
     // the slots and the belt of EquipOwner()
     void InitEquipmentCells();
     void ClearAllLists();
+
+    // gwd_inventory_sorting / gwd_loot_tools (plans/addons_gwd_wave/spec.md A4, A11): Lua arranges the items of a bag
+    // list before it is filled. actor_menu_inventory.CUIActorMenu_ArrangeItems(ids, list_name, mode) gets the ids in
+    // the default order and returns nil (keep them) or the ids to show in their order (a missing id is not shown)
+    void ArrangeBagItems(TIItemContainer& items, pcstr list_name) const;
+    // the bag of the actor (its ruck) into list; exclude - a list whose items are not repeated (the deal of a trade)
+    void FillActorBag(CUIDragDropListEx* list, bool onlyBagList, CUIDragDropListEx* exclude);
+    // the bag of a corpse / a box / a live partner of the search mode (not the equipment mode)
+    void FillSearchPartnerBag();
+    // refills the bag lists of the current mode (RequestReloadLists)
+    void ReloadBagLists();
+    u32 m_reload_lists_frame{}; // the frame to refill the bags at, 0 - not asked
 
     void BindDragDropListEvents(CUIDragDropListEx* lst);
     void RegisterCallback(CUIWindow* window, s16 event, const CUIWndCallback::void_function& callback);
@@ -372,6 +390,9 @@ protected:
     void ProcessPropertiesBoxClicked(CUIWindow* w, void* d);
 
     bool EnsureTradePartnerValid();
+    // The search box still exists (found by its id, m_invBoxNetId): false - no box, m_pInvBox is dropped (a destroyed
+    // box is never touched)
+    bool EnsureInvBoxValid();
     void CheckDistance();
     void UpdateItemsPlace();
 
@@ -457,6 +478,10 @@ public:
     void UpdateActor();
     void UpdatePartnerBag();
     void UpdateDeadBodyBag();
+
+    // Lua CUIActorMenu:reload_lists(): the bags of the current mode are refilled a few frames later (an item moved by
+    // Lua - transfer_item, release - arrives through net events) and not under a dragged cell
+    void RequestReloadLists();
 
     void QuickUnloadWeapons();
 

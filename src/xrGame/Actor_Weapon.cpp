@@ -237,6 +237,7 @@ void CActor::on_weapon_shot_start(CWeapon* weapon)
 
     effector->SetRndSeed(GetShotRndSeed());
     effector->SetActor(this);
+    effector->SetAngleFactor(GwFactor(gwafRecoil)); // gwd_skills (spec.md A17)
     effector->Shot(weapon);
 }
 

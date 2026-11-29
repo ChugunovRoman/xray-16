@@ -100,6 +100,12 @@ constexpr pcstr kSaveLevelPackKey = "gw/game/level_pack";
 constexpr pcstr kSaveLevelPackCompatKey = "gw/game/level_pack_save_compat";
 constexpr pcstr kSaveLevelNameKey = "gw/game/level_name"; // the level the save was made on
 constexpr pcstr kSaveLevelPackVersionKey = "gw/game/level_pack_version";
+// The addon whose game mode / challenge a save was made in (gw_game_state.script writes them, nothing for the base) and
+// the name of that mode / challenge in the language of the game at the save: such a save needs that addon
+constexpr pcstr kSaveGameModeAddonKey = "gw/game/game_mode_addon";
+constexpr pcstr kSaveGameModeTitleKey = "gw/game/game_mode_title_text";
+constexpr pcstr kSaveChallengeAddonKey = "gw/game/challenge_addon";
+constexpr pcstr kSaveChallengeTitleKey = "gw/game/challenge_title_text";
 
 // Before an ALife save is written (alife_storage_manager.cpp, after the Lua save states and the plugins'
 // alife_on_before_save): the keys of the content the save needs - gw/game/level_pack, _version, _save_compat,
@@ -128,6 +134,9 @@ bool SaveValueString(const GwpValue* value, xr_string& out);
 // The slots bound to the save (13-extension-model.md, 7: world.weather, the slots an addon declares save_bound) go
 // the same way: the key gw/slots/<slot> of the save names its provider - another installed one is switched to with
 // the pack; one not installed: Lua gw_slots.on_save_provider_missing(save_name, slot, provider), false.
+// The addon of the game mode or of the challenge of the save (gw/game/game_mode_addon, gw/game/challenge_addon) is
+// not installed or does not work in this run: Lua ui_load_dialog.on_save_addon_missing(save_name, addon_id, title),
+// false (plans/game_modes_challenges_api/plan.md, 3.3).
 // -addon_strict with unresolved conflicts of the merge of the addons: Lua ui_main_menu.on_addon_strict_blocked(),
 // false - only for a save that loads on the content of now; a save that needs a switch (another pack or provider) is
 // checked after the switch, against the merge of its content set (CanStartLevel at the start of its load).

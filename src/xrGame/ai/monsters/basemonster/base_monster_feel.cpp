@@ -67,6 +67,10 @@ void CBaseMonster::feel_sound_new(IGameObject* who, int eType, const CSound_User
 
     if ((eType & SOUND_TYPE_WEAPON_SHOOTING) == SOUND_TYPE_WEAPON_SHOOTING)
         power = 1.f;
+    // gwd_skills (spec.md A17): the noise multiplier of the actor - its steps and the sounds of its items, not its
+    // shots (the same rule as CSoundMemoryManager::feel_sound_new of the stalkers)
+    else if (g_actor && who && (who == g_actor || who->H_Parent() == g_actor))
+        power *= g_actor->GwFactor(CActor::gwafNoise);
 
     if (((eType & SOUND_TYPE_WEAPON_BULLET_HIT) == SOUND_TYPE_WEAPON_BULLET_HIT) && (dist < 2.f))
         HitMemory.add_hit(who, eSideFront);
