@@ -410,6 +410,9 @@ jobs:
           # binary packages openxray-<version>-<arch>.*) and replaced as a whole.
           # POSIX sh only: on Alpine the step runs in the busybox sh of the chroot (no shopt, no arrays), so an
           # unmatched pattern stays literal and is skipped by the -e checks.
+          # Drop CPack source packages: every job produces the same source tree snapshot under one name,
+          # which collides in the release (and the sources are attached to the release by GitHub anyway).
+          rm -f artifacts/*-[sS]ource.*
           for f in artifacts/[oO]pen[xX][rR]ay*.*; do
             [ -e "$f" ] || continue
             base=$(basename "$f")
