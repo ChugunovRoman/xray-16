@@ -1,15 +1,16 @@
-"""Generates wiki/doc/plugins/api/all.md: the full list of the Plugin API, built from the public headers.
+"""Generates the wiki page plugins/api/all.md of the mod site (<GW>/gw-site/src/content/docs/wiki/): the full list of
+the Plugin API, built from the public headers.
 
 Usage (from the GW folder):
     python xray-16/src/gw_plugins/gen_plugin_api_index.py [--headers DIR] [--out FILE] [--check]
 
     --headers  folder with gwp_api.h and gwp.hpp (default: ../xrAddonHost/include/gwp next to this script)
-    --out      page to write (default: <GW>/wiki/doc/plugins/api/all.md)
+    --out      page to write (default: <GW>/gw-site/src/content/docs/wiki/plugins/api/all.md)
     --check    do not write; exit 1 when the page is out of date (for CI)
 
 Runs automatically from build_plugins.cmd (same folder) before every plugins build.
-The wiki navigation block is built by <GW>/GlobalWar/utils/wiki_plugins_toc.py; without the wiki or that
-script the page is skipped (engine-only checkouts such as the engine CI).
+The page is converted to the site format by wiki_site.py (same folder). Without the site checkout the page is skipped
+(engine-only checkouts such as the engine CI).
 
 What is listed: GwpEngineApi functions and header fields, the entry point, GwpPluginDesc fields,
 types, enums, GWP_* macros, public methods of the C++ helpers in gwp.hpp.
@@ -22,7 +23,7 @@ Errors are printed as "file(line): error GWPDOC: ..." so Visual Studio shows the
 exit code 2. Unknown declarations inside the parsed structs/classes are errors too, so nothing is
 silently missing from the page.
 
-Adding a group: add it to GROUPS, create the wiki page, add the page to GlobalWar/utils/wiki_plugins_toc.py.
+Adding a group: add it to GROUPS and create the wiki page in gw-site/src/content/docs/wiki/plugins/api/.
 """
 
 import argparse
@@ -30,13 +31,14 @@ import os
 import re
 import sys
 
+sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
+import wiki_site  # noqa: E402  same folder: the page in the site format
+
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))  # xray-16/src/gw_plugins
-ROOT = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "..", ".."))  # GW: xray-16, wiki, GlobalWar (with utils/) side by side
 DEFAULT_HEADERS = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "xrAddonHost", "include", "gwp"))
-DEFAULT_OUT = os.path.join(ROOT, "wiki", "doc", "plugins", "api", "all.md")
-TOC_SCRIPT_DIR = os.path.join(ROOT, "GlobalWar", "utils")  # wiki_plugins_toc.py: navigation block of wiki pages
-PAGE_REL = "api/all.md"  # path of the page inside doc/plugins, for the TOC generator
-BASE = "https://gitlab.com/great-war/wiki/-/tree/master/doc/plugins/"
+PAGE = "plugins/api/all.md"  # the page inside the site wiki
+DEFAULT_OUT = wiki_site.site_path(PAGE)
+BASE = wiki_site.LINK + "plugins/"  # links to other wiki pages: BASE + "api/core.md"
 
 # @group tag -> (title, page inside doc/plugins)
 GROUPS = {
@@ -453,7 +455,7 @@ def render(api, classes):
     w("Plugin API **%s**: %d функций движка, %d методов C++-помощников." % (api["version"], len(engine_functions),
                                                                            method_count))
     w("")
-    w("Колонка «Поток»: **главный** — вызывать только с потока игровой логики (обычно это главный поток процесса, но не всегда, см. «Потоки» в [Правилах интерфейса](https://gitlab.com/great-war/wiki/-/tree/master/doc/plugins/api/conventions.md#потоки)); **любой** — можно с любого потока.")
+    w("Колонка «Поток»: **главный** — вызывать только с потока игровой логики (обычно это главный поток процесса, но не всегда, см. «Потоки» в [Правилах интерфейса](%sapi/conventions.md#потоки)); **любой** — можно с любого потока." % BASE)
     w("")
 
     w("## Функции движка (GwpEngineApi)")
@@ -540,14 +542,9 @@ def render(api, classes):
     return "\n".join(out)
 
 
-def load_toc_module():
-    """<GW>/GlobalWar/utils/wiki_plugins_toc.py, or None when it is not there."""
-    if not os.path.isfile(os.path.join(TOC_SCRIPT_DIR, "wiki_plugins_toc.py")):
-        return None
-    sys.path.insert(0, TOC_SCRIPT_DIR)
-    sys.dont_write_bytecode = True  # do not leave __pycache__ in GlobalWar/utils/
-    import wiki_plugins_toc  # noqa: E402
-    return wiki_plugins_toc
+def read_page(path):
+    return open(path, "rb").read().decode("utf-8").replace("\r\n", "\n") if os.path.exists(path) else None
+
 
 
 def main():
@@ -574,15 +571,10 @@ def main():
         print("%s(1): error GWPDOC: %s" % (error.filename or args.headers, error.strerror))
         return 2
 
-    toc = load_toc_module()
-    if toc is None:
-        print("[plugin api index] %s not found, skipped" % os.path.join(TOC_SCRIPT_DIR, "wiki_plugins_toc.py"))
-        return 0
-    text = toc.apply_toc(render(api, classes), PAGE_REL)
+    # the frontmatter of the page on disk is kept (also when writing to another --out)
+    text = wiki_site.to_site(render(api, classes), PAGE, read_page(args.out) or read_page(DEFAULT_OUT))
 
-    old = None
-    if os.path.exists(args.out):
-        old = open(args.out, "rb").read().decode("utf-8").replace("\r\n", "\n")
+    old = read_page(args.out)
     if old == text:
         print("[plugin api index] up to date: %s" % args.out)
         return 0

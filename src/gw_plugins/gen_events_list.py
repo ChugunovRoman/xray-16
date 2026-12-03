@@ -1,4 +1,5 @@
-"""Generates wiki/doc/plugins/api/events_list.md: the list of event bus events, built from the engine and script sources.
+"""Generates the wiki page plugins/api/events_list.md of the mod site (<GW>/gw-site/src/content/docs/wiki/): the list of
+event bus events, built from the engine and script sources.
 
 Usage (from the GW folder):
     python xray-16/src/gw_plugins/gen_events_list.py [--xrgame DIR] [--axr-main FILE] [--meta FILE] [--manual FILE]
@@ -8,12 +9,12 @@ Usage (from the GW folder):
     --axr-main  axr_main.script with the intercepts table (default: <GW>/GlobalWar/gamedata/scripts/axr_main.script)
     --meta      descriptions of the events (default: events_meta.json next to this script)
     --manual    hand-written text blocks of the page (default: events_list_manual.md next to this script)
-    --out       page to write (default: <GW>/wiki/doc/plugins/api/events_list.md)
+    --out       page to write (default: <GW>/gw-site/src/content/docs/wiki/plugins/api/events_list.md)
     --check     do not write; exit 1 when the page is out of date (for CI)
 
 Runs automatically from build_plugins.cmd (same folder) before every plugins build.
-The wiki navigation block is built by <GW>/GlobalWar/utils/wiki_plugins_toc.py; without the wiki, that script or axr_main.script
-the page is skipped (engine-only checkouts such as the engine CI).
+The page is converted to the site format by wiki_site.py (same folder). Without the site checkout or axr_main.script the
+page is skipped (engine-only checkouts such as the engine CI).
 
 Where the data comes from:
     addon_event_bus.cpp      built-in events and their schemas (kBuiltinNames, kBuiltinSchemas), events with a result
@@ -41,16 +42,18 @@ import os
 import re
 import sys
 
+sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
+import wiki_site  # noqa: E402  same folder: the page in the site format
+
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))  # xray-16/src/gw_plugins
-ROOT = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "..", ".."))  # GW: xray-16, wiki, GlobalWar (with utils/) side by side
+ROOT = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "..", ".."))  # GW: xray-16, gw-site, GlobalWar side by side
 DEFAULT_XRGAME = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "xrGame"))
 DEFAULT_AXR_MAIN = os.path.join(ROOT, "GlobalWar", "gamedata", "scripts", "axr_main.script")
 DEFAULT_META = os.path.join(SCRIPT_DIR, "events_meta.json")
 DEFAULT_MANUAL = os.path.join(SCRIPT_DIR, "events_list_manual.md")
-DEFAULT_OUT = os.path.join(ROOT, "wiki", "doc", "plugins", "api", "events_list.md")
-TOC_SCRIPT_DIR = os.path.join(ROOT, "GlobalWar", "utils")  # wiki_plugins_toc.py: navigation block of wiki pages
-PAGE_REL = "api/events_list.md"  # path of the page inside doc/plugins, for the TOC generator
-BASE = "https://gitlab.com/great-war/wiki/-/tree/master/doc/plugins/"
+PAGE = "plugins/api/events_list.md"  # the page inside the site wiki
+DEFAULT_OUT = wiki_site.site_path(PAGE)
+BASE = wiki_site.LINK + "plugins/"  # links to other wiki pages: BASE + "api/events.md#anchor"
 
 # Schema codes (must be the same set as in IsValidSchema of addon_event_bus.cpp) -> description on the page.
 CODES = [
@@ -676,14 +679,8 @@ def render(events, objects, meta, manual):
     return "\n".join(out)
 
 
-def load_toc_module():
-    """<GW>/GlobalWar/utils/wiki_plugins_toc.py, or None when it is not there."""
-    if not os.path.isfile(os.path.join(TOC_SCRIPT_DIR, "wiki_plugins_toc.py")):
-        return None
-    sys.path.insert(0, TOC_SCRIPT_DIR)
-    sys.dont_write_bytecode = True  # do not leave __pycache__ in GlobalWar/utils/
-    import wiki_plugins_toc  # noqa: E402
-    return wiki_plugins_toc
+def read_page(path):
+    return open(path, "rb").read().decode("utf-8").replace("\r\n", "\n") if os.path.exists(path) else None
 
 
 def main():
@@ -726,15 +723,10 @@ def main():
         print("%s(1): error GWPDOC: %s" % (error.filename or args.xrgame, error.strerror))
         return 2
 
-    toc = load_toc_module()
-    if toc is None:
-        print("[events list] %s not found, skipped" % os.path.join(TOC_SCRIPT_DIR, "wiki_plugins_toc.py"))
-        return 0
-    text = toc.apply_toc(render(events, objects, meta, manual), PAGE_REL)
+    # the frontmatter of the page on disk is kept (also when writing to another --out)
+    text = wiki_site.to_site(render(events, objects, meta, manual), PAGE, read_page(args.out) or read_page(DEFAULT_OUT))
 
-    old = None
-    if os.path.exists(args.out):
-        old = open(args.out, "rb").read().decode("utf-8").replace("\r\n", "\n")
+    old = read_page(args.out)
     if old == text:
         print("[events list] up to date: %s" % args.out)
         return 0

@@ -1,7 +1,7 @@
 @echo off
 rem Builds GlobalWar plugins (native C++ libraries of addons; CMake + Ninja, MSVC) before the engine.
 rem Called by gw_plugins.vcxproj (NMake project in engine.sln), can be run by hand too.
-rem Docs: wiki/doc/plugins
+rem Docs: the mod site wiki, gw-site/src/content/docs/wiki/plugins
 rem
 rem Usage: build_plugins.cmd <Configuration> <Platform> [build|rebuild|clean] [plugins_source_dir]
 rem   Configuration: Debug | Mixed | Release | "Release Master Gold"
@@ -40,11 +40,11 @@ if not defined GW_ARCH (
     exit /b 0
 )
 
-rem --- Plugin API reference page (wiki/doc/plugins/api/all.md) ------------------
+rem --- Plugin API reference page (gw-site/src/content/docs/wiki/plugins/api/all.md) ---
 rem Regenerated from gwp_api.h / gwp.hpp on every build; an untagged API function fails the build.
 if /I "%GW_ACTION%"=="clean" goto :after_api_index
 call :gen_api_index || exit /b 1
-rem Event list page (wiki/doc/plugins/api/events_list.md): event names and schemas from the engine and axr_main.script,
+rem Event list page (gw-site/src/content/docs/wiki/plugins/api/events_list.md): event names and schemas from the engine and axr_main.script,
 rem descriptions from events_meta.json; an event without a description fails the build.
 call :gen_events_list || exit /b 1
 :after_api_index
@@ -157,7 +157,7 @@ if not exist "%GW_BUILD%\build.ninja" exit /b 0
 exit /b %errorlevel%
 
 rem Generates the Plugin API reference page with gen_plugin_api_index.py (this folder). Skipped (not an error)
-rem without Python; the script itself skips when the wiki or GlobalWar\utils\wiki_plugins_toc.py is not next to xray-16,
+rem without Python; the script itself skips when the site (gw-site) is not next to xray-16,
 rem e.g. on the engine CI where only xray-16 is checked out.
 :gen_api_index
 set "GW_API_INDEX=%~dp0gen_plugin_api_index.py"
@@ -176,7 +176,7 @@ if errorlevel 1 (
 exit /b 0
 
 rem Generates the event list page with gen_events_list.py (this folder). Skipped (not an error) without Python; the
-rem script itself skips when the wiki, GlobalWar\utils\wiki_plugins_toc.py or GlobalWar\gamedata\scripts\axr_main.script is missing.
+rem script itself skips when the site (gw-site) or GlobalWar\gamedata\scripts\axr_main.script is missing.
 :gen_events_list
 set "GW_EVENTS_LIST=%~dp0gen_events_list.py"
 set "GW_PYTHON="
