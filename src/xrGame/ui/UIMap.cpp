@@ -21,8 +21,12 @@ CUICustomMap::CUICustomMap() : CUIStatic("Custom Map")
     SetPointerDistance(0.0f);
 }
 
-void CUICustomMap::Initialize(shared_str name, LPCSTR sh_name)
+void CUICustomMap::Initialize(
+    shared_str name, LPCSTR sh_name, const CInifile* maps_ltx /*= nullptr*/, pcstr gamedata_root /*= nullptr*/)
 {
+    m_maps_ltx = maps_ltx;
+    m_maps_gamedata_root = gamedata_root ? gamedata_root : "";
+
     const CInifile* levelIni{};
     const bool hasActiveLevel = g_pGameLevel && g_pGameLevel->pLevel;
     if (hasActiveLevel && name == g_pGameLevel->name())
@@ -31,8 +35,19 @@ void CUICustomMap::Initialize(shared_str name, LPCSTR sh_name)
     {
         string_path map_cfg_fn;
         string_path fname;
-        strconcat(sizeof(fname), fname, name.c_str(), DELIMITER "level.ltx");
-        FS.update_path(map_cfg_fn, "$game_levels$", fname);
+        // 10-location-packs.md, P6: level.ltx of the pack the faction editor works on - its gamedata is not mounted
+        bool pack_level = false;
+        if (m_maps_gamedata_root.size())
+        {
+            strconcat(sizeof(fname), fname, name.c_str(), DELIMITER "level.ltx");
+            strconcat(sizeof(map_cfg_fn), map_cfg_fn, m_maps_gamedata_root.c_str(), "levels" DELIMITER, fname);
+            pack_level = FS.exist(map_cfg_fn, FSType::Any);
+        }
+        if (!pack_level)
+        {
+            strconcat(sizeof(fname), fname, name.c_str(), DELIMITER "level.ltx");
+            FS.update_path(map_cfg_fn, "$game_levels$", fname);
+        }
         levelIni = xr_new<CInifile>(map_cfg_fn);
     }
 
@@ -43,7 +58,7 @@ void CUICustomMap::Initialize(shared_str name, LPCSTR sh_name)
     else
     {
         Msg("! default LevelMap used for level[%s]", name.c_str());
-        Init_internal(name, *pGameIni, "def_map", sh_name);
+        Init_internal(name, m_maps_ltx ? *m_maps_ltx : *pGameIni, "def_map", sh_name);
         m_name = name;
     }
 
@@ -92,11 +107,28 @@ void CUICustomMap::Init_internal(const shared_str& name, const CInifile& pLtx, c
 
     m_BoundRect_.set(tmp.x, tmp.y, tmp.z, tmp.w);
 
+    // 10-location-packs.md, P6: the map texture of the pack the faction editor works on lies in its gamedata (not
+    // mounted) - an absolute name, the loaders take such a name from the disk as it is
+    if (m_maps_gamedata_root.size() && m_texture.size())
+    {
+        string_path pack_texture;
+        strconcat(sizeof(pack_texture), pack_texture, m_maps_gamedata_root.c_str(), "textures" DELIMITER, m_texture.c_str());
+        string_path pack_texture_dds;
+        strconcat(sizeof(pack_texture_dds), pack_texture_dds, pack_texture, ".dds");
+        if (FS.exist(pack_texture_dds, FSType::Any))
+            m_texture = pack_texture;
+        // The only failure worth reporting: the level names a texture the pack does not ship (a name without a texture
+        // of the editor config falls back to ui_nomap2 - see level.ltx)
+        else
+            Msg("! [fe_map] no map texture [%s] in the pack", pack_texture_dds);
+    }
+
     Fvector2 sz;
     m_BoundRect_.getsize(sz);
     CUIStatic::SetWndSize(sz);
     CUIStatic::SetWndPos(Fvector2().set(0, 0));
-    CUIStatic::InitTextureEx(m_texture.c_str(), m_shader_name.c_str());
+    if (m_texture.size())
+        CUIStatic::InitTextureEx(m_texture.c_str(), m_shader_name.c_str());
 
     SetStretchTexture(true);
 }
@@ -329,7 +361,13 @@ CUIGlobalMap::CUIGlobalMap(CUIMapWnd* pMapWnd)
     Show(false);
 }
 
-void CUIGlobalMap::Initialize(pcstr section_name) { Init_internal(section_name, *pGameIni, section_name, "hud" DELIMITER "default"); }
+void CUIGlobalMap::Initialize(pcstr section_name, const CInifile* maps_ltx, pcstr gamedata_root)
+{
+    m_maps_ltx = maps_ltx;
+    m_maps_gamedata_root = gamedata_root ? gamedata_root : "";
+    Init_internal(
+        section_name, m_maps_ltx ? *m_maps_ltx : *pGameIni, section_name, "hud" DELIMITER "default");
+}
 void CUIGlobalMap::Init_internal(const shared_str& name, const CInifile& pLtx, const shared_str& sect_name, LPCSTR sh_name)
 {
     inherited::Init_internal(name, pLtx, sect_name, sh_name);
@@ -659,20 +697,22 @@ void CUILevelMap::Draw()
 void CUILevelMap::Init_internal(const shared_str& name, const CInifile& pLtx, const shared_str& sect_name, LPCSTR sh_name)
 {
     inherited::Init_internal(name, pLtx, sect_name, sh_name);
-    Fvector4 tmp = pGameIni->r_fvector4(MapName(), "global_rect");
+    // The map place of the level - game_maps_single.ltx: of the pack the faction editor works on, of the run otherwise
+    const CInifile& mapsLtx = m_maps_ltx ? *m_maps_ltx : *pGameIni;
+    Fvector4 tmp = mapsLtx.read_if_exists<Fvector4>(MapName(), "global_rect", {-10000.0f, -10000.0f, 10000.0f, 10000.0f});
 
     tmp.x *= UI().get_current_kx();
     tmp.z *= UI().get_current_kx();
     m_GlobalRect.set(tmp.x, tmp.y, tmp.z, tmp.w);
 
-    m_pdaMapHeadingDegrees = pGameIni->line_exist(MapName(), "pda_map_heading") ? pGameIni->r_float(MapName(), "pda_map_heading") :
+    m_pdaMapHeadingDegrees = mapsLtx.line_exist(MapName(), "pda_map_heading") ? mapsLtx.r_float(MapName(), "pda_map_heading") :
                                                                                      0.0f;
     m_pdaMapTextureOffset =
-        pGameIni->line_exist(MapName(), "pda_map_texture_offset") ? pGameIni->r_fvector2(MapName(), "pda_map_texture_offset") :
+        mapsLtx.line_exist(MapName(), "pda_map_texture_offset") ? mapsLtx.r_fvector2(MapName(), "pda_map_texture_offset") :
                                                                     Fvector2().set(0.0f, 0.0f);
     m_pdaMapTextureOffset.x *= UI().get_current_kx();
     m_pdaMapTextureScale =
-        pGameIni->line_exist(MapName(), "pda_map_texture_scale") ? pGameIni->r_fvector2(MapName(), "pda_map_texture_scale") :
+        mapsLtx.line_exist(MapName(), "pda_map_texture_scale") ? mapsLtx.r_fvector2(MapName(), "pda_map_texture_scale") :
                                                                    Fvector2().set(1.0f, 1.0f);
     m_pdaMapTextureScale.x = _max(m_pdaMapTextureScale.x, 0.01f);
     m_pdaMapTextureScale.y = _max(m_pdaMapTextureScale.y, 0.01f);

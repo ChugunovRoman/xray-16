@@ -27,6 +27,12 @@ public:
     void SetSpawnName(pcstr spawn_name);
     pcstr GetSpawnName() const { return m_spawn_name.c_str(); }
 
+    // plans/addons_api_support/10-location-packs.md, P6: the map of the faction editor is built on the files of the
+    // location pack chosen in it - its all.spawn and its simulation configs, whatever pack is active now. "" (the
+    // default) - the game data of the run: the shared loading below, untouched by the editor
+    void SetGamedataRoot(pcstr gamedata_root);
+    pcstr GetGamedataRoot() const { return m_gamedata_root.c_str(); }
+
     void Reload() override;
     void EnumeratePoints(xr_vector<SMapPointDesc>& out) const override;
     u32 GetDataRevision() const override;
@@ -38,4 +44,5 @@ public:
 
 private:
     shared_str m_spawn_name;
+    shared_str m_gamedata_root; // "" - the game data of the run; a root - the pack of the faction editor (P6)
 };

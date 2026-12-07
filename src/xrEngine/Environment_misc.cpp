@@ -744,9 +744,35 @@ CEnvAmbient* CEnvironment::AppendEnvAmb(const shared_str& sect, CInifile const* 
         if (ambient->name().equal(sect))
             return ambient;
 
+    const CInifile* ambients_config = pIni ? pIni : m_ambients_config;
+    if (!ambients_config)
+        return nullptr;
+
+    // A pack may bring an ambients.ltx of its own without a section a weather file names (pripyat_full_levels has no
+    // tuman_day/tuman_night/rain_*/storm_* of the game): no ambient sounds for such a preset instead of a fatal
+    // "Can't find section" at the start of a level
+    if (!ambients_config->section_exist(sect))
+    {
+        bool known = false;
+        for (const shared_str& name : m_missing_ambients)
+        {
+            if (name == sect)
+            {
+                known = true;
+                break;
+            }
+        }
+        if (!known)
+        {
+            m_missing_ambients.push_back(sect);
+            Msg("! [weather] no section '%s' in environment\\ambients.ltx: the presets that name it go without ambient "
+                "sounds", sect.c_str());
+        }
+        return nullptr;
+    }
+
     CEnvAmbient* ambient = Ambients.emplace_back(xr_new<CEnvAmbient>());
-    ambient->load(pIni ? *pIni : *m_ambients_config,
-        pIni ? *pIni : *m_sound_channels_config,
+    ambient->load(*ambients_config, pIni ? *pIni : *m_sound_channels_config,
         pIni ? *pIni : *m_effects_config, sect);
     return ambient;
 }

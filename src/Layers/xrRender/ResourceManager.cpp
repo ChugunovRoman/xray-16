@@ -899,37 +899,33 @@ void CResourceManager::_ParseList(sh_list& dest, LPCSTR names)
         names = "$null";
 
     dest.clear();
-    char* P = (char*)names;
-    svector<char, 128> N;
 
-    while (*P)
+    // The name is not limited to 128 chars: the map textures of a location pack the faction editor works on are absolute
+    // paths (10-location-packs.md, P6). The fixed buffer that was here before ran past its end on such a name and left its
+    // tail to the stack bytes that follow it - the name came out truncated or with a byte of a neighbour in it
+    xr_string name;
+    for (pcstr P = names;; ++P)
     {
-        if (*P == ',')
+        if (*P && *P != ',')
         {
-            // flush
-            N.push_back(0);
-            xr_strlwr(N.begin());
-
-            fix_texture_name(N.begin());
-            //. andy			if (strext(N.begin())) *strext(N.begin())=0;
-            dest.push_back(N.begin());
-            N.clear();
+            name.push_back(*P);
+            continue;
         }
-        else
+
+        // flush: an empty name between two commas is one, as before; the end of the list is not
+        if (!name.empty() || *P == ',')
         {
-            N.push_back(*P);
+            if (!name.empty())
+            {
+                xr_strlwr(&name[0]);
+                fix_texture_name(&name[0]);
+            }
+            dest.push_back(name.c_str());
+            name.clear();
         }
-        P++;
-    }
-    if (N.size())
-    {
-        // flush
-        N.push_back(0);
-        xr_strlwr(N.begin());
 
-        fix_texture_name(N.begin());
-        //. andy		if (strext(N.begin())) *strext(N.begin())=0;
-        dest.push_back(N.begin());
+        if (0 == *P)
+            break;
     }
 }
 

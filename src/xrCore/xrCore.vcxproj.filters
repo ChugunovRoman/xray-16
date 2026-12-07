@@ -61,6 +61,9 @@
     <Filter Include="Compression\miniz">
       <UniqueIdentifier>{8f4a2b7c-1d3e-4c5f-a6b7-9c8d0e1f2a3b}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Compression\stb">
+      <UniqueIdentifier>{5a1c9d3e-7b2f-4e8a-9c6d-1f0a2b4c6e8d}</UniqueIdentifier>
+    </Filter>
     <Filter Include="OS">
       <UniqueIdentifier>{6d6f8325-ad31-4677-b0b9-de5d952c320b}</UniqueIdentifier>
     </Filter>
@@ -811,6 +814,9 @@
     </ClInclude>
     <ClInclude Include="Compression\miniz\miniz.h">
       <Filter>Compression\miniz</Filter>
+    </ClInclude>
+    <ClInclude Include="Compression\stb\stb_image.h">
+      <Filter>Compression\stb</Filter>
     </ClInclude>
     <ClInclude Include="Text\LtxMultilineString.hpp">
       <Filter>Text</Filter>

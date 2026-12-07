@@ -56,29 +56,31 @@ EPdaMapLayer g_lastPdaMapLayer = EPdaMapLayer::Surface;
 
 constexpr size_t layer_index(EPdaMapLayer layer) { return static_cast<size_t>(layer); }
 
-pcstr get_global_map_section(EPdaMapLayer layer)
+pcstr get_global_map_section(const CInifile& ltx, EPdaMapLayer layer)
 {
-    if (layer == EPdaMapLayer::Underground && pGameIni->section_exist("global_map_underground"))
+    if (layer == EPdaMapLayer::Underground && ltx.section_exist("global_map_underground"))
         return "global_map_underground";
 
-    if (layer == EPdaMapLayer::Surface && pGameIni->section_exist("global_map_surface"))
+    if (layer == EPdaMapLayer::Surface && ltx.section_exist("global_map_surface"))
         return "global_map_surface";
 
     return "global_map";
 }
 
-EPdaMapLayer get_level_map_layer(pcstr map_name)
+EPdaMapLayer get_level_map_layer(const CInifile& ltx, pcstr map_name)
 {
-    if (!pGameIni->line_exist(map_name, "pda_map_layer"))
+    if (!ltx.line_exist(map_name, "pda_map_layer"))
         return EPdaMapLayer::Surface;
 
-    return xr_stricmp(pGameIni->r_string(map_name, "pda_map_layer"), "underground") == 0 ? EPdaMapLayer::Underground :
+    return xr_stricmp(ltx.r_string(map_name, "pda_map_layer"), "underground") == 0 ? EPdaMapLayer::Underground :
                                                                                              EPdaMapLayer::Surface;
 }
 
 xr_string normalize_map_name(const shared_str& map_name)
 {
-    xr_string normalized = map_name.c_str();
+    // An empty shared_str gives nullptr from c_str(): std::string(nullptr) is a crash (SEH), not an empty name
+    pcstr raw = map_name.c_str();
+    xr_string normalized = raw ? raw : "";
     if (!normalized.empty())
         xr_strlwr(&normalized[0]);
     return normalized;
@@ -235,6 +237,12 @@ CUIMapWnd::~CUIMapWnd()
     // Another map window (the faction editor) must not take the notifications (MapLocationRelcase) from the live one
     if (g_map_wnd == this)
         g_map_wnd = NULL;
+    xr_delete(m_pack_maps_ltx);
+}
+
+void CUIMapWnd::SetMapsGamedataRoot(pcstr gamedata_root)
+{
+    m_maps_gamedata_root = gamedata_root ? gamedata_root : "";
 }
 
 EPdaMapLayer CUIMapWnd::ResolveLayerForGlobalMap(const CUIGlobalMap* global_map) const
@@ -248,8 +256,27 @@ EPdaMapLayer CUIMapWnd::ResolveLayerForGlobalMap(const CUIGlobalMap* global_map)
     return EPdaMapLayer::Surface;
 }
 
+// The layer of a level is a property of the level itself (pda_map_layer of game_maps_single.ltx) and is the same in every
+// pack. A pack that does not name it - the config of the pack the faction editor works on is read on its own, without the
+// layers of the run - answers through the config of the run, as the game does; otherwise every level of the pack (the
+// underground ones too) lands on the surface layer and the layer switcher has nothing to switch to
+EPdaMapLayer CUIMapWnd::ResolveLevelMapLayer(pcstr map_name) const
+{
+    if (!map_name || !map_name[0] || !m_maps_ltx)
+        return EPdaMapLayer::Surface;
+
+    const EPdaMapLayer layer = get_level_map_layer(*m_maps_ltx, map_name);
+    if (layer == EPdaMapLayer::Surface && m_maps_ltx != pGameIni && pGameIni)
+        return get_level_map_layer(*pGameIni, map_name);
+
+    return layer;
+}
+
 CUICustomMap* CUIMapWnd::FindLevelMap(const shared_str& map_name, EPdaMapLayer* layer) const
 {
+    if (!map_name.size())
+        return nullptr; // a point of no level: nothing to attach it to
+
     const xr_string normalized = normalize_map_name(map_name);
     const shared_str normalizedName = normalized.c_str();
 
@@ -698,6 +725,9 @@ bool CUIMapWnd::CheckForActorLevelChange()
     if (UsingExternalDataSource())
         return false;
 
+    if (!g_pGameLevel)
+        return false; // the faction editor shows the map in the menu: there is no level to watch
+
     const shared_str currentLevel = Level().name();
     cpcstr previousLevel = m_last_actor_level_name.c_str();
     cpcstr currentLevelStr = currentLevel.c_str();
@@ -912,6 +942,26 @@ bool CUIMapWnd::Init(cpcstr xml_name, cpcstr start_from, bool critical /*= true*
     init_xml_nav(uiXml, start_from, critical);
     init_xml_layer_switcher(uiXml, start_from, critical);
 
+    // The map of the pack the faction editor works on (10-location-packs.md, P6): its game_maps_single.ltx -
+    // its gamedata is not mounted. The content of the run (pGameIni) otherwise
+    m_maps_ltx = pGameIni;
+    if (m_maps_gamedata_root.size())
+    {
+        string_path maps_cfg;
+        strconcat(sizeof(maps_cfg), maps_cfg, m_maps_gamedata_root.c_str(), "configs" DELIMITER "game_maps_single.ltx");
+        Msg("[fe_map] map config [%s]", maps_cfg);
+        if (FS.exist(maps_cfg, FSType::Any))
+        {
+            xr_delete(m_pack_maps_ltx);
+            m_pack_maps_ltx = xr_new<CInifile>(maps_cfg);
+            m_maps_ltx = m_pack_maps_ltx;
+        }
+        else
+        {
+            Msg("! [map] no game_maps_single.ltx in [%s]: the map of the run is shown", m_maps_gamedata_root.c_str());
+        }
+    }
+
     m_map_location_hint = xr_new<CUIMapLocationHint>();
     m_map_location_hint->SetAutoDelete(false);
     m_map_location_hint->SetCustomDraw(true);
@@ -925,8 +975,8 @@ bool CUIMapWnd::Init(cpcstr xml_name, cpcstr start_from, bool critical /*= true*
         const auto layer = static_cast<EPdaMapLayer>(idx);
         CUIGlobalMap*& globalMap = m_GlobalMaps[idx];
         globalMap = xr_new<CUIGlobalMap>(this);
-        const pcstr globalSection = get_global_map_section(layer);
-        globalMap->Initialize(globalSection);
+        const pcstr globalSection = get_global_map_section(*m_maps_ltx, layer);
+        globalMap->Initialize(globalSection, m_maps_ltx, m_maps_gamedata_root.c_str());
         globalMap->OptimalFit(m_UILevelFrame->GetWndRect());
         globalMap->SetMinZoom(globalMap->GetCurrentZoom().x);
         Register(globalMap);
@@ -944,30 +994,30 @@ bool CUIMapWnd::Init(cpcstr xml_name, cpcstr start_from, bool critical /*= true*
 
     // initialize local maps
     xr_string sect_name;
-    if (!g_pGameLevel && pGameIni->section_exist("level_maps_single"))
+    if (!g_pGameLevel && m_maps_ltx->section_exist("level_maps_single"))
         sect_name = "level_maps_single";
     else if (IsGameTypeSingle())
         sect_name = "level_maps_single";
     else
         sect_name = "level_maps_mp";
 
-    if (pGameIni->section_exist(sect_name.c_str()))
+    if (m_maps_ltx->section_exist(sect_name.c_str()))
     {
-        CInifile::Sect& S = pGameIni->r_section(sect_name.c_str());
+        CInifile::Sect& S = m_maps_ltx->r_section(sect_name.c_str());
         auto it = S.Data.cbegin(), end = S.Data.cend();
         for (; it != end; ++it)
         {
             shared_str map_name = it->first;
             xr_strlwr(map_name);
-            const EPdaMapLayer layer = get_level_map_layer(map_name.c_str());
+            const EPdaMapLayer layer = ResolveLevelMapLayer(map_name.c_str());
             GAME_MAPS& maps = GetGameMaps(layer);
             R_ASSERT2(maps.end() == maps.find(map_name), "Duplicate level name not allowed");
 
             CUICustomMap*& l = maps[map_name];
 
             l = xr_new<CUILevelMap>(this);
-            R_ASSERT2(pGameIni->section_exist(map_name), map_name.c_str());
-            l->Initialize(map_name, "hud" DELIMITER "default");
+            R_ASSERT2(m_maps_ltx->section_exist(map_name), map_name.c_str());
+            l->Initialize(map_name, "hud" DELIMITER "default", m_maps_ltx, m_maps_gamedata_root.c_str());
 
             l->OptimalFit(m_UILevelFrame->GetWndRect());
             l->Show(layer == m_activeLayer);
@@ -1044,7 +1094,7 @@ void CUIMapWnd::Show(bool status)
         {
             m_view_actor = true;
         }
-        if (!UsingExternalDataSource())
+        if (!UsingExternalDataSource() && g_pGameLevel)
             InventoryUtilities::SendInfoToActor("ui_pda_map_local");
     }
     HideCurHint();
@@ -1057,6 +1107,9 @@ void CUIMapWnd::Activated()
 
     if (UsingExternalDataSource())
         return;
+
+    if (!g_pGameLevel)
+        return; // the faction editor: no level, no actor to look at
 
     if (CheckForActorLevelChange() || m_level_changed_since_last_show)
         return;

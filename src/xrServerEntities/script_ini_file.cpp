@@ -95,11 +95,41 @@ CScriptIniFile::CScriptIniFile(lua_State* L, LPCSTR initial, LPCSTR szFileName)
     EndLuaSource();
 }
 
+// A name outside the game data - the file of a location pack the faction editor works on (10-location-packs.md, P6):
+// opened as it is (FS takes an unknown name from the disk), not under $game_config$
+static bool IsAbsolutePath(pcstr path)
+{
+#if defined(XR_PLATFORM_WINDOWS)
+    return path[0] && (path[1] == ':' || (path[0] == '\\' && path[1] == '\\'));
+#else
+    return path[0] == '/';
+#endif
+}
+
 LPCSTR CScriptIniFile::update(LPCSTR initial, LPCSTR file_name)
 {
+    if (IsAbsolutePath(file_name))
+        return shared_str(file_name).c_str();
     string_path S1;
     FS.update_path(S1, initial, file_name);
     return shared_str(S1).c_str(); // XXX: dangling pointer
+}
+
+bool CScriptIniFile::save_as_direct(pcstr new_fname)
+{
+    THROW2(new_fname, "File name is null");
+    // A file of a location pack (10-location-packs.md, P6): written where the name points. FS.w_open would take a name
+    // some layer serves into the writable layer of the active pack (w_open_literal - as it is)
+    IWriter* F = FS.w_open_literal(new_fname);
+    if (!F || !F->valid())
+    {
+        if (F)
+            FS.w_close(F);
+        return false;
+    }
+    inherited::save_as(*F);
+    FS.w_close(F);
+    return true;
 }
 
 int CScriptIniFile::r_clsid(LPCSTR S, LPCSTR L)

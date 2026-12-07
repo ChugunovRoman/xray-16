@@ -17,7 +17,10 @@
 #include "PHDebug.h"
 #endif
 
-extern CUIGameCustom* CurrentGameUI() { return HUD().GetGameUI(); }
+// The game UI lives with the level (CUIGameCustom::Load at its start): without one - the main menu - there is
+// neither HUD nor windows, and HUD() would read through the absent level (Level().pHUD, Level.h). nil instead:
+// the ActorMenu module of the scripts is called from the on_unload of the addons at a content switch in the menu
+extern CUIGameCustom* CurrentGameUI() { return g_pGameLevel ? HUD().GetGameUI() : nullptr; }
 
 //--------------------------------------------------------------------
 CHUDManager::CHUDManager() : m_pHUDTarget(xr_new<CHUDTarget>()) {}

@@ -17,6 +17,9 @@ public:
 
     bool Init(pcstr xml_name, pcstr path);
     void SetSpawnName(pcstr spawn_name);
+    // plans/addons_api_support/10-location-packs.md, P6: the map is built on the files of the location pack chosen in
+    // the editor (its all.spawn and simulation configs), whatever pack is active now; "" - the game data of the run
+    void SetGamedataRoot(pcstr gamedata_root);
     void Reload();
     void ReloadPreserveView();
     bool SetPointVisual(u32 logical_id, pcstr owner_faction, pcstr icon_texture);
@@ -47,12 +50,18 @@ public:
 
 private:
     void ReloadInternal(bool focus_default_target);
+    // The map window of the pack being edited is rebuilt on a change of the pack (its game_maps_single.ltx, its
+    // levels and textures differ): as Init builds it, with the root of the gamedata of the pack
+    void BuildMapWnd();
     pcstr GetPointString(u32 logical_id, shared_str SMapPointDesc::*field) const;
     void FocusDefaultTarget();
 
 private:
     CUIMapWnd* m_mapWnd;
     CSpawnSmartTerrainMapDataSource m_spawnSource;
+    shared_str m_gamedataRoot; // "" - the game data of the run
+    string_path m_xmlName{};   // the XML the map window is built from (BuildMapWnd on a change of the pack)
+    string_path m_xmlPath{};   // zeroed: SetGamedataRoot comes before Init (InitBasesTab) and reads them
     u32 m_lastClickedId;
     EUiMapClick m_lastClickType;
     u32 m_lastClickModifiers;

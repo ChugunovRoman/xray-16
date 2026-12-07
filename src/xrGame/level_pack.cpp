@@ -17,6 +17,24 @@
 
 #include <filesystem>
 
+// stb_image: the icon of a location pack (catalog\icon.png of an addon) is baked into a DDS of the preview cache here
+// (BakePackIcon). The vendored code is not ours to warn about; STBI_NO_STDIO - only the decode from memory
+#define STBI_NO_STDIO
+#define STBI_NO_SIMD // the SSE2 / NEON paths of the vendored stb use SDL_SSE2_INTRINSICS / SDL_HasNEON
+#define STB_IMAGE_IMPLEMENTATION
+#if defined(_MSC_VER)
+#pragma warning(push, 0)
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wall"
+#endif
+#include "xrCore/Compression/stb/stb_image.h"
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
 string64 gw::g_level_pack = "";
 
 namespace gw
@@ -29,6 +47,123 @@ constexpr pcstr kLevelPackType = "location"; // [addon] type of a location pack
 constexpr pcstr kNamePrefix = "st_level_pack_"; // the default name of a pack: st_level_pack_<id>
 
 constexpr pcstr kUserLayerFolder = "level_packs"; // $app_data_root$level_packs\<id>\gamedata\: the writes of a pack
+
+// The icon of a pack: <pack folder>\catalog\icon.png baked into an uncompressed DDS of the preview cache
+// (appdata\cached_dyn_textures\addon_icons\<id>.dds). The loaders take the name "addon_icons\<id>" from
+// $preview_cache$ on every render (Texture.cpp / dx11Texture.cpp / glTexture.cpp), whatever pack is active now
+constexpr pcstr kIconSource = "catalog\\icon.png"; // in the folder of the pack
+constexpr pcstr kIconCacheDir = "addon_icons"; // under $preview_cache$
+
+#pragma pack(push, 1)
+struct SDDSFileHeader // an uncompressed DDS: the magic, DDS_HEADER and the pixels of the file
+{
+    u32 magic; // "DDS "
+    u32 size; // 124 - the header below
+    u32 flags; // CAPS | HEIGHT | WIDTH | PITCH | PIXELFORMAT
+    u32 height;
+    u32 width;
+    u32 pitch;
+    u32 depth;
+    u32 mipmap_count;
+    u32 reserved1[11];
+    struct
+    {
+        u32 size; // 32
+        u32 flags; // RGB | ALPHAPIXELS
+        u32 four_cc;
+        u32 bit_count; // 32
+        u32 r_mask; // 0x00ff0000 - the pixels below are the dwords of these masks (BGRA bytes)
+        u32 g_mask;
+        u32 b_mask;
+        u32 a_mask;
+    } pixel_format;
+    u32 caps; // TEXTURE
+    u32 caps2;
+    u32 caps3;
+    u32 caps4;
+    u32 reserved2;
+};
+#pragma pack(pop)
+
+// The icon of the pack baked as a DDS of the preview cache; false - the pack has no icon (or it does not decode)
+bool BakePackIcon(const LevelPackInfo& pack)
+{
+    string_path source;
+    if (pack.builtin())
+    {
+        // the built-in pack is the game itself: <game root>\catalog\icon.png
+        string_path appdata;
+        FS.update_path(appdata, "$app_data_root$", "");
+        strconcat(sizeof source, source, appdata, "..", DELIMITER, kIconSource);
+    }
+    else
+        strconcat(sizeof source, source, pack.dir.c_str(), kIconSource);
+
+    IReader* file = FS.r_open(source);
+    if (!file)
+        return false;
+    int width = 0, height = 0, channels = 0;
+    stbi_uc* pixels = stbi_load_from_memory(
+        static_cast<const stbi_uc*>(file->pointer()), static_cast<int>(file->length()), &width, &height, &channels, 4);
+    FS.r_close(file);
+    if (!pixels || width <= 0 || height <= 0)
+    {
+        Msg("! [level_pack] '%s': %s does not decode as an image", pack.id.c_str(), kIconSource);
+        stbi_image_free(pixels);
+        return false;
+    }
+
+    string_path cache_dir;
+    if (!FS.update_path(cache_dir, "$preview_cache$", kIconCacheDir, false))
+    {
+        stbi_image_free(pixels);
+        return false;
+    }
+    std::filesystem::create_directories(addons::PathFromUtf8(cache_dir));
+
+    SDDSFileHeader header{};
+    header.magic = 0x20534444; // "DDS "
+    header.size = 124;
+    header.flags = 0x1 | 0x2 | 0x4 | 0x8 | 0x1000; // CAPS | HEIGHT | WIDTH | PITCH | PIXELFORMAT
+    header.height = static_cast<u32>(height);
+    header.width = static_cast<u32>(width);
+    header.pitch = static_cast<u32>(width) * 4;
+    header.pixel_format.size = 32;
+    header.pixel_format.flags = 0x1 | 0x40; // RGB | ALPHAPIXELS
+    header.pixel_format.bit_count = 32;
+    header.pixel_format.r_mask = 0x00ff0000;
+    header.pixel_format.g_mask = 0x0000ff00;
+    header.pixel_format.b_mask = 0x000000ff;
+    header.pixel_format.a_mask = 0xff000000;
+    header.caps = 0x1000; // TEXTURE
+
+    // RGBA of stb into the dwords the masks above describe
+    const size_t count = size_t(width) * size_t(height);
+    xr_vector<u32> converted(count);
+    for (size_t i = 0; i < count; ++i)
+    {
+        const u8* p = pixels + i * 4;
+        converted[i] = (u32(p[3]) << 24) | (u32(p[0]) << 16) | (u32(p[1]) << 8) | u32(p[2]);
+    }
+    stbi_image_free(pixels);
+
+    string_path cache_name, target;
+    strconcat(sizeof cache_name, cache_name, kIconCacheDir, DELIMITER, pack.id.c_str(), ".dds");
+    xr_strlwr(cache_name); // the loaders look the name up in lower case (a case-sensitive file system needs it too)
+    if (!FS.update_path(target, "$preview_cache$", cache_name, false))
+        return false;
+    IWriter* out = FS.w_open_literal(target);
+    if (!out || !out->valid())
+    {
+        if (out)
+            FS.w_close(out);
+        return false;
+    }
+    out->w(&header, static_cast<u32>(sizeof header));
+    out->w(converted.data(), static_cast<u32>(converted.size() * sizeof(u32)));
+    FS.w_close(out);
+    return true;
+}
 
 xr_vector<LevelPackInfo> g_packs;
 bool g_packs_initialized = false;
@@ -263,6 +398,20 @@ void InitLevelPacks()
         LevelPackInfo pack;
         if (PackFromAddon(addon, pack))
             g_packs.emplace_back(std::move(pack));
+    }
+
+    // The icons of the packs (catalog\icon.png of each, baked into the preview cache): the window of the pack
+    // choice shows them whatever pack is active now
+    for (LevelPackInfo& pack : g_packs)
+    {
+        if (BakePackIcon(pack))
+        {
+            // The texture name the loaders take from $preview_cache$; lower case as the baked file name
+            string_path icon_name;
+            strconcat(sizeof icon_name, icon_name, kIconCacheDir, DELIMITER, pack.id.c_str());
+            xr_strlwr(icon_name);
+            pack.icon = icon_name;
+        }
     }
 
     PrintLevelPacks();

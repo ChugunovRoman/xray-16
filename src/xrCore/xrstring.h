@@ -97,9 +97,9 @@ protected:
 public:
     void _set(pcstr rhs)
     {
+        // dock() returns the value already referenced: the count is taken under the container lock (xrstring.cpp),
+        // clean() must not free the value between the docking and the reference
         str_value* v = g_pStringContainer->dock(rhs);
-        if (nullptr != v)
-            xr_shared_str_detail::ref_inc(v->dwReference);
         _dec();
         p_ = v;
     }

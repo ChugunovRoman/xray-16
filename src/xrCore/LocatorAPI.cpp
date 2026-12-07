@@ -2967,6 +2967,28 @@ IWriter* CLocatorAPI::w_open_ex(pcstr path, pcstr _fname)
     return W;
 }
 
+bool is_absolute_path(pcstr path)
+{
+#if defined(XR_PLATFORM_WINDOWS)
+    return path[0] && (path[1] == ':' || (path[0] == '\\' && path[1] == '\\'));
+#else
+    return path[0] == '/';
+#endif
+}
+
+IWriter* CLocatorAPI::w_open_literal(pcstr _fname)
+{
+    string_path fname;
+    xr_strcpy(fname, _fname);
+    xr_fs_strlwr(fname);
+    CFileWriter* W = xr_new<CFileWriter>(fname, true);
+#ifdef _EDITOR
+    if (!W->valid())
+        xr_delete(W);
+#endif
+    return W;
+}
+
 void CLocatorAPI::w_close(IWriter*& S)
 {
     if (S)

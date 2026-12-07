@@ -210,6 +210,7 @@ call .GitInfo.cmd</Command>
     <ClInclude Include="Compression\compression_ppmd_stream_inline.h" />
     <ClInclude Include="Compression\lzo_compressor.h" />
     <ClInclude Include="Compression\miniz\miniz.h" />
+    <ClInclude Include="Compression\stb\stb_image.h" />
     <ClInclude Include="Compression\PPMd.h" />
     <ClInclude Include="Compression\PPMdType.h" />
     <ClInclude Include="Compression\ppmd_compressor.h" />

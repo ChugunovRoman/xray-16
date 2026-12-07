@@ -19,24 +19,81 @@ bool CUIFactionEditorMapWnd::Init(pcstr xml_name, pcstr path)
         return false;
 
     CUIXmlInit::InitWindow(uiXml, path, 0, this);
+    xr_strcpy(m_xmlName, xml_name);
+    xr_strcpy(m_xmlPath, path);
 
-    string512 mapPath;
-    strconcat(sizeof(mapPath), mapPath, path, ":map_wnd");
-
-    m_mapWnd = xr_new<CUIMapWnd>(nullptr);
-    m_mapWnd->SetAutoDelete(true);
-    if (!m_mapWnd->Init(xml_name, mapPath, true))
+    BuildMapWnd();
+    if (!m_mapWnd)
         return false;
 
-    AttachChild(m_mapWnd);
     Reload();
-    m_mapWnd->Show(true);
     return true;
+}
+
+// The map window of the pack being edited: its game_maps_single.ltx, its levels\*\level.ltx and its textures
+// (10-location-packs.md, P6) - built here and rebuilt at a change of the pack
+void CUIFactionEditorMapWnd::BuildMapWnd()
+{
+    if (!m_xmlName[0])
+        return; // before Init: the window is built there
+
+    if (m_mapWnd)
+    {
+        m_mapWnd->ClearExternalDataSource();
+        DetachChild(m_mapWnd); // SetAutoDelete(true): the detach deletes the window - no xr_delete here (double free)
+        m_mapWnd = nullptr;
+    }
+    m_hasPendingClick = false;
+
+    Msg("[fe_map] build map window: root [%s]", m_gamedataRoot.c_str() ? m_gamedataRoot.c_str() : "");
+    m_mapWnd = xr_new<CUIMapWnd>(nullptr);
+    m_mapWnd->SetAutoDelete(true);
+    m_mapWnd->SetMapsGamedataRoot(m_gamedataRoot.c_str());
+    string_path mapPath;
+    strconcat(sizeof(mapPath), mapPath, m_xmlPath, ":map_wnd");
+    if (!m_mapWnd->Init(m_xmlName, mapPath, true))
+    {
+        Msg("! [fe_map] map window init failed");
+        xr_delete(m_mapWnd);
+        return;
+    }
+
+    AttachChild(m_mapWnd);
+    // The external source first: without it Show takes the path of the in-game PDA map and touches Level()/the actor,
+    // which do not exist in the menu (SEH). The window was built like that before: Reload() then Show
+    m_mapWnd->SetExternalDataSource(&m_spawnSource);
+    m_mapWnd->Show(true);
+
+    // The buttons of this window (the pack choice, the caption) were attached around the old map: the children draw
+    // in the order of the list, so the rebuilt map would cover them. Keep the map the first child - the back one
+    {
+        WINDOW_LIST& children = GetChildWndList();
+        if (!children.empty() && children.back() == m_mapWnd)
+        {
+            children.pop_back();
+            children.insert(children.begin(), m_mapWnd);
+        }
+    }
+    Msg("[fe_map] map window built");
 }
 
 void CUIFactionEditorMapWnd::SetSpawnName(pcstr spawn_name)
 {
     m_spawnSource.SetSpawnName(spawn_name);
+}
+
+void CUIFactionEditorMapWnd::SetGamedataRoot(pcstr gamedata_root)
+{
+    shared_str next = gamedata_root ? gamedata_root : "";
+    if (next == m_gamedataRoot)
+        return; // the same pack: the map and the points are built already
+
+    m_gamedataRoot = next;
+    m_spawnSource.SetGamedataRoot(next.c_str());
+    // The map layout of the pack differs from the one shown now (its game_maps_single.ltx and its levels).
+    // Before Init there is no map window yet: Init builds it on the root set here
+    if (m_mapWnd)
+        BuildMapWnd();
 }
 
 bool CUIFactionEditorMapWnd::SetPointVisual(u32 logical_id, pcstr owner_faction, pcstr icon_texture)
@@ -141,7 +198,8 @@ pcstr CUIFactionEditorMapWnd::GetPointString(u32 logical_id, shared_str SMapPoin
         return "";
 
     m_cachedPointString = pointDesc.*field;
-    return m_cachedPointString.c_str();
+    pcstr result = m_cachedPointString.c_str();
+    return result ? result : ""; // an empty shared_str gives nullptr: Lua wants a string, not nil
 }
 
 pcstr CUIFactionEditorMapWnd::GetPointLevelName(u32 logical_id) const

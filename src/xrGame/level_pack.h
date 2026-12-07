@@ -28,6 +28,7 @@ struct LevelPackInfo
     xr_string description; // string table id, may be empty
     xr_string preview; // texture, may be empty
     xr_string dir; // the addon folder: UTF-8, the trailing separator; empty for the built-in pack
+    xr_string icon; // the texture of the baked icon (addon_icons\<id>, from catalog\icon.png), empty - no icon
     xr_vector<xr_string> private_masks; // [private] of addon.ltx (addon_content.h)
 
     bool builtin() const { return dir.empty(); }

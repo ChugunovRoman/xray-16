@@ -278,6 +278,15 @@ ID3DBaseTexture* CRender::texture_load(LPCSTR fRName, u32& ret_msize)
     if (strstr(fname, "terrain") || strstr(fname, "Terrain"))
         Msg("[TERRAIN_TEX] Loading: %s", fname);
 
+    // The map textures of a location pack the faction editor works on (10-location-packs.md, P6): an absolute name -
+    // the file of the pack as it is, its gamedata is not mounted
+    if (is_absolute_path(fname))
+    {
+        strconcat(sizeof fn, fn, fname, ".dds");
+        if (FS.exist(fn, FSType::Any))
+            goto _DDS;
+    }
+
     if (!FS.exist(fn, "$game_textures$", fname, ".dds") && strstr(fname, "_bump"))
         goto _BUMP_from_base;
     if (FS.exist(fn, "$level$", fname, ".dds"))

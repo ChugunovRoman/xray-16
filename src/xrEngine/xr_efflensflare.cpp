@@ -674,7 +674,28 @@ CLensFlareDescriptor* CLensFlare::AppendDef(shared_str sect)
     else if (pSettings->section_exist(sect))
         suns_config = pSettings;
     else
-        suns_config = m_suns_config ? m_suns_config : pSettings;
+    {
+        // A section neither suns.ltx nor system.ltx has. A location pack may bring its own suns.ltx, while the weather
+        // files name "none" there (a preset without a sun): a pack whose suns.ltx has no such section stopped the start of
+        // a level with a fatal "Can't open section 'none'" (pripyat_full_levels, 07.12.2026). Such a preset goes without
+        // a lens flare - which is what [none] means anyway
+        bool known = false;
+        for (const shared_str& name : m_missing_sections)
+        {
+            if (name == sect)
+            {
+                known = true;
+                break;
+            }
+        }
+        if (!known)
+        {
+            m_missing_sections.push_back(sect);
+            Msg("! [weather] no section '%s' in environment\\suns.ltx (nor in system.ltx): the presets that name it go "
+                "without a lens flare", sect.c_str());
+        }
+        return nullptr;
+    }
 
     const auto descriptor = xr_new<CLensFlareDescriptor>(sect, suns_config);
     return m_Palette.emplace_back(descriptor);

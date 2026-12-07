@@ -86,6 +86,11 @@ public:
     operator bool() const { return Exists; }
 };
 
+// A name outside the game data - the file of a location pack the faction editor works on (10-location-packs.md, P6):
+// "E:\path\file" or "\\server\share\file" on Windows, "/path/file" on the others. FS takes such a name from the disk
+// as it is (FSType::External)
+XRCORE_API bool is_absolute_path(pcstr path);
+
 class XRCORE_API CLocatorAPI : Noncopyable
 {
     friend class FS_Path;
@@ -332,6 +337,9 @@ public:
     IWriter* w_open(pcstr N) { return w_open(nullptr, N); }
     IWriter* w_open_ex(pcstr initial, pcstr N);
     IWriter* w_open_ex(pcstr N) { return w_open_ex(nullptr, N); }
+    // The name as it is - no writable layer (writable_layer_name): a file of a location pack the faction editor writes
+    // (10-location-packs.md, P6) lies in the folder of its pack, not in the layer of the active one
+    IWriter* w_open_literal(pcstr N);
     void w_close(IWriter*& S);
     // For registered files only
     const file* GetFileDesc(pcstr path);

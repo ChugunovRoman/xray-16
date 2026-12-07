@@ -9,6 +9,7 @@
 #include "Common/object_loader.h"
 #include "xrAICore/Navigation/game_graph.h"
 #include "xrCore/BackgroundIo.h"
+#include "xrCore/xr_ini.h" // pSettingsFE - the icon of a faction
 #include "xrCore/Threading/ThreadUtil.h"
 #include "xrEngine/Engine.h"
 #include "xrServerEntities/xrMessages.h"
@@ -26,7 +27,42 @@ constexpr pcstr SMART_PROPS_FILE = "misc\\simulation_objects_props.ltx";
 constexpr pcstr SMART_PROPS_CUSTOM_FILE = "misc\\simulation_objects_props_custom.ltx";
 constexpr pcstr SMART_DEFAULT_SPAWN_FILE = "misc\\simulations\\default.ltx";
 constexpr pcstr SMART_DEFAULT_CUSTOM_SPAWN_FILE = "misc\\simulations\\default_custom.ltx";
-constexpr pcstr SMART_OPTIONS_FILE = "axr_options.ltx";
+constexpr pcstr SMART_OPTIONS_FILE = "axr_options.ltx"; // the options are global - never of a pack
+
+// plans/addons_api_support/10-location-packs.md, P6: the files of the location pack the faction editor works on lie in
+// the gamedata of that pack (it is not the active one - its layers are not mounted). Without a root - the game data of
+// the run, as everything else reads it. pack_only - the custom file of the pack (the editor reads and writes it inside
+// the pack, as the base pack keeps its own); false - the file of the pack, and the base one when the pack ships none
+void resolve_config_path(string_path& out, pcstr gamedata_root, pcstr rel, bool pack_only)
+{
+    if (gamedata_root && gamedata_root[0])
+    {
+        strconcat(sizeof out, out, gamedata_root, "configs", DELIMITER, rel);
+        // FSType::Any - the files of a pack are not in the FS index (the pack is not mounted): the check goes to the disk
+        if (pack_only || FS.exist(out, FSType::Any))
+            return;
+    }
+    FS.update_path(out, "$game_config$", rel);
+}
+
+bool resolve_spawn_path(string_path& out, pcstr gamedata_root, pcstr spawn_name)
+{
+    if (gamedata_root && gamedata_root[0])
+    {
+        strconcat(sizeof out, out, gamedata_root, "spawns", DELIMITER, spawn_name, ".spawn");
+        // FSType::Any - the files of a pack are not in the FS index (the pack is not mounted): the check goes to the disk
+        return FS.exist(out, FSType::Any);
+    }
+    return FS.exist(out, "$game_spawn$", spawn_name, ".spawn");
+}
+
+void resolve_graph_path(string_path& out, pcstr gamedata_root)
+{
+    if (gamedata_root && gamedata_root[0])
+        strconcat(sizeof out, out, gamedata_root, GRAPH_NAME);
+    else
+        FS.update_path(out, "$game_data$", GRAPH_NAME);
+}
 
 class CScopedGameGraph final
 {
@@ -44,7 +80,7 @@ public:
             FS.r_close(m_reader);
     }
 
-    const CGameGraph* Load(IReader& spawn_file)
+    const CGameGraph* Load(IReader& spawn_file, pcstr gamedata_root = nullptr)
     {
         IReader* embedded_chunk = spawn_file.open_chunk(4);
         if (embedded_chunk)
@@ -56,8 +92,9 @@ public:
         }
 
         string_path graph_file_name;
-        FS.update_path(graph_file_name, "$game_data$", GRAPH_NAME);
-        if (!FS.exist(graph_file_name))
+        resolve_graph_path(graph_file_name, gamedata_root);
+        // FSType::Any - the files of a pack are not in the FS index (the pack is not mounted): the check goes to the disk
+        if (!FS.exist(graph_file_name, FSType::Any))
             return nullptr;
 
         m_reader = FS.r_open(graph_file_name);
@@ -184,20 +221,39 @@ shared_str extract_default_owner_faction(const CInifile& ini, pcstr section_name
     return nullptr;
 }
 
+// The icon of a faction is the "icon" line of its section in the faction editor config (configs\faction_editor_config.ltx),
+// exactly what ui_mm_faction_editor.GetIcon reads and writes in Lua. A space in the path is stored as '$'
+// (common.encode_icon_path) - the engine needs the real on-disk name. No line - the old guess (the faction name only).
+shared_str resolve_owner_icon_texture(pcstr owner_faction)
+{
+    if (pSettingsFE && pSettingsFE->section_exist(owner_faction) && pSettingsFE->line_exist(owner_faction, "icon"))
+    {
+        pcstr value = pSettingsFE->r_string(owner_faction, "icon");
+        xr_string icon = value ? value : "";
+        for (char& c : icon)
+        {
+            if (c == '$')
+                c = ' ';
+        }
+        if (!icon.empty())
+            return icon.c_str();
+    }
+
+    xr_string icon = "ui\\icons\\patches\\";
+    icon += owner_faction;
+    return icon.c_str();
+}
+
 shared_str resolve_icon_texture(const CInifile* options_ini, pcstr owner_faction, pcstr smart_type)
 {
     if (owner_faction && xr_strlen(owner_faction))
-    {
-        xr_string icon = "ui\\icons\\patches\\";
-        icon += owner_faction;
-        return icon.c_str();
-    }
+        return resolve_owner_icon_texture(owner_faction);
 
     const pcstr typeName = smart_type && xr_strlen(smart_type) ? smart_type : "territory";
     const int style = options_ini ? options_ini->read_if_exists<int>("mm_options", "pda_smart_icons_color", 0) : 0;
 
     xr_string icon = "ui\\icons\\empty_smarts\\";
-    icon += xr_string().append(std::to_string(style).c_str());
+    icon += std::to_string(style);
     icon += "\\";
     icon += typeName;
     return icon.c_str();
@@ -332,24 +388,26 @@ void apply_simulation_owner_overrides(
 void load_simulation_override_inis(
     std::unique_ptr<CInifile, XrDelete<CInifile>>& defaultSpawnIni,
     std::unique_ptr<CInifile, XrDelete<CInifile>>& defaultCustomSpawnIni,
-    std::unique_ptr<CInifile, XrDelete<CInifile>>& optionsIni)
+    std::unique_ptr<CInifile, XrDelete<CInifile>>& optionsIni,
+    pcstr gamedata_root = nullptr)
 {
     string_path default_spawn_file_name;
     string_path default_custom_spawn_file_name;
     string_path smart_options_file_name;
-    FS.update_path(default_spawn_file_name, "$game_config$", SMART_DEFAULT_SPAWN_FILE);
-    FS.update_path(default_custom_spawn_file_name, "$game_config$", SMART_DEFAULT_CUSTOM_SPAWN_FILE);
+    resolve_config_path(default_spawn_file_name, gamedata_root, SMART_DEFAULT_SPAWN_FILE, false);
+    resolve_config_path(default_custom_spawn_file_name, gamedata_root, SMART_DEFAULT_CUSTOM_SPAWN_FILE, true);
     FS.update_path(smart_options_file_name, "$game_config$", SMART_OPTIONS_FILE);
 
     defaultSpawnIni.reset();
     defaultCustomSpawnIni.reset();
     optionsIni.reset();
 
-    if (FS.exist(default_spawn_file_name))
+    // FSType::Any: the files of a pack are not in the FS index (the pack is not mounted, see resolve_config_path)
+    if (FS.exist(default_spawn_file_name, FSType::Any))
         defaultSpawnIni.reset(xr_new<CInifile>(default_spawn_file_name, true, true, false));
-    if (FS.exist(default_custom_spawn_file_name))
+    if (FS.exist(default_custom_spawn_file_name, FSType::Any))
         defaultCustomSpawnIni.reset(xr_new<CInifile>(default_custom_spawn_file_name, true, true, false));
-    if (FS.exist(smart_options_file_name))
+    if (FS.exist(smart_options_file_name, FSType::Any))
         optionsIni.reset(xr_new<CInifile>(smart_options_file_name, true, true, false));
 }
 
@@ -558,7 +616,8 @@ struct SSharedSmartTerrainSnapshot
     xr_vector<SMapPointDesc> points;
 };
 
-bool load_spawn_smart_terrain_points(pcstr spawn_name, xr_vector<SMapPointDesc>& out_points, shared_str& out_focus_level)
+bool load_spawn_smart_terrain_points(
+    pcstr spawn_name, xr_vector<SMapPointDesc>& out_points, shared_str& out_focus_level, pcstr gamedata_root = nullptr)
 {
     out_points.clear();
     out_focus_level = nullptr;
@@ -567,7 +626,7 @@ bool load_spawn_smart_terrain_points(pcstr spawn_name, xr_vector<SMapPointDesc>&
         return false;
 
     string_path spawn_file_name;
-    if (!FS.exist(spawn_file_name, "$game_spawn$", spawn_name, ".spawn"))
+    if (!resolve_spawn_path(spawn_file_name, gamedata_root, spawn_name))
         return false;
 
     IReader* spawn_file = FS.r_open(spawn_file_name);
@@ -579,32 +638,33 @@ bool load_spawn_smart_terrain_points(pcstr spawn_name, xr_vector<SMapPointDesc>&
     string_path default_spawn_file_name;
     string_path default_custom_spawn_file_name;
     string_path smart_options_file_name;
-    FS.update_path(smart_props_file_name, "$game_config$", SMART_PROPS_FILE);
-    FS.update_path(smart_props_custom_file_name, "$game_config$", SMART_PROPS_CUSTOM_FILE);
-    FS.update_path(default_spawn_file_name, "$game_config$", SMART_DEFAULT_SPAWN_FILE);
-    FS.update_path(default_custom_spawn_file_name, "$game_config$", SMART_DEFAULT_CUSTOM_SPAWN_FILE);
+    resolve_config_path(smart_props_file_name, gamedata_root, SMART_PROPS_FILE, false);
+    resolve_config_path(smart_props_custom_file_name, gamedata_root, SMART_PROPS_CUSTOM_FILE, true);
+    resolve_config_path(default_spawn_file_name, gamedata_root, SMART_DEFAULT_SPAWN_FILE, false);
+    resolve_config_path(default_custom_spawn_file_name, gamedata_root, SMART_DEFAULT_CUSTOM_SPAWN_FILE, true);
     FS.update_path(smart_options_file_name, "$game_config$", SMART_OPTIONS_FILE);
 
+    // FSType::Any: the files of a pack are not in the FS index (the pack is not mounted, see resolve_config_path)
     std::unique_ptr<CInifile, XrDelete<CInifile>> smartPropsIni;
     std::unique_ptr<CInifile, XrDelete<CInifile>> smartPropsCustomIni;
     std::unique_ptr<CInifile, XrDelete<CInifile>> defaultSpawnIni;
     std::unique_ptr<CInifile, XrDelete<CInifile>> defaultCustomSpawnIni;
     std::unique_ptr<CInifile, XrDelete<CInifile>> optionsIni;
-    if (FS.exist(smart_props_file_name))
+    if (FS.exist(smart_props_file_name, FSType::Any))
         smartPropsIni.reset(xr_new<CInifile>(smart_props_file_name, true, true, false));
-    if (FS.exist(smart_props_custom_file_name))
+    if (FS.exist(smart_props_custom_file_name, FSType::Any))
         smartPropsCustomIni.reset(xr_new<CInifile>(smart_props_custom_file_name, true, true, false));
-    if (FS.exist(default_spawn_file_name))
+    if (FS.exist(default_spawn_file_name, FSType::Any))
         defaultSpawnIni.reset(xr_new<CInifile>(default_spawn_file_name, true, true, false));
-    if (FS.exist(default_custom_spawn_file_name))
+    if (FS.exist(default_custom_spawn_file_name, FSType::Any))
         defaultCustomSpawnIni.reset(xr_new<CInifile>(default_custom_spawn_file_name, true, true, false));
-    if (FS.exist(smart_options_file_name))
+    if (FS.exist(smart_options_file_name, FSType::Any))
         optionsIni.reset(xr_new<CInifile>(smart_options_file_name, true, true, false));
 
     bool parsed = false;
     {
         CScopedGameGraph graph_holder;
-        const CGameGraph* graph = graph_holder.Load(*spawn_file);
+        const CGameGraph* graph = graph_holder.Load(*spawn_file, gamedata_root);
         if (graph)
         {
             IReader* spawn_graph_chunk = spawn_file->open_chunk(1);
@@ -692,10 +752,36 @@ bool load_spawn_smart_terrain_points(pcstr spawn_name, xr_vector<SMapPointDesc>&
 class CSharedSmartTerrainMapCache final
 {
 public:
-    static CSharedSmartTerrainMapCache& Instance()
+    // "" - the data of the run (the shared loading of the game); a gamedata root - the data of the location pack the
+    // faction editor works on (10-location-packs.md, P6): one store per root, the game's one is never touched
+    static CSharedSmartTerrainMapCache& Instance(pcstr gamedata_root = "")
     {
-        static CSharedSmartTerrainMapCache instance;
-        return instance;
+        static xr_map<xr_string, std::unique_ptr<CSharedSmartTerrainMapCache>> instances;
+        const xr_string key = gamedata_root ? gamedata_root : "";
+        auto it = instances.find(key);
+        if (it == instances.end())
+        {
+            std::unique_ptr<CSharedSmartTerrainMapCache> made(new CSharedSmartTerrainMapCache());
+            made->m_gamedata_root = key.c_str();
+            it = instances.emplace(key, std::move(made)).first;
+        }
+        return *it->second;
+    }
+
+    // The load at once (the map of the editor asks for the data of a pack), main thread: no worker and no event
+    void LoadSync(pcstr spawn_name)
+    {
+        if (!spawn_name || !xr_strlen(spawn_name))
+            return;
+        if (m_worker.joinable())
+            m_worker.join();
+        delete m_pending_snapshot.exchange(nullptr, std::memory_order_acq_rel);
+        std::unique_ptr<SSharedSmartTerrainSnapshot> snapshot(new SSharedSmartTerrainSnapshot());
+        snapshot->spawn_name = spawn_name;
+        load_spawn_smart_terrain_points(spawn_name, snapshot->points, snapshot->focus_level, m_gamedata_root.c_str());
+        m_published = std::move(snapshot);
+        ++m_revision;
+        m_loading.store(false, std::memory_order_release);
     }
 
     void StartLoading(pcstr spawn_name)
@@ -754,7 +840,8 @@ public:
                 }
             }
 
-            load_spawn_smart_terrain_points(requested_spawn_name.c_str(), snapshot->points, snapshot->focus_level);
+            load_spawn_smart_terrain_points(
+                requested_spawn_name.c_str(), snapshot->points, snapshot->focus_level, m_gamedata_root.c_str());
 
             delete m_pending_snapshot.exchange(snapshot, std::memory_order_acq_rel);
             m_loading.store(false, std::memory_order_release);
@@ -884,7 +971,7 @@ public:
         std::unique_ptr<CInifile, XrDelete<CInifile>> defaultSpawnIni;
         std::unique_ptr<CInifile, XrDelete<CInifile>> defaultCustomSpawnIni;
         std::unique_ptr<CInifile, XrDelete<CInifile>> optionsIni;
-        load_simulation_override_inis(defaultSpawnIni, defaultCustomSpawnIni, optionsIni);
+        load_simulation_override_inis(defaultSpawnIni, defaultCustomSpawnIni, optionsIni, m_gamedata_root.c_str());
 
         for (auto& point : m_published->points)
         {
@@ -950,7 +1037,7 @@ public:
         std::unique_ptr<CInifile, XrDelete<CInifile>> defaultSpawnIni;
         std::unique_ptr<CInifile, XrDelete<CInifile>> defaultCustomSpawnIni;
         std::unique_ptr<CInifile, XrDelete<CInifile>> optionsIni;
-        load_simulation_override_inis(defaultSpawnIni, defaultCustomSpawnIni, optionsIni);
+        load_simulation_override_inis(defaultSpawnIni, defaultCustomSpawnIni, optionsIni, m_gamedata_root.c_str());
 
         for (auto& point : m_published->points)
         {
@@ -959,11 +1046,17 @@ public:
         }
     }
 
+    ~CSharedSmartTerrainMapCache()
+    {
+        Shutdown(); // a worker still running must not kill the process at exit (std::thread)
+    }
+
 private:
     CSharedSmartTerrainMapCache() = default;
 
 private:
     shared_str m_requested_spawn_name;
+    shared_str m_gamedata_root; // "" - the game data of the run; a root - the pack of the faction editor (P6)
     std::thread m_worker;
     std::atomic<SSharedSmartTerrainSnapshot*> m_pending_snapshot{};
     std::unique_ptr<SSharedSmartTerrainSnapshot> m_published;
@@ -975,6 +1068,12 @@ private:
     bool m_deferred = false; // main: a slow disk, the loading waits for the menu to settle or a request
     shared_str m_deferred_spawn_name;
 };
+
+// The store of the map data: "" - the shared one of the run, a gamedata root - the pack the faction editor works on
+CSharedSmartTerrainMapCache& store_for(pcstr gamedata_root)
+{
+    return CSharedSmartTerrainMapCache::Instance(gamedata_root && gamedata_root[0] ? gamedata_root : "");
+}
 } // namespace
 
 CSpawnSmartTerrainMapDataSource::CSpawnSmartTerrainMapDataSource(pcstr spawn_name)
@@ -999,6 +1098,13 @@ void CSpawnSmartTerrainMapDataSource::UpdateSharedLoading()
 
 void CSpawnSmartTerrainMapDataSource::RequestData()
 {
+    if (m_gamedata_root.size()) // the pack of the editor: its data loads at once (SetGamedataRoot / Reload)
+    {
+        CSharedSmartTerrainMapCache& store = store_for(m_gamedata_root.c_str());
+        if (!store.GetRevision(m_spawn_name.c_str()))
+            store.LoadSync(m_spawn_name.c_str());
+        return;
+    }
     CSharedSmartTerrainMapCache::Instance().StartDeferred(true);
 }
 
@@ -1037,40 +1143,64 @@ void CSpawnSmartTerrainMapDataSource::SetSpawnName(pcstr spawn_name)
     m_spawn_name = spawn_name;
 }
 
+// plans/addons_api_support/10-location-packs.md, P6: the map of the faction editor is built on the files of the pack
+// chosen in it - its all.spawn and its simulation configs, whatever pack is active now. "" - the game data of the run
+void CSpawnSmartTerrainMapDataSource::SetGamedataRoot(pcstr gamedata_root)
+{
+    m_gamedata_root = gamedata_root ? gamedata_root : "";
+    if (m_gamedata_root.size())
+    {
+        // The data of the pack at once. A rebuild of the editor window keeps the data loaded before: Reload() keeps
+        // the simulation overlay of it fresh (LoadSync re-reads the whole all.spawn - 100+ MB)
+        Msg("[fe_map] spawn source root [%s]", m_gamedata_root.c_str());
+        CSharedSmartTerrainMapCache& store = store_for(m_gamedata_root.c_str());
+        if (!store.GetRevision(m_spawn_name.c_str()))
+        {
+            Msg("[fe_map] spawn source load [%s]", m_spawn_name.c_str());
+            store.LoadSync(m_spawn_name.c_str());
+            Msg("[fe_map] spawn source loaded");
+        }
+    }
+}
+
 void CSpawnSmartTerrainMapDataSource::Reload()
 {
-    CSharedSmartTerrainMapCache::Instance().RefreshPublishedFromSimulationLtx(m_spawn_name.c_str());
+    CSharedSmartTerrainMapCache& store = store_for(m_gamedata_root.c_str());
+    if (m_gamedata_root.size() && !store.GetRevision(m_spawn_name.c_str()))
+        store.LoadSync(m_spawn_name.c_str()); // the first open of the editor on the pack
+    else
+        store.RefreshPublishedFromSimulationLtx(m_spawn_name.c_str());
 }
 
 bool CSpawnSmartTerrainMapDataSource::UpdatePointVisual(u32 logical_id, pcstr owner_faction, pcstr icon_texture)
 {
-    return CSharedSmartTerrainMapCache::Instance().UpdatePublishedPoint(
+    return store_for(m_gamedata_root.c_str()).UpdatePublishedPoint(
         m_spawn_name.c_str(), logical_id, owner_faction, icon_texture);
 }
 
 void CSpawnSmartTerrainMapDataSource::EnumeratePoints(xr_vector<SMapPointDesc>& out) const
 {
-    CSharedSmartTerrainMapCache::Instance().Enumerate(m_spawn_name.c_str(), out);
+    store_for(m_gamedata_root.c_str()).Enumerate(m_spawn_name.c_str(), out);
 }
 
 u32 CSpawnSmartTerrainMapDataSource::GetDataRevision() const
 {
-    return CSharedSmartTerrainMapCache::Instance().GetRevision(m_spawn_name.c_str());
+    return store_for(m_gamedata_root.c_str()).GetRevision(m_spawn_name.c_str());
 }
 
 bool CSpawnSmartTerrainMapDataSource::GetFocusLevel(shared_str& outLevel) const
 {
-    return CSharedSmartTerrainMapCache::Instance().GetFocusLevel(m_spawn_name.c_str(), outLevel);
+    return store_for(m_gamedata_root.c_str()).GetFocusLevel(m_spawn_name.c_str(), outLevel);
 }
 
 bool CSpawnSmartTerrainMapDataSource::SetSmartType(u32 logical_id, pcstr type)
 {
-    return CSharedSmartTerrainMapCache::Instance().UpdatePublishedPointSmartType(
+    return store_for(m_gamedata_root.c_str()).UpdatePublishedPointSmartType(
         m_spawn_name.c_str(), logical_id, type);
 }
 
 bool CSpawnSmartTerrainMapDataSource::SetPointHintText(u32 logical_id, pcstr hint_text)
 {
-    return CSharedSmartTerrainMapCache::Instance().UpdatePublishedPointHintText(
+    return store_for(m_gamedata_root.c_str()).UpdatePublishedPointHintText(
         m_spawn_name.c_str(), logical_id, hint_text);
 }

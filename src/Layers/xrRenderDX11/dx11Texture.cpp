@@ -182,9 +182,18 @@ ID3DBaseTexture* CRender::texture_load(LPCSTR fRName, u32& ret_msize)
         xr_strcpy(fname, fRName);
         fix_texture_name(fname);
 
+        // The map textures of a location pack the faction editor works on (10-location-packs.md, P6): an absolute
+        // name - the file of the pack as it is, its gamedata is not mounted
+        bool absolute_texture = false;
+        if (is_absolute_path(fname))
+        {
+            strconcat(sizeof fn, fn, fname, ".dds");
+            absolute_texture = FS.exist(fn, FSType::Any);
+        }
+
         // Call to FS.exist WRITES to fn !
 
-        if (!FS.exist(fn, "$game_textures$", fname, ".dds") && strstr(fname, "_bump"))
+        if (!absolute_texture && !FS.exist(fn, "$game_textures$", fname, ".dds") && strstr(fname, "_bump"))
         {
             Msg("! Fallback to default bump map: %s", fname);
             if (strstr(fname, "_bump#"))
@@ -194,10 +203,12 @@ ID3DBaseTexture* CRender::texture_load(LPCSTR fRName, u32& ret_msize)
         }
         else
         {
-            bool exist = false;
+            bool exist = absolute_texture;
 
             for (cpcstr folder : { "$level$", "$game_saves$", "$game_textures$" })
             {
+                if (exist)
+                    break;
                 exist = FS.exist(fn, folder, fname, ".dds");
                 if (exist)
                 {

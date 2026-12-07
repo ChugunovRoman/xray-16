@@ -205,6 +205,10 @@ str_value* str_container::dock(pcstr value) const
 
         impl->insert(result);
     }
+    // Counted before the lock is released: clean() frees a value with no references under this lock, and the caller
+    // used to take its reference after dock() had returned - the string could be freed in between and its memory
+    // reused (a texture name with the bytes of another string in it)
+    xr_shared_str_detail::ref_inc(result->dwReference);
     impl->cs.Leave();
 
     return result;

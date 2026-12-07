@@ -186,12 +186,26 @@ void CUIMapWnd::UpdateLayerSwitcherState()
     if (!m_btn_layer_surface && !m_btn_layer_underground)
         return;
 
-    const bool hasUndergroundMaps = !GetGameMaps(EPdaMapLayer::Underground).empty();
+    const u32 surfaceMaps = static_cast<u32>(GetGameMaps(EPdaMapLayer::Surface).size());
+    const u32 undergroundMaps = static_cast<u32>(GetGameMaps(EPdaMapLayer::Underground).size());
+    const bool hasUndergroundMaps = undergroundMaps != 0;
 
+    // Once per change: the layers this window ended up with (an empty underground set hides its button)
+    if (!m_layer_switcher_known || m_layer_switcher_surface != surfaceMaps ||
+        m_layer_switcher_underground != undergroundMaps)
+    {
+        m_layer_switcher_known = true;
+        m_layer_switcher_surface = surfaceMaps;
+        m_layer_switcher_underground = undergroundMaps;
+        Msg("[fe_map] layers: surface %u, underground %u", surfaceMaps, undergroundMaps);
+    }
+
+    // The switcher stays on the screen whatever the pack has: only the underground button needs underground maps
+    // (a pack with one layer used to hide both of them)
     if (m_btn_layer_surface)
     {
-        m_btn_layer_surface->Show(hasUndergroundMaps);
-        m_btn_layer_surface->Enable(m_activeLayer != EPdaMapLayer::Surface);
+        m_btn_layer_surface->Show(true);
+        m_btn_layer_surface->Enable(hasUndergroundMaps && m_activeLayer != EPdaMapLayer::Surface);
     }
     if (m_btn_layer_underground)
     {

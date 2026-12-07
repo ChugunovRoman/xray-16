@@ -10,6 +10,11 @@ class CUICustomMap : public CUIStatic, public CUIWndCallback
 protected:
     shared_str m_name;
 
+    // The map of a location pack the faction editor works on (10-location-packs.md, P6): its game_maps_single.ltx and
+    // its files - the gamedata of the pack is not mounted. nullptr / "" - the content of the run (pGameIni)
+    const CInifile* m_maps_ltx{};
+    shared_str m_maps_gamedata_root;
+
     Frect m_BoundRect_; // real map size (meters)
     Flags16 m_flags;
     enum EFlags
@@ -32,7 +37,7 @@ public:
 
     virtual void SetActivePoint(const Fvector& vNewPoint);
 
-    void Initialize(shared_str name, LPCSTR sh_name);
+    void Initialize(shared_str name, LPCSTR sh_name, const CInifile* maps_ltx = nullptr, pcstr gamedata_root = nullptr);
     virtual Fvector2 ConvertRealToLocal(
         const Fvector2& src, bool for_drawing); // meters->pixels (relatively own left-top pos)
     Fvector2 ConvertLocalToReal(const Fvector2& src, Frect const& bound_rect);
@@ -97,7 +102,8 @@ public:
 
     void ClipByVisRect();
     virtual void Update();
-    void Initialize(pcstr section_name = "global_map");
+    void Initialize(
+        pcstr section_name = "global_map", const CInifile* maps_ltx = nullptr, pcstr gamedata_root = nullptr);
 
     pcstr GetDebugType() override { return "CUIGlobalMap"; }
 

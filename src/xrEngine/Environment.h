@@ -380,6 +380,8 @@ public:
     CInifile* m_ambients_config{};
     CInifile* m_sound_channels_config{};
     CInifile* m_effects_config{};
+    // The ambient sections the weather files name but ambients.ltx has not (a pack brings its own): warned once each
+    xr_vector<shared_str> m_missing_ambients;
 
 protected:
     virtual CEnvDescriptor* create_descriptor(shared_str const& identifier, CInifile const* config, pcstr section = nullptr);

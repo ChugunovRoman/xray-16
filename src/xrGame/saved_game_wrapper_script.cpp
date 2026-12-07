@@ -60,12 +60,17 @@ void CSavedGameWrapper::script_register(lua_State* luaState)
     // Location packs (plans/addons_api_support/10-location-packs.md)
     module(luaState, "level_pack")
     [
-        // list(): { {id, version, save_compat, name, description, preview, builtin, active}, ... } - the built-in
-        // pack first; name / description are string table ids
+        // list(): { {id, version, save_compat, name, description, preview, icon, builtin, active, gamedata}, ... } -
+        // the built-in pack first; name / description are string table ids; icon - the texture of the baked
+        // catalog\icon.png of the pack (addon_icons\<id>, InitTexture takes it whatever pack is active); gamedata -
+        // the physical folder of the pack (UTF-8, the trailing delimiter): the faction editor reads and writes the
+        // files of a pack by it (10-location-packs.md, P6 - the population of a location pack)
         def("list", +[](lua_State* L) -> luabind::object
         {
             luabind::object result = luabind::newtable(L);
             const gw::LevelPackInfo& active = gw::ActiveLevelPack();
+            string_path base_gamedata;
+            FS.update_path(base_gamedata, "$game_data$", ""); // the gamedata of the built-in pack
             int index = 0;
             for (const gw::LevelPackInfo& pack : gw::LevelPacks())
             {
@@ -76,8 +81,12 @@ void CSavedGameWrapper::script_register(lua_State* luaState)
                 item["name"] = pack.name.c_str();
                 item["description"] = pack.description.c_str();
                 item["preview"] = pack.preview.c_str();
+                item["icon"] = pack.icon.c_str(); // the baked catalog\icon.png, "" - no icon
                 item["builtin"] = pack.builtin();
                 item["active"] = &pack == &active;
+                const xr_string gamedata =
+                    pack.builtin() ? xr_string(base_gamedata) : xr_string(pack.dir) + "gamedata" + DELIMITER;
+                item["gamedata"] = gamedata.c_str();
                 result[++index] = item;
             }
             return result;

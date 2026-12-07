@@ -61,6 +61,16 @@ target_sources_grouped(
     Compression/miniz/miniz.h
 )
 
+# stb_image: vendored header-only PNG (and more) decoder - the faction editor bakes the icon of a location pack
+# (catalog/icon.png of an addon) into a DDS of the preview cache (level_pack.cpp). Warnings of the vendored code are
+# not ours to fix.
+target_sources_grouped(
+    TARGET xrCore
+    NAME "Compression\\stb"
+    FILES
+    Compression/stb/stb_image.h
+)
+
 # miniz: vendored C library. MINIZ_NO_STDIO drops its CRT file layer — all I/O goes
 # through WinAPI callbacks (see Debug/xrSentry.cpp); warnings are not ours to fix.
 set_source_files_properties(Compression/miniz/miniz.c PROPERTIES

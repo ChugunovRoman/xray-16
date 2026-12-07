@@ -113,6 +113,9 @@ protected:
     xr_vector<CLensFlareDescriptor*> m_Palette;
     CLensFlareDescriptor* m_Current;
     CInifile* m_suns_config{};
+    // The sections a weather file names but neither suns.ltx nor system.ltx has (a pack brings its own suns.ltx):
+    // remembered to warn once, not once per weather preset
+    xr_vector<shared_str> m_missing_sections;
 
 public:
     enum LFState

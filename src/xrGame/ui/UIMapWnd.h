@@ -8,6 +8,7 @@
 
 class CUICustomMap;
 class CUIGlobalMap;
+class CInifile;
 class CUIFrameWindow;
 class CUIScrollBar;
 class CUIFrameLineWnd;
@@ -64,6 +65,17 @@ private:
     CUIGlobalMap* m_GlobalMap;
     std::array<GAME_MAPS, PDA_MAP_LAYER_COUNT> m_GameMaps;
     EPdaMapLayer m_activeLayer;
+
+    // The map of a location pack the faction editor works on (10-location-packs.md, P6): its game_maps_single.ltx -
+    // its gamedata is not mounted. Empty root / pGameIni - the map of the content of the run
+    shared_str m_maps_gamedata_root;
+    const CInifile* m_maps_ltx{};
+    CInifile* m_pack_maps_ltx{}; // the game_maps_single.ltx of that pack, loaded at Init
+
+    // What the layer switcher shows now (UpdateLayerSwitcherState): the counts are logged once, when they change
+    bool m_layer_switcher_known{};
+    u32 m_layer_switcher_surface{};
+    u32 m_layer_switcher_underground{};
 
     CUIFrameWindow* m_UIMainFrame;
     bool m_scroll_mode;
@@ -141,6 +153,8 @@ private:
     CUIGlobalMap* GetGlobalMap(EPdaMapLayer layer) const { return m_GlobalMaps[static_cast<size_t>(layer)]; }
     EPdaMapLayer ResolveLayerForGlobalMap(const CUIGlobalMap* global_map) const;
     CUICustomMap* FindLevelMap(const shared_str& map_name, EPdaMapLayer* layer = nullptr) const;
+    // The layer of a level from the maps config of the pack, and from the content of the run where the pack names none
+    EPdaMapLayer ResolveLevelMapLayer(pcstr map_name) const;
     bool SetActiveLayer(EPdaMapLayer layer, bool preserveViewport = true);
     void SyncActiveLayerVisibility(bool status);
     void UpdateActiveMapLayout();
@@ -229,6 +243,8 @@ public:
     virtual ~CUIMapWnd();
 
     virtual bool Init(cpcstr xml_name, cpcstr start_from, bool critical = true);
+    // The maps of the pack the faction editor works on are built at Init: set the root of its gamedata before Init
+    void SetMapsGamedataRoot(pcstr gamedata_root);
     virtual void Show(bool status);
     virtual void Draw();
     virtual void Reset();

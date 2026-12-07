@@ -62,6 +62,9 @@ public:
     void w_u64(pcstr S, pcstr L, u64 V, pcstr comment /* = nullptr */);
     void w_u8(pcstr S, pcstr L, u8 V, pcstr comment /* = nullptr */);
     bool save_as(pcstr new_fname /* = nullptr */);
+    // A file of a location pack (10-location-packs.md, P6): written where the name points, not into the writable layer
+    // of the active pack (FS.w_open of a name a layer serves goes there)
+    bool save_as_direct(pcstr new_fname);
     void remove_line(pcstr S, pcstr L);
 
 private:
