@@ -9,6 +9,7 @@
 #include "../xrRender/Blender_Recorder.h"
 #include "Layers/xrRender/BufferUtils.h"
 #include "Layers/xrRender/ShaderResourceTraits.h"
+#include "Layers/xrRenderGL/glSvpWorkerObjects.hpp" // R16 stage 2d: the worker needs the pass's stage programs
 
 namespace xray::render::RENDER_NAMESPACE
 {
@@ -117,7 +118,14 @@ bool CResourceManager::_LinkPP(SPass& pass)
         return true;
 
     if (GLAD_GL_ARB_separate_shader_objects)
-        pp.pp = GLGeneratePipeline(pp.cName.c_str(), pass.ps->sh, pass.vs->sh, pass.gs->sh);
+    {
+        pp.pp = GLGeneratePipeline(pp.cName.c_str(), pass.ps->sh, pass.vs->sh, pass.gs ? pass.gs->sh : 0);
+        // R16 stage 2d (glSvpWorkerObjects.hpp): a program pipeline is a container object, i.e. one per GL context, so
+        // the scope worker cannot bind this one. It builds its own from the same stage programs - remember which ones.
+        if (pp.pp)
+            SvpWorkerObjectsRegisterPass(pp.pp, pass.vs ? pass.vs->sh : 0, pass.ps ? pass.ps->sh : 0,
+                pass.gs ? pass.gs->sh : 0);
+    }
     else
     {
         pp.pp = GLLinkMonolithicProgram(pp.cName.c_str(), pass.ps->sh, pass.vs->sh, pass.gs->sh);

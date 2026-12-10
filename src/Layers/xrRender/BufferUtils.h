@@ -25,6 +25,9 @@ void ConvertVertexDeclaration(const xr_vector<VertexElement>& declIn, xr_vector<
 
 #ifdef USE_OGL
 void SetGLVertexPointer(SDeclaration* decl);
+// Writes the attribute formats of a declaration into the CURRENTLY bound vertex array (worker contexts build their
+// own VAO copy this way; the main path uses ConvertVertexDeclaration, which also updates the render cache).
+void ApplyVertexDeclarationFormat(const VertexElement* dxdecl);
 #endif
 
 namespace BufferUtils

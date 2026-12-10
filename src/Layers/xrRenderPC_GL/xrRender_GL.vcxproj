@@ -60,6 +60,9 @@
     <ClCompile Include="..\xrRender\blenders\glMinMaxSMBlender.cpp" />
     <ClCompile Include="..\xrRenderGL\glSH_RT.cpp" />
     <ClCompile Include="..\xrRenderGL\glSH_Texture.cpp" />
+    <ClCompile Include="..\xrRenderGL\glSvpWorkerContext.cpp" />
+    <ClCompile Include="..\xrRenderGL\glSvpScopeTarget.cpp" />
+    <ClCompile Include="..\xrRenderGL\glSvpWorkerObjects.cpp" />
     <ClCompile Include="..\xrRenderGL\glState.cpp" />
     <ClCompile Include="..\xrRenderGL\glStateUtils.cpp" />
     <ClCompile Include="..\xrRenderGL\glTextureUtils.cpp" />
@@ -255,6 +258,9 @@
     <ClInclude Include="..\xrRender\blenders\dx11RainBlender.h" />
     <ClInclude Include="..\xrRenderGL\glHW.h" />
     <ClInclude Include="..\xrRenderGL\glUploadContext.hpp" />
+    <ClInclude Include="..\xrRenderGL\glSvpWorkerContext.hpp" />
+    <ClInclude Include="..\xrRenderGL\glSvpWorkerObjects.hpp" />
+    <ClInclude Include="..\xrRenderGL\glSvpScopeTarget.hpp" />
     <ClInclude Include="..\xrRenderGL\glR_Backend_Runtime.h" />
     <ClInclude Include="..\xrRenderGL\glr_constants_cache.h" />
     <ClInclude Include="..\xrRenderGL\glState.h" />

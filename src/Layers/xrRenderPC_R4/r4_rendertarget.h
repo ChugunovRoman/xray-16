@@ -326,7 +326,7 @@ public:
     bool u_DBT_enable(float zMin, float zMax);
     void u_DBT_disable();
 
-    void phase_scene_prepare();
+    void phase_scene_prepare(bool clear_gbuffer = true);
     void phase_scene_begin();
     void phase_scene_end();
     void phase_occq();

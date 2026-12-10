@@ -184,6 +184,22 @@ void ConvertVertexDeclaration(const VertexElement* dxdecl, SDeclaration* decl)
         }
     });
 }
+// Same attribute formats as ConvertVertexDeclaration, but for whatever VAO is CURRENTLY bound and without touching
+// the main render cache: it is the worker context's way to build its own copy of a declaration (see
+// glSvpWorkerObjects.hpp - attribute formats are VAO state, so they do not travel between contexts).
+void ApplyVertexDeclarationFormat(const VertexElement* dxdecl)
+{
+    IterVertexDeclaration(dxdecl,
+    [](GLuint location, GLint size, GLenum type, GLboolean normalized, GLuint offset, GLuint stream)
+    {
+        CHK_GL(glEnableVertexAttribArray(location));
+        if (GLAD_GL_ARB_vertex_attrib_binding)
+        {
+            CHK_GL(glVertexAttribFormat(location, size, type, normalized, offset));
+            CHK_GL(glVertexAttribBinding(location, stream));
+        }
+    });
+}
 
 void SetGLVertexPointer(SDeclaration* decl)
 {

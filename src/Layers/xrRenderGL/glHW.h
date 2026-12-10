@@ -89,6 +89,10 @@ private:
     bool m_gpuSetOpen{};      // the newest set is between GpuTimerBegin and GpuTimerEnd
     u64 m_gpuPrevEnd{};       // end timestamp of the last frame read back (the idle gap of the next one)
     u32 m_gpuPrevFrame{u32(-1)};
+    // R16 stage 2b triage: the GPU time of the last frame the poll read back (0 until the first one lands). Printed
+    // next to the CPU render time, so one log line separates a CPU-bound aiming drop (render= grows) from a
+    // GPU-bound one (gpu= grows while render= stays flat).
+    float m_gpuLastFrameMs{};
     float m_gpuSyncWaitMs{};
 
 public:

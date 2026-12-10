@@ -1,9 +1,10 @@
 #pragma once
 
 #include "../xrRender/SH_Texture.h"
-
 namespace xray::render::RENDER_NAMESPACE
 {
+class CBackend;
+
 typedef struct
 {
     BOOL DepthEnable;
@@ -64,7 +65,11 @@ public:
 
     static glState* Create();
 
-    void Apply();
+    // R16 stage 2d: the state block belongs to the resource manager, i.e. it is SHARED by every backend, so it must
+    // drive the backend that is applying it instead of the global RCache. On the scope worker the global cache is the
+    // main pass's backend - writing cull/z/stencil/color write there is what made the main view flicker while the
+    // worker recorded (the same class of bug as the IMM_CTX_ID slot, see plans/plan-svp-gl-worker-geometry.md).
+    void Apply(CBackend& cmd_list);
     void Release();
 
     void UpdateRenderState(u32 name, u32 value);

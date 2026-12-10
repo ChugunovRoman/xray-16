@@ -17,6 +17,19 @@
 #include <chrono>
 #include <cmath>
 
+#ifdef USE_OGL
+// R16 stage 2c: the GL shared-context worker's join point. glSvpWorkerContext.cpp is compiled into this same
+// library on the GL build (xrRender_GL), so a local declaration keeps the R2 layer free of GL headers.
+// Contract: waits for the scope job armed in HW.Present() and releases the dsgraph it borrowed.
+namespace xray::render::RENDER_NAMESPACE
+{
+bool SvpWorkerCtxWaitJob(int timeout_ms);
+// R16 stage 2d: GPU-side wait for the worker's scope G-buffer recording (no CPU block). True only when a recording of the
+// twins really was published - the caller then skips its own recording AND its own clear for this frame.
+bool SvpWorkerCtxWaitFence();
+}
+#endif
+
 namespace xray::render::RENDER_NAMESPACE
 {
 void CRender::RenderMenu()
@@ -107,6 +120,16 @@ void CRender::capture_svp_seed_targets()
     svp_seed_rt[2] = pick(Target->svp_set.Color, Target->rt_Color);
     svp_seed_rt[3] = pick(Target->svp_set.Accumulator, Target->rt_Accumulator);
     svp_seed_rt[4] = pick(Target->svp_set.MSAADepth, Target->rt_MSAADepth);
+#if defined(USE_OGL)
+    // R16 stage 2d: the raw GL texture ids the scope worker attaches to its OWN framebuffer object. Copied here,
+    // while the refs are alive, because the worker's arm point (HW.Present) runs after release_svp_seed_targets()
+    // and its job overlaps the next frame's capture - reading svp_seed_rt in the job itself was a null dereference
+    // (crash in record_second_vp_geometry_into) and a data race on top of it.
+    for (u32 i = 0; i < 5; ++i)
+        svp_gl_scope_tex[i] = svp_seed_rt[i] ? svp_seed_rt[i]->pRT : 0;
+    svp_gl_scope_w = svp_seed_rt[0] ? svp_seed_rt[0]->dwWidth : 0;
+    svp_gl_scope_h = svp_seed_rt[0] ? svp_seed_rt[0]->dwHeight : 0;
+#endif
 }
 
 void CRender::release_svp_seed_targets()
@@ -122,7 +145,7 @@ void CRender::release_svp_seed_targets()
 // excludes lods (shared DVB fill), Details (shared shader-constant flips) and the albedo copy
 // (Vertex.Lock quad) - those stay on the main thread (see Render() Part0). No submit here: the
 // main thread executes the recorded list via SubmitSVPDeferred after joining this thread.
-void CRender::record_second_vp_geometry_into(R_dsgraph_structure& ds)
+void CRender::record_second_vp_geometry_into(R_dsgraph_structure& ds, bool worker_targets, u32 worker_w, u32 worker_h, u32 worker_fbo, const u32* worker_tex)
 {
     // NOTE: never call CBackend::Invalidate() on this pooled deferred context - it re-labels
     // the backend as the immediate context (context_id = IMM_CTX_ID) and the following submit
@@ -130,27 +153,136 @@ void CRender::record_second_vp_geometry_into(R_dsgraph_structure& ds)
     // cache staleness is handled engine-side (CBackend::ResetDeferredCache at alloc/submit).
 
     // Targets captured on the main thread (capture_svp_seed_targets): the scope twins, with a
-    // fallback to the rt_* members when the twin set does not exist yet.
+    // fallback to the rt_* members when the twin set does not exist yet. Only the main-thread recording may use these
+    // refs - the GL worker gets raw texture ids (worker_tex) because its arm point runs after
+    // release_svp_seed_targets() and its job overlaps the next frame's capture.
     const ref_rt& rtP = svp_seed_rt[0];
     const ref_rt& rtN = svp_seed_rt[1];
     const ref_rt& rtC = svp_seed_rt[2];
     const ref_rt& rtA = svp_seed_rt[3];
     const ref_rt& rtZ = svp_seed_rt[4];
-    VERIFY(rtP && rtZ);
+    if (!worker_targets)
+        VERIFY(rtP && rtZ);
 
-    if (!o.gbuffer_opt)
+    // R16: with worker_targets the caller is the GL shared-context worker: its own FBO is bound, and the CRT ids of
+    // the PRIMARY context are not valid in that GL context, so the normal overloads must not run. The raw-GL one
+    // binds the worker's framebuffer and, more importantly, fills the backend's target state (that is what
+    // set_Stencil/set_CullMode/draw need - skipping it entirely produced GL_INVALID_OPERATION on every job).
+    if (worker_targets)
     {
-        if (o.albedo_wo)
-            Target->u_setrt(ds.cmd_list, rtP, rtN, rtA, rtZ);
+#if defined(USE_OGL)
+        // The worker's own FBO is the attachment point. The CRT ids of the PRIMARY context are invalid in that GL
+        // context, but the twin TEXTURES are shared objects, so their ids (copied on the main thread into
+        // svp_gl_scope_tex) can be attached here. The selection mirrors the u_setrt overloads of the main path below
+        // exactly - without it the G-buffer shaders write a single colour attachment and no depth at all, i.e. the
+        // scope lighting on the main thread would read nothing.
+        const auto tex = [worker_tex](u32 index) -> GLuint { return worker_tex ? GLuint(worker_tex[index]) : 0u; };
+        const GLuint tex_color = o.albedo_wo ? tex(3) : tex(2); // accumulator or colour, whichever the pass writes
+
+        GLenum buffers[3] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_NONE };
+        GLsizei buffer_count = 2;
+
+        // Bind BOTH sides explicitly: OglSvpScopeTarget::Bind() binds the draw framebuffer only, and the read side may
+        // still point at the default framebuffer - attaching a texture through GL_FRAMEBUFFER would then hit FBO 0 and
+        // raise GL_INVALID_OPERATION (the 0x502 of the earlier runs).
+        glBindFramebuffer(GL_FRAMEBUFFER, worker_fbo);
+        ds.cmd_list.set_FB(worker_fbo);
+        ds.cmd_list.set_RT(tex(0), 0);
+        ds.cmd_list.set_RT(o.gbuffer_opt ? tex_color : tex(1), 1);
+        if (!o.gbuffer_opt)
+        {
+            buffers[2] = GL_COLOR_ATTACHMENT2;
+            buffer_count = 3;
+            ds.cmd_list.set_RT(tex_color, 2);
+        }
         else
-            Target->u_setrt(ds.cmd_list, rtP, rtN, rtC, rtZ);
+            ds.cmd_list.set_RT(GL_NONE, 2);
+        ds.cmd_list.set_ZB(tex(4));
+
+        // FORCE the attachments with raw calls. set_RT above is a no-op whenever the backend cache already holds these
+        // ids, and the FBO itself may hold something else: OglSvpScopeTarget::EnsureCreated attaches the LENS texture
+        // (rt_secondVP) to COLOR_ATTACHMENT0 with a raw glFramebufferTexture2D, which the cache never learns about. In
+        // that state this pass cleared and drew into the lens texture instead of the G-buffer twins - the black lens
+        // (no geometry, and not even the skybox, since the worker overwrote the combine image in Present).
+        const auto attach = [](GLenum attachment, GLuint texture)
+        {
+            CHK_GL(glFramebufferTexture2D(GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D, texture, 0));
+        };
+        attach(GL_COLOR_ATTACHMENT0, tex(0));
+        attach(GL_COLOR_ATTACHMENT1, o.gbuffer_opt ? tex_color : tex(1));
+        attach(GL_COLOR_ATTACHMENT2, o.gbuffer_opt ? 0 : tex_color);
+        attach(GL_DEPTH_STENCIL_ATTACHMENT, tex(4));
+        CHK_GL(glDrawBuffers(buffer_count, buffers));
+
+
+        // One-time proof in the log that the forced attaches did what they claim, plus the G-buffer layout flags: with
+        // gbuffer_opt the pass writes position + (albedo|colour) only, and which of the two textures carries the albedo
+        // decides whether the combine has anything to multiply the light by.
+        {
+            static bool s_attach_reported = false;
+            if (!s_attach_reported)
+            {
+                s_attach_reported = true;
+                GLint attached[3] = { -1, -1, -1 };
+                GLint zb = -1;
+                for (u32 i = 0; i < 3; ++i)
+                    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i,
+                        GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &attached[i]);
+                glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
+                    GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &zb);
+                Msg("* SVP worker scope: FBO %u A0=%d(want %u) A1=%d(want %u) A2=%d(want %u) depth=%d(want %u) "
+                    "buffers=%d | gbuffer_opt=%d albedo_wo=%d msaa=%d",
+                    worker_fbo, attached[0], tex(0), attached[1], o.gbuffer_opt ? tex_color : tex(1), attached[2],
+                    o.gbuffer_opt ? 0u : tex_color, zb, tex(4), s32(buffer_count), s32(o.gbuffer_opt), s32(o.albedo_wo),
+                    s32(o.msaa));
+            }
+        }
+        // A fragment of a broken attachment set (a size or a format mismatch) is worth one line, not a silent black
+        // lens: the caller's own state dump only shows the FBO id, which stays "complete" while nothing is attached.
+        const GLenum scope_status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (scope_status != GL_FRAMEBUFFER_COMPLETE)
+        {
+            static bool s_reported = false;
+            if (!s_reported)
+            {
+                s_reported = true;
+                Msg("! SVP worker scope: the scope framebuffer is incomplete (0x%x) - geometry is dropped", u32(scope_status));
+            }
+        }
+        else
+        {
+            // R16 stage 2d: the job OWNS the G-buffer clear, because the main thread no longer clears the twins for the
+            // scope pass (phase_scene_prepare(false)) - it would wipe what this job just recorded. Same values that phase
+            // uses: black, depth 1, stencil 0 (the stencil marks are what the lighting phases test).
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glDepthMask(GL_TRUE);
+            glStencilMask(0xFF);
+            glClearColor(0.f, 0.f, 0.f, 0.f);
+            glClearDepth(1.0);
+            glClearStencil(0);
+            CHK_GL(glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT));
+            // Keep the backend's cached color-write mask in sync with the raw glColorMask above: the next set_Pass may
+            // legitimately want it disabled, and a stale cache would then skip the call.
+            ds.cmd_list.set_ColorWriteEnable();
+        }
+#endif
     }
     else
     {
-        if (o.albedo_wo)
-            Target->u_setrt(ds.cmd_list, rtP, rtA, rtZ);
+        if (!o.gbuffer_opt)
+        {
+            if (o.albedo_wo)
+                Target->u_setrt(ds.cmd_list, rtP, rtN, rtA, rtZ);
+            else
+                Target->u_setrt(ds.cmd_list, rtP, rtN, rtC, rtZ);
+        }
         else
-            Target->u_setrt(ds.cmd_list, rtP, rtC, rtZ);
+        {
+            if (o.albedo_wo)
+                Target->u_setrt(ds.cmd_list, rtP, rtA, rtZ);
+            else
+                Target->u_setrt(ds.cmd_list, rtP, rtC, rtZ);
+        }
     }
 
     // Stencil: write 0x1 at every geometry pixel (combine shades only marked pixels).
@@ -160,7 +292,12 @@ void CRender::record_second_vp_geometry_into(R_dsgraph_structure& ds)
 
     // A deferred context inherits nothing: viewport and camera transforms come from the launch
     // snapshot (narrow scope frustum transforms captured in BeginSecondVPCalculateParallel).
-    ds.cmd_list.SetViewport({ 0.f, 0.f, float(rtP->dwWidth), float(rtP->dwHeight), 0.f, 1.f });
+    // R16: the GL shared-context worker renders into the scope twins (attached to its own FBO above), so the viewport
+    // is THEIR size, which worker_w/worker_h carry (svp_gl_scope_w/h at the arm point). rtP is deliberately not
+    // dereferenced there: the worker path must not touch svp_seed_rt at all (see its declaration).
+    const u32 vp_w = worker_targets ? worker_w : rtP->dwWidth;
+    const u32 vp_h = worker_targets ? worker_h : rtP->dwHeight;
+    ds.cmd_list.SetViewport({ 0.f, 0.f, float(vp_w), float(vp_h), 0.f, 1.f });
     ds.cmd_list.set_xform_world(Fidentity);
     ds.cmd_list.set_xform_view(svp_seed_view);
     ds.cmd_list.set_xform_project(svp_seed_project);
@@ -204,6 +341,15 @@ void CRender::Render()
     g_r = 1;
 
     const bool svp_pass = m_SecondViewportPass;
+    // R16: whole-pass cost instrumentation. The per-phase line below covers only the scope pass's own phases; this one
+    // covers the entire Render() call, for the main pass and for the scope pass separately, next to the real frame time -
+    // the only way to tell a CPU drop (render ms grows) from a GPU one (render ms stays, dt grows).
+    CTimer t_svp_render_pass;
+    t_svp_render_pass.Start();
+    // R16 stage 2d: true only when the GL scope worker really writes the scope G-buffer (context on AND the geometry
+    // switch on). The main thread then must not record it, must not clear it and must not add lods/details into it -
+    // with the geometry switch off the scope pass falls back to the plain sequential path on this thread.
+    bool svp_worker_gbuffer = svp_pass && svp_gl_worker_render && ps_r__svp_gl_worker_geometry != 0;
     // 50o (50o-gpu-frame-timing.md): render/gpu/gbuffer starts here (a no-op without XR_PERF_METRICS / perf_metrics)
     if (!svp_pass)
         HW.GpuMarkPass(CHW::GpuMark::MainBegin);
@@ -422,19 +568,38 @@ void CRender::Render()
         r_main.sync();
     }
 
-    if (ps_r2_ls_flags.test(R2FLAG_ZFILL) && !(svp_pass && ps_r__svp_skip_zfill))
+    // R16 stage 2d: order the GPU behind the worker's recording BEFORE anything decides about the clear, and only then
+    // trust it. A frame whose fence came from a marker-only job (first scope frame after the switch, or the geometry
+    // switch just turned off) has nothing in the twins - the pass must then clear and record them itself, exactly like
+    // the sequential path.
+    if (svp_worker_gbuffer)
+    {
+#ifdef USE_OGL
+        if (!SvpWorkerCtxWaitFence())
+            svp_worker_gbuffer = false;
+#else
+        svp_worker_gbuffer = false;
+#endif
+    }
+
+    // R16 stage 2d: with the GL scope worker the scope's G-buffer is already recorded (by the worker), so the z-prefill
+    // flush - which re-renders the static graph on the main thread - must not run for the scope pass.
+    if (ps_r2_ls_flags.test(R2FLAG_ZFILL) && !(svp_pass && (ps_r__svp_skip_zfill || svp_worker_gbuffer)))
     {
         ZoneScopedN("Render/ZPrefill/Flush");
         PERF_SCOPE_IF(!svp_pass, rpass_zprefill_flush);
         // flush
-        Target->phase_scene_prepare();
+        Target->phase_scene_prepare(!svp_worker_gbuffer);
         dsgraph.cmd_list.set_ColorWriteEnable(FALSE);
         dsgraph.render_graph(0);
         dsgraph.cmd_list.set_ColorWriteEnable();
     }
     else if (!part0_static_early) // R2: prepared before the build wait
     {
-        Target->phase_scene_prepare();
+        // R16 stage 2d: with the GL scope worker the scope G-buffer is NOT cleared here - the worker recorded it into the
+        // twins and owns the clear (record_second_vp_geometry_into). Clearing it on the main thread is what produced the
+        // "skybox only" lens: the sky is drawn later by the combine phase, the world geometry was gone.
+        Target->phase_scene_prepare(!svp_worker_gbuffer);
     }
 
     BOOL split_the_scene_to_minimize_wait = FALSE;
@@ -465,7 +630,14 @@ void CRender::Render()
             // immediate, so record_second_vp_geometry_into records AND executes inline.
             // Legacy: capture the scope transforms at record time (Begin is active here);
             // the parallel path captured them in BeginSecondVPCalculateParallel.
-            if (!svp_cmd_deferred || svp_geom_on_main)
+            if (svp_worker_gbuffer)
+            {
+                // R16 stage 2d: the scope G-buffer was recorded into the twins by the worker (kicked in the previous
+                // frame's Present). The GPU was already ordered behind it above, where the decision to skip the clear was
+                // made - re-recording here would double the geometry and race on the same surfaces.
+                PERF_SCOPE(rsvp_pass_submit0);
+            }
+            else if (!svp_cmd_deferred || svp_geom_on_main)
             {
                 svp_seed_view = Device.mView;
                 svp_seed_project = Device.mProject;
@@ -473,9 +645,16 @@ void CRender::Render()
                 record_second_vp_geometry_into(dsgraph);
                 release_svp_seed_targets();
             }
-            dsgraph.render_lods(true, true);
-            if (Details && !ps_r__svp_skip_details)
-                Details->Render(dsgraph.cmd_list);
+            // R16 stage 2d: with the GL scope worker these two draw into the very twins the worker overwrites in the next
+            // Present, so on the main thread they would only cost time and leave nothing behind. They stay in the scope
+            // image only once the worker records them itself (lods share the DVB fill, Details flip shared state - see the
+            // exclusions in record_second_vp_geometry_into), i.e. this is a known visual gap of the worker path.
+            if (!svp_worker_gbuffer)
+            {
+                dsgraph.render_lods(true, true);
+                if (Details && !ps_r__svp_skip_details)
+                    Details->Render(dsgraph.cmd_list);
+            }
             {
                 // the list the SVP worker recorded (render_graph(0)) + lods/details: Finish/ExecuteCommandList on main
                 PERF_SCOPE(rsvp_pass_submit0);
@@ -730,6 +909,18 @@ void CRender::Render()
         }
     }
 
+    // R16 stage 2b (diagnostics): where the scope pass's main-thread time really goes. The render-scale cvar does not
+    // move the SVP/render zone, so the cost is NOT the fullscreen combine - it is the light-centric work (sun cascades
+    // + shadow maps of the shadowed lights), which is resolution-independent. One line per 120 scope frames.
+    CTimer svp_t_sun;
+    CTimer svp_t_lights;
+    CTimer svp_t_occq;
+    CTimer svp_t_combine;
+    CTimer svp_t_all;
+    if (svp_pass)
+        svp_t_all.Start();
+    if (svp_pass)
+        svp_t_sun.Start();
     // Directional light - fucking sun
     // 50o: render/gpu/gbuffer ends, render/gpu/lights (sun, its cascades, then the shadowed lights) starts
     if (!svp_pass)
@@ -825,6 +1016,7 @@ void CRender::Render()
         }
 #endif
     }
+    const float svp_ms_sun = svp_pass ? float(svp_t_sun.GetElapsed_sec() * 1000.0) : 0.f;
 
     {
         ZoneScopedN("Render/SelfIllum");
@@ -858,45 +1050,55 @@ void CRender::Render()
     // lights whose volume sphere (position + range, covering the shadow extent) misses the lens
     // view skip shadow-map building and accumulation entirely. The main package is untouched.
     // Only when the parallel path built the frustum snapshot (svp_parallel).
-    //
-    // Frame driver (shadow-transfer): the filtering happened EARLIER - on the main pass, into
-    // the LP_svp_* members, so the transferred pages match exactly what the scope pass
-    // accumulates below (svp_use_prebuilt branch).
-    light_Package svp_lp_normal, svp_lp_pending;
-    const bool svp_filter_lights = svp_pass && svp_parallel;
+    // Frame driver (shadow-transfer): the filtering happens EARLIER - on the main pass, into the
+    // LP_svp_* members, so the transferred shadow pages match exactly what the scope pass
+    // accumulates. Without a deferred frame driver (GL) the scope pass still needs a light package
+    // of its own, and its own collection went away with the second Calculate(): the same main-pass
+    // snapshot is used there, only its shadow pages are built by the scope pass itself.
+    const bool svp_pkg_snapshot = svp_pass && svp_parallel;
     const bool svp_use_prebuilt = svp_pass && svp_shadow_stage != 0;
+    // Prebuilt pages skip the per-light occq entirely (the main pass already decided). Without them
+    // the legacy per-light visibility stays on: a light the main view culled must not be
+    // accumulated into the scope image.
+    const bool svp_no_vis = svp_use_prebuilt || (svp_pass && svp_parallel && svp_frame_driver);
 
-    // Frame driver: pre-filter into the LP_svp_* members BEFORE the main pass consumes its own
-    // packages (render_lights drains them) - this is a snapshot of light pointers that the
-    // scope pass consumes.
-    if (!svp_pass && svp_parallel && svp_frame_driver)
+    // Snapshot into the LP_svp_* members BEFORE the main pass consumes its own packages
+    // (render_lights drains them) - these light pointers are what the scope pass consumes.
+    if (!svp_pass && svp_parallel)
     {
         filter_light_package_for_svp(LP_normal, LP_svp_normal);
         filter_light_package_for_svp(LP_pending, LP_svp_pending);
     }
 
-    if (svp_use_prebuilt)
-    {
-        // LP_svp_normal/LP_svp_pending were filled above on the main pass - do not re-filter.
-    }
-    else if (svp_filter_lights)
-    {
-        filter_light_package_for_svp(LP_normal, svp_lp_normal);
-        filter_light_package_for_svp(LP_pending, svp_lp_pending);
-    }
-
     // Lighting, non dependant on OCCQ
+    if (svp_pass)
+        svp_t_lights.Start();
     {
         ZoneScopedN("Render/LightsNoOccq");
         PERF_SCOPE_IF(!svp_pass, rpass_lights_noocc);
         PERF_SCOPE_IF(svp_pass, rsvp_pass_lights);
         PIX_EVENT(DEFER_LIGHT_NO_OCCQ);
-        // Stage 1b/1c: the scope package skips per-light occq visibility entirely - it was
-        // prefiltered by the narrow lens frustum and (prebuilt mode) its shadows were already
-        // transferred by the main pass.
-        const bool no_vis = svp_use_prebuilt || svp_filter_lights;
-        render_lights(svp_use_prebuilt ? LP_svp_normal : (svp_filter_lights ? svp_lp_normal : LP_normal), no_vis);
+        // Stage 1b/1c: the scope package is the main pass's snapshot, prefiltered by the narrow
+        // lens frustum; with transferred shadow pages (DX11 frame driver) it also skips the
+        // per-light occq - without them (GL) the legacy per-light visibility stays on.
+        // One-time look at the light package the scope pass is about to accumulate: an empty package is the other way
+        // the scope geometry can come out black while the sky (drawn by the combine itself) stays correct.
+        {
+            static bool s_svp_lp_logged = false;
+            if (svp_pass && !s_svp_lp_logged)
+            {
+                s_svp_lp_logged = true;
+                const light_Package& lpk = svp_pkg_snapshot ? LP_svp_normal : LP_normal;
+                Msg("* SVP scope lights: snapshot=%d shadowed=%u point=%u spot=%u sun_off=%d no_vis=%d",
+                    s32(svp_pkg_snapshot), u32(lpk.v_shadowed.size()), u32(lpk.v_point.size()), u32(lpk.v_spot.size()),
+                    s32(ps_r__svp_skip_sun_csm != 0), s32(svp_no_vis));
+            }
+        }
+        render_lights(svp_pkg_snapshot ? LP_svp_normal : LP_normal, svp_no_vis);
     }
+    const float svp_ms_lights = svp_pass ? float(svp_t_lights.GetElapsed_sec() * 1000.0) : 0.f;
+    if (svp_pass)
+        svp_t_occq.Start();
 
     // Lighting, dependant on OCCQ
     {
@@ -904,11 +1106,11 @@ void CRender::Render()
         PERF_SCOPE_IF(!svp_pass, rpass_lights_occ);
         PERF_SCOPE_IF(svp_pass, rsvp_pass_lights);
         PIX_EVENT(DEFER_LIGHT_OCCQ);
-        // Same as above: pending lights are treated as visible for the scope pass - they passed
-        // the frustum test, and their occq results belong to the MAIN pass's decision loop.
-        const bool no_vis = svp_use_prebuilt || svp_filter_lights;
-        render_lights(svp_use_prebuilt ? LP_svp_pending : (svp_filter_lights ? svp_lp_pending : LP_pending), no_vis);
+        // Same as above: the pending package is the main pass's snapshot filtered by the lens
+        // frustum; the per-light visibility follows the same rule as the normal package.
+        render_lights(svp_pkg_snapshot ? LP_svp_pending : LP_pending, svp_no_vis);
     }
+    const float svp_ms_occq = svp_pass ? float(svp_t_occq.GetElapsed_sec() * 1000.0) : 0.f;
 
     // Release the sealed smap lists of this pass's light tasks (executed on IMM already).
     ReleaseSVPReplayLists();
@@ -954,6 +1156,8 @@ void CRender::Render()
     }
 
     // Postprocess
+    if (svp_pass)
+        svp_t_combine.Start();
     {
         ZoneScopedN("Render/Combine");
         PERF_SCOPE_IF(!svp_pass, rpass_combine);
@@ -973,6 +1177,24 @@ void CRender::Render()
         PERF_ADD_IF(!svp_pass, rcomb_draws, RCache.stat.render.calls - perf_draws0);
     }
 
+    // One line per 120 scope frames: the split that decides the next step. If `sun` + `lights_*` dominate, the cost is the
+    // light-centric work (shadow maps, sun cascades) and no render-scale change can touch it; if `combine` dominates, the
+    // fullscreen post-process is the target instead.
+    if (svp_pass)
+    {
+        static u32 s_svp_timing_reports = 0;
+        if ((++s_svp_timing_reports % 120) == 0)
+        {
+            const float ms_combine = float(svp_t_combine.GetElapsed_sec() * 1000.0);
+            const float ms_total = float(svp_t_all.GetElapsed_sec() * 1000.0);
+            Msg("* SVP scope timing: sun=%.2f lights_no_occq=%.2f lights_occq=%.2f combine=%.2f | covered=%.2f "
+                "total=%.2f ms (worker_gbuffer=%d scale=%.2f)",
+                svp_ms_sun, svp_ms_lights, svp_ms_occq, ms_combine,
+                svp_ms_sun + svp_ms_lights + svp_ms_occq + ms_combine, ms_total, s32(svp_worker_gbuffer),
+                ps_r__second_vp_render_scale);
+        }
+    }
+
     // render/pass/tail: everything from here to the end of Render() (main pass only).
     PERF_SCOPE_IF(!svp_pass, rpass_tail);
 
@@ -980,6 +1202,27 @@ void CRender::Render()
     // backbuffer and left it bound with a full-size viewport: restore members/named textures.
     if (main_scaled)
         Target->MainScaleEnd();
+
+#ifdef USE_OGL
+    // R16 stage 2c (GL): the scope job armed in HW.Present() at the end of the previous frame borrows a pooled
+    // dsgraph. Join it here - the latest point of the frame body, so the job kept a whole frame of overlap with
+    // this main pass - and BEFORE D3DXRenderBase::End() -> cleanup_contexts() resets the pool under it. No-op on
+    // DX11 (the deferred path has its own wait), in modes 0/1 and whenever no job is outstanding.
+    if (!svp_pass)
+        SvpWorkerCtxWaitJob(/*timeout_ms=*/50);
+#endif
+
+    {
+        static u32 s_pass_reports = 0;
+        if ((++s_pass_reports % 240) == 0)
+        {
+            const float ms = float(t_svp_render_pass.GetElapsed_sec() * 1000.0);
+            const float dt = Device.fTimeDelta * 1000.f;
+            Msg("* SVP frame cost: %s render=%.2f ms, frame dt=%.2f ms (fps~%.0f) geom=%d scale=%.2f",
+                svp_pass ? "scope" : "main ", ms, dt, dt > 0.f ? 1000.f / dt : 0.f, s32(ps_r__svp_gl_worker_geometry),
+                ps_r__second_vp_render_scale);
+        }
+    }
 
     VERIFY(dsgraph.mapDistort.empty());
 }
@@ -1060,6 +1303,10 @@ void CRender::RenderSecondViewport()
 
     m_SecondViewportPass = true;
     m_SecondViewportOutputToRT = true;
+    // R16 stage 2d: the scope pass still runs here on the main thread even with the shared-context worker, because the
+    // worker records only the G-buffer twins - the lighting/combine phases that turn them into rt_secondVP are the main
+    // thread's. Inside Render() the geometry recording is replaced by a GPU wait for the worker's fence (part0 svp_pass
+    // branch), so the expensive half (visibility build + ~1000 world draws) stays off this thread.
     Render();
     m_SecondViewportOutputToRT = false;
     m_SecondViewportPass = false;

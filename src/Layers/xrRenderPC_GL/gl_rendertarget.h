@@ -318,7 +318,10 @@ public:
     bool u_DBT_enable(float zMin, float zMax);
     void u_DBT_disable();
 
-    void phase_scene_prepare();
+    // R16 stage 2d: clear_gbuffer = false keeps the scope G-buffer as the GL shared-context worker left it (see
+    // r3_rendertarget_phase_scene.cpp): the twin targets ARE rt_Position/rt_Color/rt_MSAADepth during the scope pass, so
+    // this clear used to erase the worker's geometry and only the skybox (drawn later in the combine phase) survived.
+    void phase_scene_prepare(bool clear_gbuffer = true);
     void phase_scene_begin();
     void phase_scene_end();
     void phase_occq();

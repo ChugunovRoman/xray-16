@@ -513,6 +513,17 @@ public:
     ref_rt svp_seed_rt[5];
     void capture_svp_seed_targets();
     void release_svp_seed_targets();
+#if defined(USE_OGL)
+    // R16 stage 2d: the raw GL TEXTURE ids of svp_seed_rt, copied at capture time on the main thread. The GL scope
+    // worker must not read svp_seed_rt itself: its arm point (HW.Present) runs after release_svp_seed_targets(), and
+    // the job overlaps the NEXT frame's capture - so the array is either empty (null dereference, the crash at
+    // record_second_vp_geometry_into) or being rewritten while the worker reads it. Texture ids cannot be released
+    // under the worker: the twin set lives until the target set is destroyed, which goes through the level teardown
+    // join (CRender::reset_begin). Order matches svp_seed_rt: position, normal, color, accumulator, depth.
+    u32 svp_gl_scope_tex[5]{};
+    u32 svp_gl_scope_w{};
+    u32 svp_gl_scope_h{};
+#endif
     // R12 (plans/optimization_mt/50e-stage2-svp-vram.md): video memory of the scope pass.
     // Spot pages of the dedicated SVP shadow atlas = min(r__svp_smap_pages, policy cap). Every reader of the page
     // budget goes through it, so the atlas slice count and the copy / accumulation loops always agree.
@@ -530,6 +541,11 @@ public:
     void svp_vram_mark_used() { svp_vram_last_use_ms = Device.dwTimeContinual; }
     bool svp_cmd_deferred{}; // svp dsgraph cmd_list is a deferred context this frame
     bool svp_geom_on_main{};
+    // R16 stage 2a (GL): the scope geometry is built AND recorded by the shared-context worker
+    // (glSvpWorkerContext.cpp), inside its own GL context. CRender's own persistent thread is then
+    // neither started nor waited for - the parameters above are still prepared here, on the main
+    // thread. See EndSecondVPCalculateParallel / AbortSecondVPCalculate.
+    bool svp_gl_worker_render{};
     // Frame driver: resolved per accepted SVP frame on the main thread; gates the worker stages
     // beyond geometry recording. Reset with the other per-frame svp fields at the top of calculate_for().
     bool svp_frame_driver{};
@@ -551,6 +567,31 @@ public:
     // Deferred command lists exist only on DX11: GL renders the scope pass inline (single GL
     // context, nothing to record into), so every frame-driver stage is gated on this.
     static constexpr bool svp_frame_driver_available()
+    {
+#ifdef USE_DX11
+        return true;
+#else
+        return false;
+#endif
+    }
+    // R15 (GL SVP parallel build): two INDEPENDENT capabilities. The visibility build (stage A2) is
+    // pure CPU culling into a dedicated dsgraph, so it CAN run on the persistent SVP worker on any
+    // backend; the deferred command list (stage B recording) exists only on DX11, so only the
+    // recording is DX-gated - without it the scope geometry is recorded on the main thread (see the
+    // !svp_cmd_deferred branch in the scope pass, r2_R_render.cpp).
+    // DX11: unchanged (the worker build always runs, as before).
+    // GL: experimental and OFF by default - measurements showed no FPS gain while the frame stays
+    // GPU-bound on the repeated scope work (sun cascades / smap pages, which need the DX-only slice
+    // selection). Enable explicitly with r__svp_parallel_build 1.
+    static constexpr bool svp_build_worker_available()
+    {
+#ifdef USE_DX11
+        return true;
+#else
+        return false;
+#endif
+    }
+    static constexpr bool svp_record_available()
     {
 #ifdef USE_DX11
         return true;
@@ -850,7 +891,11 @@ public:
     // members when the twins do not exist (scale == 1) - sequential-only in that case.
     // P2.3: the worker part is record_second_vp_geometry_into() (seed + render_graph(0), deferred);
     // lods/Details/submit happen on the main thread in Render() after the join.
-    void record_second_vp_geometry_into(R_dsgraph_structure& ds);
+    // R16: worker_targets = the caller (the GL shared-context worker) has its own FBO bound already, so u_setrt and the
+    // seed-target viewport are skipped, worker_w/worker_h size the viewport, and worker_tex carries the five GL texture
+    // ids of the scope twin set (svp_gl_scope_tex) - the worker must not touch svp_seed_rt (see its declaration).
+    void record_second_vp_geometry_into(R_dsgraph_structure& ds, bool worker_targets = false, u32 worker_w = 0,
+        u32 worker_h = 0, u32 worker_fbo = 0, const u32* worker_tex = nullptr);
     // Shared by the serial flush and the light tasks: records one light's smap into
     // dsgraph.cmd_list. smap_target = {} renders into the regular rt_smap_depth member.
     bool render_light_smap(R_dsgraph_structure& dsgraph, light* L, const ref_rt& smap_target);

@@ -354,6 +354,12 @@ target_sources(xrRender_GL PRIVATE
     ../xrRenderGL/glResourceManager_Scripting.cpp
     ../xrRenderGL/glSH_RT.cpp
     ../xrRenderGL/glSH_Texture.cpp
+    ../xrRenderGL/glSvpWorkerContext.cpp
+    ../xrRenderGL/glSvpWorkerContext.hpp
+    ../xrRenderGL/glSvpScopeTarget.cpp
+    ../xrRenderGL/glSvpScopeTarget.hpp
+    ../xrRenderGL/glSvpWorkerObjects.cpp
+    ../xrRenderGL/glSvpWorkerObjects.hpp
     ../xrRenderGL/glState.cpp
     ../xrRenderGL/glState.h
     ../xrRenderGL/glStateUtils.cpp

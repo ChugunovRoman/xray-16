@@ -820,6 +820,28 @@ ENGINE_API int ps_r__svp_skip_rain_sync = 0;
 ENGINE_API int ps_r__svp_skip_sun_csm = 0;
 ENGINE_API int ps_r__svp_skip_zfill = 0;
 ENGINE_API int ps_r__svp_frame_delay = 2;
+// GL SVP parallel build (R15, experimental): the scope view's visibility build (stage A2) is pure CPU
+// culling into its own dsgraph, so it CAN run on the persistent SVP worker without a deferred command
+// list (the geometry recording then stays on the main thread). OFF by default: on GL the measured
+// frame stays GPU-bound on the repeated scope work (sun cascades and smap pages need the DX-only
+// slice selection), so the worker gave no FPS gain. 0 = legacy sequential scope pass. DX11 ignores
+// this cvar. Console: r__svp_parallel_build
+ENGINE_API int ps_r__svp_parallel_build = 0;
+// R16: a third GL context that shares the object namespace with the primary one and is owned by a persistent
+// worker thread (the GL counterpart of the DX11 deferred context).
+//   0 = off (default): nothing is created.
+//   1 = stage 1 PoC: the worker clears a shared 64x64 target and hands a fence to the main thread, which
+//       verifies one pixel - proves the context/fence chain without touching the game image.
+//   2 = stage 2a: the worker draws into the scope view's real target (rt_secondVP) attached to its own FBO.
+// Console: r__svp_gl_worker_ctx
+ENGINE_API int ps_r__svp_gl_worker_ctx = 0;
+// 1 = the GL shared-context worker job also runs the scope geometry recording (stage 2a/2b). Requires
+// r__svp_gl_worker_ctx 2. Runtime switch on purpose: the geometry path is still being brought up, so it must be
+// flippable without a rebuild. Console: r__svp_gl_worker_geometry
+ENGINE_API int ps_r__svp_gl_worker_geometry = 0;
+// GL only: 1 (default) = R_sync_point polls the fence of the previous frame instead of draining the GPU queue
+// (see Render.h). Console: r__gl_sync_point_poll
+ENGINE_API int ps_r__gl_sync_point_poll = 1;
 // SVP frame driver: records scope lighting/combine on the dedicated worker into deferred command
 // lists (DX11 only).
 ENGINE_API int ps_r__svp_smap_pages = 8;        // max packing batches per frame in the SVP atlas
@@ -913,6 +935,14 @@ void CCC_Register()
     CMD4(CCC_Integer, "r__svp_skip_sun_csm", &ps_r__svp_skip_sun_csm, 0, 1);
     CMD4(CCC_Integer, "r__svp_skip_zfill", &ps_r__svp_skip_zfill, 0, 1);
     CMD4(CCC_Integer, "r__svp_frame_delay", &ps_r__svp_frame_delay, 0, 255);
+    // GL SVP parallel build: 1 = the scope visibility build (stage A2) runs on the worker on any
+    // backend, 0 = legacy sequential scope pass (rollback switch).
+    CMD4(CCC_Integer, "r__svp_parallel_build", &ps_r__svp_parallel_build, 0, 1);
+    // R16 stage 1 (PoC): third shared GL context owned by a persistent worker thread. 0 = off (default).
+    CMD4(CCC_Integer, "r__svp_gl_worker_ctx", &ps_r__svp_gl_worker_ctx, 0, 2);
+    CMD4(CCC_Integer, "r__svp_gl_worker_geometry", &ps_r__svp_gl_worker_geometry, 0, 1);
+    // GL only: 1 = R_sync_point polls the previous frame's fence (DX11 semantics), 0 = drain the GPU queue here.
+    CMD4(CCC_Integer, "r__gl_sync_point_poll", &ps_r__gl_sync_point_poll, 0, 1);
     CMD4(CCC_Integer, "r__svp_smap_pages", &ps_r__svp_smap_pages, 1, 8);
     CMD4(CCC_Integer, "r__hud_overlay_debug", &ps_r__hud_overlay_debug, 0, 6);
     CMD4(CCC_Integer, "r__hud_overlay_crossfade", &ps_r__hud_overlay_crossfade, 0, 1);

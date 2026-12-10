@@ -3,7 +3,7 @@
 namespace xray::render::RENDER_NAMESPACE
 {
 // startup
-void CRenderTarget::phase_scene_prepare()
+void CRenderTarget::phase_scene_prepare(bool clear_gbuffer)
 {
     PIX_EVENT(phase_scene_prepare);
     // Clear depth & stencil
@@ -18,7 +18,10 @@ void CRenderTarget::phase_scene_prepare()
 
     //	TODO: DX11: Check if complete clear of _ALL_ rendertargets will increase
     //	FPS. Make check for SLI configuration.
-    if (RImplementation.o.advancedpp && (ps_r2_ls_flags.test(R2FLAG_SOFT_PARTICLES | R2FLAG_DOF) ||
+    // clear_gbuffer = false: the scope G-buffer was recorded by the GL shared-context worker; clearing it here (the twin
+    // targets ARE rt_Position / rt_Color / rt_Accumulator / rt_MSAADepth during the scope pass) wiped that geometry, which
+    // is exactly the "only the skybox in the lens" symptom - the combine phase still draws the sky, the world is gone.
+    if (clear_gbuffer && RImplementation.o.advancedpp && (ps_r2_ls_flags.test(R2FLAG_SOFT_PARTICLES | R2FLAG_DOF) ||
                                             ((ps_r_sun_shafts > 0) && (fValue >= 0.0001)) || (ps_r_ssao > 0)))
     {
         //	TODO: DX11: Check if we need to set RT here.
@@ -40,7 +43,7 @@ void CRenderTarget::phase_scene_prepare()
             RCache.ClearZB(get_base_zb(), 1.0f, 0);
         }
     }
-    else
+    else if (clear_gbuffer)
     {
         //	TODO: DX11: Check if we need to set RT here.
         // Dimensions follow the bound RT (may be a downsized svp twin during the scope pass).

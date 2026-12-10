@@ -5,6 +5,7 @@
 #pragma hdrstop
 
 #include "glHW.h"
+#include "Layers/xrRenderGL/glSvpWorkerContext.hpp"
 #include "xrEngine/XR_IOConsole.h"
 #include "xrCore/Platform/HwProfile.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
@@ -242,6 +243,9 @@ void CHW::CreateDevice(SDL_Window* hWnd)
 
 void CHW::DestroyDevice()
 {
+    // R16 stage 1 PoC: stop the shared-context worker before the primary context goes away.
+    SvpWorkerCtxDestroy();
+
     GpuTimerDestroy();
 
     CHK_GL(glDeleteFramebuffers(1, &pFB));
@@ -274,12 +278,19 @@ void CHW::Reset()
 {
     ZoneScoped;
 
+    // R16 stage 2b: vid_restart goes through here (D3DXRenderBase::Reset -> HW.Reset) and recreates every target and
+    // every shader program in the same GL context. The worker's translated objects (its own program copies, pipelines,
+    // VAOs) are stale after that: the first scope frame drew with pipeline 0 and the lens showed a garbage image.
+    // Drop them here, while no job is running, so the next job rebuilds them.
+    SvpWorkerCtxOnDeviceReset();
+
     CHK_GL(glDeleteFramebuffers(1, &pFB));
     pFB = 0;
     UpdateViews();
 
     UpdateVSync();
 }
+
 
 void CHW::SetPrimaryAttributes(u32& windowFlags)
 {
@@ -488,6 +499,7 @@ void CHW::GpuTimerPoll()
         const double frame_ms = t[1] >= t[0] ? static_cast<double>(t[1] - t[0]) * kGlTimestampToMs : -1.0;
         if (!set.discard && frame_ms >= 0.0 && frame_ms < 60000.0)
         {
+            m_gpuLastFrameMs = static_cast<float>(frame_ms);
             xray::perf::GpuFrameTimeSubmit(set.frame, static_cast<float>(frame_ms));
             // The GPU had nothing to do between the previous frame's end and this one's begin
             const bool gap_ok = m_gpuPrevFrame != u32(-1) && m_gpuPrevFrame + 1 == set.frame && t[0] >= m_gpuPrevEnd;
@@ -526,15 +538,43 @@ void CHW::GpuTimerPoll()
         --m_gpuSetsUsed;
     }
 }
-
 void CHW::BeginScene()
 {
+    // R16 stage 2a: mode 2 feeds the worker the scope view's real render target (rt_secondVP), whose texture lives
+    // in the shared namespace - the worker attaches it to its own FBO. Mode 1 keeps the PoC target; 0 is off.
+    // R16 stage 2b: create the worker context on the first frame with the cvar on. Created lazily at the first scope
+    // frame, the context creation (~120 ms: hidden window + shared GL context + thread) landed on the frame the player
+    // first aimed, together with a fully drawn scene - the hitch ate that frame and the picture flashed. Same cost, but
+    // on the first frame of the level.
+    if (ps_r__svp_gl_worker_ctx >= 2)
+        SvpWorkerCtxEnsureStarted();
+    if (ps_r__svp_gl_worker_ctx >= 2 && RImplementation.Target)
+    {
+        CRT* const rt = RImplementation.Target->rt_secondVP._get(); // the smart pointer wrapper does not expose the CRT fields
+        if (rt && rt->dwWidth && rt->dwHeight)
+        {
+            if (CTexture* const tex = rt->pTexture._get())
+                SvpWorkerCtxAttachScopeTarget(rt->dwWidth, rt->dwHeight, tex->surface_get());
+        }
+    }
+    // R16: mode 1 hands the job here - it only draws the PoC marker, so the timing does not matter. Mode 2 runs
+    // the real geometry pass and is kicked in Present() instead, after the main thread's own scope pass.
+    if (ps_r__svp_gl_worker_ctx < 2)
+        SvpWorkerCtxFrameBegin();
     GpuTimerBegin();
 }
 void CHW::EndScene() { }
 
 void CHW::Present()
 {
+    // R16: GPU-side wait for the shared-context worker's fence (plus the rare pixel check in mode 1).
+    // No-op unless r__svp_gl_worker_ctx is on. The CPU does not block here on purpose.
+    // NOTE: the mode-2 job is NOT armed here any more. It is armed in BeginSecondVPCalculateParallel, at the same point
+    // where the DX11 path wakes its build thread: armed here (i.e. at the very end of the frame) it overlapped the NEXT
+    // frame's game logic, which destroys renderables, and the visibility build then walked dead objects - the _purecall
+    // in build_subspace (r__dsgraph_build.cpp:2194) after ~30-40 s of aiming. FrameEnd stays here: it only consumes the
+    // fence the job published before its join.
+    SvpWorkerCtxFrameEnd();
 #if 0 // kept for historical reasons
     RImplementation.Target->phase_flip();
 #else
@@ -558,6 +598,15 @@ void CHW::Present()
     }
     const float present_ms =
         std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - present_t0).count();
+    // R16 stage 2b triage: three numbers that separate the aiming drop. `render=` (the `* SVP frame cost:` line) is the
+    // CPU cost of CRender::Render(); `gpu` here is the GPU time of the last frame the timer read back; `swap` is the CPU
+    // time the swap blocked. GPU-bound: gpu grows in the scope and swap grows with it. CPU-bound: render grows, gpu flat.
+    {
+        static u32 s_present_reports = 0;
+        if ((++s_present_reports % 240) == 0)
+            Msg("* SVP present cost: swap=%.2f ms gpu_frame=%.2f ms gpu_sync=%.2f ms geom=%d", present_ms,
+                m_gpuLastFrameMs, m_gpuSyncWaitMs, s32(ps_r__svp_gl_worker_geometry));
+    }
     xray::perf::PresentWaitSubmit(Device.dwFrame, present_ms);
     xray::perf::GpuSyncWaitSubmit(Device.dwFrame, m_gpuSyncWaitMs);
     m_gpuSyncWaitMs = 0.f;

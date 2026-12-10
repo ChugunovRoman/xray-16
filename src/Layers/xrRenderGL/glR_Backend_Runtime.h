@@ -1,6 +1,7 @@
 #pragma once
 
 #include "glStateUtils.h"
+#include "Layers/xrRenderGL/glSvpWorkerObjects.hpp" // R16 stage 2d: per-context VAO/pipeline/program copies
 
 namespace xray::render::RENDER_NAMESPACE
 {
@@ -168,7 +169,9 @@ ICF void CBackend::set_Format(SDeclaration* _decl)
 		stat.decl++;
 #endif
         decl = _decl;
-        CHK_GL(glBindVertexArray(_decl->dcl));
+        // R16 stage 2d: attribute formats are VAO state, and a VAO is a container object - one per GL context. On the
+        // scope worker this returns the worker's own copy of the declaration (identity on the main thread).
+        CHK_GL(glBindVertexArray(SvpWorkerObjectsVertexArray(_decl)));
 
         // Clear cached index buffer
         ib = 0;
@@ -242,11 +245,16 @@ ICF void CBackend::set_PP(GLuint _pp, pcstr _n)
 #endif
         PGO(Msg("PGO:PPshader:%d,%s", _pp, _n ? _n : name));
         stat.pp++;
+        // R16 stage 2d: on the scope worker a program pipeline (and, on drivers without separate shader objects, the
+        // pass program) is a container object that belongs to the primary context and cannot be bound here, so the
+        // primary name is translated to the worker's own copy. 0 means "not built yet": nothing is bound and this
+        // pass's draws are skipped for the job, while the main view keeps its object untouched.
         pp = _pp;
+        const GLuint bound = SvpWorkerObjectsPass(_pp);
         if (GLAD_GL_ARB_separate_shader_objects)
-            CHK_GL(glBindProgramPipeline(pp));
+            CHK_GL(glBindProgramPipeline(bound));
         else
-            CHK_GL(glUseProgram(pp));
+            CHK_GL(glUseProgram(bound));
 #ifdef DEBUG
         pp_name = _n;
 #endif

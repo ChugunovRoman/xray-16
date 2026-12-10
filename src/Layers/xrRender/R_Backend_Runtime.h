@@ -89,7 +89,10 @@ ICF void CBackend::set_States(SState* _state)
 #if defined(USE_DX11)
     state->Apply(*this);
 #else
-        state->Apply();
+    // R16 stage 2d: a state block is shared by every backend (resource manager), so it must apply itself to the
+    // backend that is recording instead of the global RCache - on the scope worker the global cache is the main
+    // pass's backend, and writing cull/z/stencil/color-write there made the main view flicker.
+    state->Apply(*this);
 #endif
 }
 

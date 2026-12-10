@@ -26,6 +26,18 @@
 #include "Layers/xrRenderDX11/3DFluid/dx113DFluidManager.h"
 #endif
 
+#ifdef USE_OGL
+namespace xray::render::RENDER_NAMESPACE
+{
+// R16 stage 2d: the GL scope-worker's teardown hooks (glSvpWorkerContext.cpp / glSvpWorkerObjects.cpp are compiled
+// into this same library on the GL build, so local declarations keep the R2 layer free of GL headers).
+// WaitJob: the level is going away - a job still in flight must be joined before the world it walks is freed.
+// DropOnNextJob: the passes and declarations of this level are destroyed now, so the worker must delete its copies.
+bool SvpWorkerCtxWaitJob(int timeout_ms);
+void SvpWorkerObjectsDropOnNextJob();
+}
+#endif
+
 namespace xray::render::RENDER_NAMESPACE
 {
 CRender RImplementation;
@@ -994,6 +1006,14 @@ void CRender::reset_begin()
     r_main.sync();
     JoinSecondVPBuildThread(); // scope build thread touches Target/dsgraphs - join before teardown
     r_sun.sync();
+#ifdef USE_OGL
+    // R16 stage 2d: a scope job armed on the last SVP frame may still be walking the world (spatial nodes, visuals)
+    // when the level is unloaded right after the player lowers the scope - the crash in build_subspace that has no
+    // join point on the load/teardown paths. Join it here, then let the worker delete the per-context copies of the
+    // passes and declarations that are about to be destroyed.
+    SvpWorkerCtxWaitJob(/*timeout_ms=*/200);
+    SvpWorkerObjectsDropOnNextJob();
+#endif
     r_sun_old.sync();
 #if RENDER != R_R2
     r_rain.sync();

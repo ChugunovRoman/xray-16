@@ -15,6 +15,27 @@ static float light_volume_dist(const light* L)
     return _max(Device.vCameraPosition.distance_to(L->spatial.sphere.P) - L->spatial.sphere.R, 0.f);
 }
 
+// R16 "2b" for the GL scope pass: the shadow maps it would build are the MAIN pass's maps.
+//
+// The pages of the shadow atlas are light-centric (rendered from the light, not from the camera), so a page built for the
+// main view is valid for the narrow lens view of the same frame - provided the placement (light::X.S: page rect, view and
+// project for the caster pass) stays the one the main pass computed. Rebuilding them for the scope pass therefore costs a
+// full shadow pass over the scene (that is the `lights_no_occq` time in `* SVP scope timing:`) and buys nothing.
+//
+// Recorded while the MAIN pass packs its pages (below), consumed by the scope pass's render_lights, which then only
+// accumulates. Enabled with the GL worker geometry path (r__svp_gl_worker_geometry), so switching the worker off returns
+// the previous behaviour; the DX11 path is untouched (it has its own atlas + slice transfer).
+xr_vector<light*> g_svp_main_smap_lights;
+
+bool svp_reuse_main_smaps()
+{
+#if defined(USE_OGL)
+    return ps_r__svp_gl_worker_geometry != 0;
+#else
+    return false;
+#endif
+}
+
 // Budget cap: keep the closest lights, WHOLE sources at a time. A shadowed POINT light is
 // 6 OMNIPARTs = 6 slots; cutting parts independently produces a half-shadowed sphere, so
 // candidates are grouped by omnipart_owner and taken or dropped as a unit. SPOT weighs 1
@@ -234,6 +255,66 @@ void CRender::render_lights(light_Package& LP, bool svp_no_vis)
         return;
     }
 
+#if defined(USE_OGL)
+    // R16 "2b" (GL): the scope pass does NOT rebuild the shadow maps. It accumulates the pages the MAIN pass built a few
+    // milliseconds earlier in this same frame, using the placement (light::X.S) the main pass left on each light - see
+    // g_svp_main_smap_lights above. A light the main pass could not pack this frame has no fresh placement, so it is
+    // accumulated as unshadowed instead of sampling a stale page.
+    if (m_SecondViewportPass && svp_reuse_main_smaps() && !g_svp_main_smap_lights.empty())
+    {
+        ZoneScopedN("render_lights/reuse_main_smaps");
+        auto& cmd = get_imm_context().cmd_list;
+        const xr_vector<light*>& fresh = g_svp_main_smap_lights;
+
+        // Mark-guarded inside: the first call per frame clears, later ones keep summing (same as the DX11 prebuilt path).
+        Target->phase_accumulator(cmd);
+
+        u32 shadowed_reused = 0;
+        u32 shadowed_unshadowed = 0;
+        for (light* L : LP.v_shadowed)
+        {
+            if (!L)
+                continue;
+            const bool packed = std::find(fresh.begin(), fresh.end(), L) != fresh.end();
+            const bool was_shadow = L->flags.bShadow != 0;
+            if (!packed)
+                L->flags.bShadow = false; // no page this frame: accumulate as a plain light
+            Target->accum_spot(cmd, L);
+            render_indirect(L);
+            if (packed && RImplementation.o.advancedpp && ps_r2_ls_flags.is(R2FLAG_VOLUMETRIC_LIGHTS))
+                Target->accum_volumetric(cmd, L);
+            L->flags.bShadow = was_shadow;
+            ++(packed ? shadowed_reused : shadowed_unshadowed);
+        }
+        LP.v_shadowed.clear();
+
+        for (light* L : LP.v_point)
+        {
+            if (!L)
+                continue;
+            render_indirect(L);
+            Target->accum_point(cmd, L);
+        }
+        LP.v_point.clear();
+
+        for (light* L : LP.v_spot)
+        {
+            if (!L)
+                continue;
+            LR.compute_xf_spot(L);
+            render_indirect(L);
+            Target->accum_spot(cmd, L);
+        }
+        LP.v_spot.clear();
+
+        static u32 s_reports = 0;
+        if ((++s_reports % 120) == 1)
+            Msg("* SVP scope shadows: reused %u main-pass pages (%u shadowed lights fell back to unshadowed), atlas has %u",
+                shadowed_reused, shadowed_unshadowed, u32(fresh.size()));
+        return;
+    }
+#endif
+
     //////////////////////////////////////////////////////////////////////////
     // Refactor order based on ability to pack shadow-maps
     // 1. calculate area + sort in descending order
@@ -316,6 +397,20 @@ void CRender::render_lights(light_Package& LP, bool svp_no_vis)
     }
 
     // 2. refactor - infact we could go from the backside and sort in ascending order
+    // R16 2b: the MAIN pass owns the record of what is in the atlas after this frame; the scope pass consumes it.
+    // Clear ONCE per frame, not once per call: the main pass calls render_lights twice (the normal and the pending
+    // package), and clearing on both left only the second call's lights in the list - the log showed "reused 0 … atlas
+    // has 1", i.e. the scope pass silently fell back to unshadowed lights for every source.
+    if (!m_SecondViewportPass)
+    {
+        static u32 s_svp_list_frame = 0;
+        if (s_svp_list_frame != Device.dwFrame)
+        {
+            s_svp_list_frame = Device.dwFrame;
+            g_svp_main_smap_lights.clear();
+        }
+    }
+
     if (!reuse_shadowmaps)
     {
         ZoneScopedN("render_lights/pack");
@@ -349,6 +444,10 @@ void CRender::render_lights(light_Package& LP, bool svp_no_vis)
                     L->X.S.posY = R.min.y;
                     L->vis.smap_ID = smap_ID;
                     refactored.push_back(L);
+                    // R16 2b: this light has a page AND a fresh placement (X.S set just above) for this frame, so the scope
+                    // pass may accumulate it instead of rebuilding the same shadow map for the lens view.
+                    if (!m_SecondViewportPass)
+                        g_svp_main_smap_lights.push_back(L);
                 }
                 else
                     source[kept++] = L; // compact instead of erase

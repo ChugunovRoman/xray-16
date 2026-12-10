@@ -192,6 +192,15 @@ extern ENGINE_API int ps_r__svp_skip_rain_sync;  // 1 = skip r_rain.sync()
 extern ENGINE_API int ps_r__svp_skip_sun_csm;    // 1 = skip sun init/run in 2nd Calculate + skip r_sun.sync in 2nd Render (reuse main cascades)
 extern ENGINE_API int ps_r__svp_skip_zfill;      // 1 = skip Z-prefill pass when r2_zfill is enabled
 extern ENGINE_API int ps_r__svp_frame_delay;     // Second VP: IsSVPFrame uses dwFrame % delay (0 = every frame). Console: r__svp_frame_delay
+extern ENGINE_API int ps_r__svp_parallel_build;  // 1 = the visibility build (stage A2) runs on the SVP worker on any backend; 0 = legacy sequential scope pass
+extern ENGINE_API int ps_r__svp_gl_worker_ctx;   // 1 = stage-1 PoC: the third shared GL context + worker thread (see glSvpWorkerContext.cpp)
+// GL only (plans/plan-svp-gl-worker-geometry.md, прогон 27): how R_sync_point waits for the GPU. 1 (default) = poll
+// the fence armed at the same point of the PREVIOUS frame, like the DX11 query does - the queue keeps one frame of
+// work in flight and the CPU does not drain it. 0 = historical GL behaviour (arm a fence here and block until
+// everything submitted so far is done): measurable cost 0.2 ms in the main pass and 0.6 ms in the scope pass.
+// Console: r__gl_sync_point_poll. No effect on DX11.
+extern ENGINE_API int ps_r__gl_sync_point_poll;
+extern ENGINE_API int ps_r__svp_gl_worker_geometry; // 1 = the GL worker job also runs the scope geometry recording (stage 2a/2b); 0 = diagnostic marker only. Console: r__svp_gl_worker_geometry
 
 // SVP frame driver: records scope lighting/combine on the dedicated worker into deferred command
 // lists (DX11-only; GL keeps the inline path - a single GL context has nothing to record into).

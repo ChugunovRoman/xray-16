@@ -41,7 +41,7 @@ glState* glState::Create()
 }
 
 //	TODO: OGL: Does the render cache provide enough state management?
-void glState::Apply()
+void glState::Apply(CBackend& cmd_list)
 {
     // TODO: OGL: Use glBindSamplers if ARB_multi_bind is supported.
     for (size_t stage = 0; stage < CTexture::mtMaxCombinedShaderTextures; stage++)
@@ -104,10 +104,10 @@ void glState::Apply()
 
     m_uiMipLODBias = ps_r__tf_Mipbias;
 
-    RCache.set_CullMode(rasterizerCullMode);
-    RCache.set_Z(m_pDepthStencilState.DepthEnable);
-    RCache.set_ZFunc(m_pDepthStencilState.DepthFunc);
-    RCache.set_Stencil(
+    cmd_list.set_CullMode(rasterizerCullMode);
+    cmd_list.set_Z(m_pDepthStencilState.DepthEnable);
+    cmd_list.set_ZFunc(m_pDepthStencilState.DepthFunc);
+    cmd_list.set_Stencil(
         m_pDepthStencilState.StencilEnable,
         m_pDepthStencilState.StencilFunc,
         m_pDepthStencilState.StencilRef,
@@ -136,7 +136,7 @@ void glState::Apply()
         glStateUtils::ConvertBlendOp(m_pBlendState.BlendOpAlpha)
     ));
 
-    RCache.set_ColorWriteEnable(m_pBlendState.ColorMask);
+    cmd_list.set_ColorWriteEnable(m_pBlendState.ColorMask);
 }
 
 void glState::Release()
