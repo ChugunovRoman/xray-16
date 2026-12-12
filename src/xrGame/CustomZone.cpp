@@ -4,6 +4,7 @@
 #include "Hit.h"
 #include "PHDestroyable.h"
 #include "Actor.h"
+#include "CommandMode.h"
 #include "ParticlesObject.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "xrEngine/LightAnimLibrary.h"
@@ -671,6 +672,8 @@ void CCustomZone::feel_touch_delete(IGameObject* O)
 
 bool CCustomZone::feel_touch_contact(IGameObject* O)
 {
+    if (auto *actor = smart_cast<CActor *>(O); actor && command_mode::anchor(*actor))
+        return false;
     if (smart_cast<CCustomZone*>(O))
         return FALSE;
     if (smart_cast<CBreakableObject*>(O))

@@ -3,6 +3,7 @@
 #include "poltergeist.h"
 #include "poltergeist_state_manager.h"
 #include "CharacterPhysicsSupport.h"
+#include "MutantEvolution.h"
 #include "PHMovementControl.h"
 #include "PhysicsShellHolder.h"
 #include "ai_debug.h"
@@ -304,6 +305,11 @@ void CPoltergeist::renderable_Render(u32 context_id, IRenderable* root)
 void CPoltergeist::UpdateCL()
 {
     ZoneScopedN("ucl_CPoltergeist");
+    if (mutant_evolution::possessed(*this))
+    {
+        inherited::UpdateCL();
+        return;
+    }
     update_detection();
     inherited::UpdateCL();
 
@@ -328,6 +334,12 @@ void CPoltergeist::ForceFinalAnimation()
 
 void CPoltergeist::shedule_Update(u32 dt)
 {
+    if (mutant_evolution::possessed(*this))
+    {
+        inherited::shedule_Update(dt);
+        CTelekinesis::schedule_update();
+        return;
+    }
     if (!check_work_condition())
     {
         remove_pp_effector();
@@ -340,6 +352,15 @@ void CPoltergeist::shedule_Update(u32 dt)
     UpdateHeight();
 
     ability()->update_schedule();
+}
+
+void CPoltergeist::PreparePlayerBody()
+{
+    if (!state_invisible)
+        return;
+    DisableHide();
+    m_current_position = Position();
+    Show();
 }
 
 bool CPoltergeist::net_Spawn(CSE_Abstract* DC)

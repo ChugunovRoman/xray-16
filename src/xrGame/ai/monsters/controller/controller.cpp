@@ -9,6 +9,7 @@
 #include "Include/xrRender/KinematicsAnimated.h"
 #include "Level.h"
 #include "sound_player.h"
+#include "MutantEvolution.h"
 #include "ai_monster_space.h"
 #include "UIGameCustom.h"
 #include "xrUICore/Static/UIStatic.h"
@@ -119,7 +120,7 @@ void CController::Load(LPCSTR section)
     SVelocityParam& velocity_none = move().get_velocity(MonsterMovement::eVelocityParameterIdle);
     SVelocityParam& velocity_turn = move().get_velocity(MonsterMovement::eVelocityParameterStand);
     SVelocityParam& velocity_walk = move().get_velocity(MonsterMovement::eVelocityParameterWalkNormal);
-    // SVelocityParam &velocity_run		= move().get_velocity(MonsterMovement::eVelocityParameterRunNormal);
+    SVelocityParam& velocity_run = move().get_velocity(MonsterMovement::eVelocityParameterRunNormal);
     // SVelocityParam &velocity_walk_dmg	= move().get_velocity(MonsterMovement::eVelocityParameterWalkDamaged);
     // SVelocityParam &velocity_run_dmg	= move().get_velocity(MonsterMovement::eVelocityParameterRunDamaged);
     SVelocityParam& velocity_steal = move().get_velocity(MonsterMovement::eVelocityParameterSteal);
@@ -136,6 +137,8 @@ void CController::Load(LPCSTR section)
     anim().AddAnim(eAnimRun, "stand_walk_fwd_", -1, &velocity_walk, PS_STAND);
     anim().AddAnim(eAnimRunDamaged, "stand_walk_fwd_", -1, &velocity_walk, PS_STAND);
     anim().AddAnim(eAnimAttack, "stand_attack_", -1, &velocity_turn, PS_STAND);
+    anim().AddAnim(eAnimAttackPsi, "psy_attack_", 1, &velocity_none, PS_STAND, false);
+    anim().AddAnim(eAnimMiscAction_00, "stand_run_fwd_", 0, &velocity_run, PS_STAND, false);
     anim().AddAnim(eAnimSteal, "stand_steal_", -1, &velocity_steal, PS_STAND);
     anim().AddAnim(eAnimCheckCorpse, "stand_check_corpse_", -1, &velocity_none, PS_STAND);
     anim().AddAnim(eAnimDie, "stand_die_", -1, &velocity_none, PS_STAND);
@@ -468,6 +471,9 @@ void CController::UpdateCL()
 void CController::shedule_Update(u32 dt)
 {
     inherited::shedule_Update(dt);
+    // Player abilities own all attacks, including while the controller's body waits for its host.
+    if (mutant_evolution::possessed(*this))
+        return;
 
     if (g_Alive())
     {

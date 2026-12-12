@@ -18,6 +18,7 @@
 #include "xrAICore/Navigation/ai_object_location.h"
 #include "xrAICore/Navigation/level_graph.h"
 #include "Level.h"
+#include "MutantEvolution.h"
 #include "script_game_object.h"
 #include "ai_space.h"
 #include "xrEngine/profiler.h"
@@ -157,6 +158,13 @@ bool CEnemyManager::useful(const CEntityAlive* entity_alive) const
 
     {
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerEnemyUsefulCallback);
+        // A controlled fighter is a combat target even if their former job ignored combat.
+        // Visibility and navigable position were checked above, before this exception.
+        if (m_stalker)
+            if (const auto* stalker = smart_cast<const CAI_Stalker*>(entity_alive))
+                if (mutant_evolution::controlled_stalker(*stalker))
+                    return true;
+
         // The Lua callback of the NPC first, then the enemy filters of the plugins (Plugin API group callbacks);
         // the combined answer is what the cache keeps.
         const bool native_filters = gw::addons::callbacks::HasEnemyFilters();
@@ -265,6 +273,10 @@ float CEnemyManager::evaluate(const CEntityAlive* object) const
 bool CEnemyManager::expedient(const CEntityAlive* object) const
 {
     NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerEnemyExpedient);
+
+    // Do not dismiss the player as ordinary low-threat wildlife.
+    if (m_stalker && mutant_evolution::possessed_rat(*object))
+        return true;
 
     ai().ef_storage().non_alife().member() = m_object;
     VERIFY(ai().ef_storage().non_alife().member());
@@ -523,6 +535,70 @@ void CEnemyManager::try_change_enemy()
     {
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerEnemyProcessWounded);
         process_wounded(only_wounded);
+    }
+
+    if (m_stalker && previous_selected && mutant_evolution::prepared())
+    {
+        const auto& vision = m_object->memory().visual();
+        const auto* actor = smart_cast<const CActor*>(previous_selected);
+        const auto* monster = smart_cast<const CCustomMonster*>(previous_selected);
+        const bool tracking_anchor = actor && mutant_evolution::anchor(*actor);
+        if (tracking_anchor || (monster && mutant_evolution::possessed(*monster)))
+        {
+            const bool player_visible = !tracking_anchor && vision.visible_right_now(previous_selected);
+            const float player_distance_sq = m_object->Position().distance_to_sqr(previous_selected->Position());
+            constexpr float nearby_threat_distance_sq = 6.f * 6.f;
+            constexpr u32 recent_hit_ms = 2500;
+            const auto& recent_hit = m_object->memory().hit();
+            const auto is_visible_enemy = [&](const CEntityAlive* candidate)
+            {
+                return candidate && candidate != previous_selected && vision.visible_right_now(candidate) && useful(candidate);
+            };
+
+            const CEntityAlive* visible_enemy = nullptr;
+            if (recent_hit.last_hit_time() > m_last_enemy_change &&
+                Device.dwTimeGlobal - recent_hit.last_hit_time() <= recent_hit_ms)
+            {
+                const auto* attacker = smart_cast<const CEntityAlive*>(Level().Objects.net_Find(recent_hit.last_hit_object_id()));
+                if (attacker && m_object->Position().distance_to_sqr(attacker->Position()) <= nearby_threat_distance_sq &&
+                    is_visible_enemy(attacker))
+                    visible_enemy = attacker;
+            }
+
+            if (!visible_enemy && vision.has_objects())
+            {
+                float best_score = flt_max;
+                // Squad assignment and the normal memory budget must not hide a threat right in front of this NPC.
+                for (const auto& memory : vision.objects())
+                {
+                    if (!memory.m_enabled)
+                        continue;
+                    const auto* candidate = smart_cast<const CEntityAlive*>(memory.m_object);
+                    if (!candidate || candidate == previous_selected)
+                        continue;
+                    const float distance_sq = m_object->Position().distance_to_sqr(candidate->Position());
+                    if (player_visible && (distance_sq > nearby_threat_distance_sq || distance_sq + 4.f >= player_distance_sq))
+                        continue;
+                    if (!is_visible_enemy(candidate))
+                        continue;
+                    const float score = do_evaluate(candidate);
+                    if (score < best_score)
+                    {
+                        visible_enemy = candidate;
+                        best_score = score;
+                    }
+                }
+            }
+
+            if (visible_enemy || tracking_anchor)
+            {
+                m_selected = visible_enemy;
+                m_last_enemy_change = Device.dwTimeGlobal;
+                clear_useful_callback_cache();
+                m_object->on_enemy_change(previous_selected);
+                return;
+            }
+        }
     }
 
     bool should_update = false;

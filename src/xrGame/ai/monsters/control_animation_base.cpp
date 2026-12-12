@@ -1,5 +1,6 @@
 #include "StdAfx.h"
 #include "control_animation_base.h"
+#include "MutantEvolution.h"
 #include "control_direction_base.h"
 #include "control_movement_base.h"
 #include "basemonster/base_monster.h"
@@ -130,6 +131,8 @@ bool CControlAnimationBase::get_animation_info(EMotionAnim anim, u32 index, Moti
     }
 
     motion = animated->ID_Cycle_Safe(animation_name_buffer);
+    if (!motion.valid())
+        return false;
 
     length = animated->get_animation_length(motion);
     return true;
@@ -607,6 +610,8 @@ void CControlAnimationBase::set_animation_speed()
 
 void CControlAnimationBase::check_hit(MotionID motion, float time_perc)
 {
+    if (mutant_evolution::possessed(*m_object))
+        return;
     if (!m_object->EnemyMan.get_enemy())
         return;
     const CEntityAlive* enemy = m_object->EnemyMan.get_enemy();

@@ -1,5 +1,6 @@
 #include "StdAfx.h"
 #include "MainMenu.h"
+#include "xrScriptEngine/script_engine.hpp"
 #include "ui/UIDialogWnd.h"
 #include "ui/UIMessageBoxEx.h"
 #include "xrEngine/XR_IOConsole.h"
@@ -326,6 +327,8 @@ CMainMenu::CMainMenu()
 CMainMenu::~CMainMenu()
 {
     Device.seqFrame.Remove(this);
+    if (m_Flags.test(flGameSaveScreenshot) && !IsActive())
+        Device.seqRender.Remove(this);
 
     xr_delete(g_btnHint);
     xr_delete(g_statHint);
@@ -362,7 +365,11 @@ void CMainMenu::Activate(bool bActivate)
     if (bActivate)
     {
         b_shniaganeed_pp = true;
+        if (b_is_single)
+            m_Flags.set(flRestorePauseStr, bShowPauseString);
         Device.Pause(TRUE, FALSE, TRUE, "mm_activate1");
+        if (b_is_single)
+            bShowPauseString = FALSE;
         m_Flags.set(flActive | flNeedChangeCapture, TRUE);
 
         m_Flags.set(flRestoreCursor, GetUICursor().IsVisible());
@@ -379,10 +386,9 @@ void CMainMenu::Activate(bool bActivate)
 
         if (b_is_single)
         {
-            m_Flags.set(flRestorePauseStr, bShowPauseString);
-            bShowPauseString = FALSE;
             if (!m_Flags.test(flRestorePause))
                 Device.Pause(TRUE, TRUE, FALSE, "mm_activate2");
+            bShowPauseString = FALSE;
         }
 
         if (g_pGameLevel)
@@ -391,7 +397,12 @@ void CMainMenu::Activate(bool bActivate)
             {
                 Device.seqFrame.Remove(g_pGameLevel);
             }
-            Device.seqRender.Remove(g_pGameLevel);
+            // Keep the level for one paused render. Its final color and HUD are copied
+            // before this menu renders, then normal menu-only rendering resumes.
+            m_pause_capture_pending = b_is_single;
+            m_pause_frame_captured = false;
+            if (!m_pause_capture_pending)
+                Device.seqRender.Remove(g_pGameLevel);
             CCameraManager::ResetPP();
         };
         Device.seqRender.Add(this, 4); // 1-console 2-cursor 3-tutorial
@@ -401,6 +412,7 @@ void CMainMenu::Activate(bool bActivate)
     }
     else
     {
+        GEnv.Render->ReleasePauseFrame();
         m_deactivated_frame = Device.dwFrame;
         m_Flags.set(flActive, FALSE);
         m_Flags.set(flNeedChangeCapture, TRUE);
@@ -425,8 +437,11 @@ void CMainMenu::Activate(bool bActivate)
             {
                 Device.seqFrame.Add(g_pGameLevel);
             }
-            Device.seqRender.Add(g_pGameLevel);
+            if (!m_pause_capture_pending)
+                Device.seqRender.Add(g_pGameLevel);
         };
+        m_pause_capture_pending = false;
+        m_pause_frame_captured = false;
         if (m_Flags.test(flRestoreConsole))
             Console->Show();
 
@@ -526,7 +541,10 @@ void CMainMenu::RestartScripts(const std::function<void()>& before_rebuild)
 }
 
 bool CMainMenu::IsActive() const { return m_Flags.test(flActive); }
-bool CMainMenu::CanSkipSceneRendering() { return IsActive() && !m_Flags.test(flGameSaveScreenshot); }
+bool CMainMenu::CanSkipSceneRendering()
+{
+    return IsActive() && !m_pause_capture_pending && !m_Flags.test(flGameSaveScreenshot);
+}
 
 void CMainMenu::IR_OnActivate()
 {
@@ -686,16 +704,51 @@ void CMainMenu::IR_OnControllerHold(int dik, const ControllerAxisState& state)
     CDialogHolder::IR_UIOnControllerHold(dik, state);
 }
 
-bool CMainMenu::OnRenderPPUI_query() { return IsActive() && !m_Flags.test(flGameSaveScreenshot) && b_shniaganeed_pp; }
+namespace
+{
+bool dossier_blur_active()
+{
+    float minimum{}, maximum{};
+    return Console && Console->GetFloat("gw_load_modal_blur", minimum, maximum) > 0.f;
+}
+void dossier_render_callback(pcstr name)
+{
+    luabind::functor<void> callback;
+    if (GEnv.ScriptEngine && GEnv.ScriptEngine->functor(name, callback)) callback();
+}
+}
+bool CMainMenu::OnRenderPPUI_query()
+{
+    return IsActive() && !m_Flags.test(flGameSaveScreenshot) && (b_shniaganeed_pp || dossier_blur_active());
+}
 
 void CMainMenu::OnRender()
 {
     ZoneScoped;
 
-    if (m_Flags.test(flGameSaveScreenshot))
+    if (m_pause_capture_pending && !m_pause_frame_captured)
+        m_pause_frame_captured = GEnv.Render->CapturePauseFrame();
+
+    // Capture the gameplay render target before drawing the menu in the same frame.
+    if (m_Flags.test(flGameSaveScreenshot) && !m_saveScreenshotCaptured && Device.dwFrame >= m_screenshotFrame)
+    {
+        GEnv.Render->Screenshot(IRender::SM_FOR_GAMESAVE, m_screenshot_name);
+        m_saveScreenshotCaptured = true;
+    }
+
+    // During a gameplay save this callback is registered only to capture the preview.
+    if (!IsActive())
         return;
 
+    const bool blur_modal = IsActive() && dossier_blur_active();
+    // Only the underlying dialog enters the offscreen UI target; the modal stays sharp.
+    if (blur_modal) dossier_render_callback("ui_load_dialog.dossier_before_render");
     GEnv.Render->RenderMenu();
+    if (blur_modal)
+    {
+        dossier_render_callback("ui_load_dialog.dossier_after_render");
+        UI().RenderFont();
+    }
     if (!OnRenderPPUI_query())
     {
         DoRenderDialogs();
@@ -706,9 +759,6 @@ void CMainMenu::OnRender()
 void CMainMenu::OnRenderPPUI_main()
 {
     if (!IsActive())
-        return;
-
-    if (m_Flags.test(flGameSaveScreenshot))
         return;
 
     UI().pp_start();
@@ -725,9 +775,6 @@ void CMainMenu::OnRenderPPUI_main()
 void CMainMenu::OnRenderPPUI_PP()
 {
     if (!IsActive())
-        return;
-
-    if (m_Flags.test(flGameSaveScreenshot))
         return;
 
     UI().pp_start();
@@ -759,11 +806,22 @@ void CMainMenu::OnFrame()
     }
     CDialogHolder::OnFrame();
 
+    if (m_pause_capture_pending && m_pause_frame_captured)
+    {
+        if (g_pGameLevel)
+            Device.seqRender.Remove(g_pGameLevel);
+        m_pause_capture_pending = false;
+    }
+
     // screenshot stuff
-    if (m_Flags.test(flGameSaveScreenshot) && Device.dwFrame > m_screenshotFrame)
+    if (m_Flags.test(flGameSaveScreenshot) && m_saveScreenshotCaptured)
     {
         m_Flags.set(flGameSaveScreenshot, FALSE);
-        GEnv.Render->Screenshot(IRender::SM_FOR_GAMESAVE, m_screenshot_name);
+        m_saveScreenshotCaptured = false;
+
+        // The inactive menu was registered temporarily by Screenshot().
+        if (!IsActive())
+            Device.seqRender.Remove(this);
 
         if (g_pGameLevel && m_Flags.test(flActive))
         {
@@ -809,7 +867,13 @@ void CMainMenu::Screenshot(IRender::ScreenshotMode mode, LPCSTR name)
     }
     else
     {
+        // F5 saves while the menu is closed. Without a temporary render callback,
+        // OnRender() cannot finish the capture and Activate() remains blocked.
+        if (!IsActive() && !m_Flags.test(flGameSaveScreenshot))
+            Device.seqRender.Add(this, 4);
+
         m_Flags.set(flGameSaveScreenshot, TRUE);
+        m_saveScreenshotCaptured = false;
         xr_strcpy(m_screenshot_name, name);
         if (g_pGameLevel && m_Flags.test(flActive))
         {
@@ -935,7 +999,13 @@ void CMainMenu::SetNeedVidRestart() { m_Flags.set(flNeedVidRestart, TRUE); }
 void CMainMenu::OnDeviceReset()
 {
     if (IsActive() && g_pGameLevel)
+    {
         SetNeedVidRestart();
+        if (!m_pause_capture_pending)
+            Device.seqRender.Add(g_pGameLevel);
+        m_pause_capture_pending = true;
+        m_pause_frame_captured = false;
+    }
 }
 
 void CMainMenu::OnUIReset()

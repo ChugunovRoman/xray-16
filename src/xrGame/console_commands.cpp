@@ -1,6 +1,8 @@
 #include "pch_script.h"
+#include "MutantEvolution.h"
 
 int g_bodycamSession=0; // Kept through level teardown; updated by the session save option.
+int g_aureliusHud=0; // Session HUD selection; never persisted as a renderer setting.
 #include "xrEngine/XR_IOConsole.h"
 #include "xrEngine/xr_ioc_cmd.h"
 #include "xrEngine/CustomHUD.h"
@@ -1172,6 +1174,9 @@ public:
     CCC_ALifeSave(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = true; };
     virtual void Execute(LPCSTR args)
     {
+        if (mutant_evolution::prepared())
+            return;
+
 #if 0
         if (!Level().autosave_manager().ready_for_autosave()) {
             Msg		("! Cannot save the game right now!");
@@ -1271,6 +1276,9 @@ public:
     CCC_ALifeLoadFrom(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = true; };
     virtual void Execute(LPCSTR args)
     {
+        if (mutant_evolution::prepared())
+            return;
+
         string_path saved_game;
         strncpy_s(saved_game, sizeof(saved_game), args, MAX_PATH - 1);
 
@@ -4196,6 +4204,7 @@ void CCC_RegisterCommands()
     CMD4(CCC_IntegerNotSaved, "g_bodycam_session", &g_bodycamSession, 0, 1);
     CMD4(CCC_IntegerNotSaved, "g_bodycam_sms", &gw_bodycam_motion::sms_visible(), 0, 1);
     CMD4(CCC_IntegerNotSaved, "g_bodycam_hud_only", &gw_bodycam_motion::hud_only(), 0, 1);
+    CMD4(CCC_IntegerNotSaved, "g_aurelius_hud", &g_aureliusHud, 0, 1);
     CMD3(CCC_GodMode, "g_god", &psActorFlags, AF_GODMODE);
     CMD3(CCC_Mask, "g_unlimitedammo", &psActorFlags, AF_UNLIMITEDAMMO);
     CMD1(CCC_TuneAttachableItem, "dbg_adjust_attachable_item");

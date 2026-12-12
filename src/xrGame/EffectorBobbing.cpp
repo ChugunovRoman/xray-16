@@ -2,6 +2,7 @@
 #include "EffectorBobbing.h"
 
 #include "Actor.h"
+#include "MutantEvolution.h"
 #include "actor_defs.h"
 
 #define BOBBING_SECT "bobbing_effector"
@@ -40,6 +41,13 @@ void CEffectorBobbing::SetState(u32 mstate, bool limping, bool ZoomMode)
 
 bool CEffectorBobbing::ProcessCam(SCamEffectorInfo& info)
 {
+    if (g_actor && mutant_evolution::anchor(*g_actor))
+    {
+        // The invisible actor's last walking state must not affect the possessed camera.
+        dwMState = 0;
+        fReminderFactor = 0.f;
+        return true;
+    }
     fTime += Device.fTimeDelta;
     if (dwMState & ACTOR_DEFS::mcAnyMove)
     {

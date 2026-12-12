@@ -43,6 +43,9 @@ void CChimera::Load(LPCSTR section)
     m_velocity_jump_start.Load(section, "Velocity_JumpStart");
 
     anim().AddAnim(eAnimStandIdle, "stand_idle_", -1, &velocity_none, PS_STAND);
+    // Player idling uses the quiet standing pose. The longer fidget is scheduled separately.
+    anim().AddAnim(eAnimMiscAction_00, "stand_agressive_idle_", 0, &velocity_none, PS_STAND);
+    anim().AddAnim(eAnimMiscAction_01, "stand_idle_", 1, &velocity_none, PS_STAND);
 
     //@
 
@@ -122,6 +125,8 @@ EAction CChimera::CustomVelocityIndex2Action(u32 velocity_index)
 void CChimera::reinit()
 {
     inherited::reinit();
+    m_player_idle_started = m_player_gesture_started = m_player_gesture_duration = 0;
+    m_player_next_gesture = 18000;
 
     move().load_velocity(cNameSect().c_str(), "Velocity_JumpGround", MonsterMovement::eChimeraVelocityParameterJumpGround);
 
@@ -130,6 +135,40 @@ void CChimera::reinit()
         "jump_attack_1", "jump_attack_2",
         u32(-1), // MonsterMovement::eVelocityParameterRunNormal,
         MonsterMovement::eChimeraVelocityParameterJumpGround, 0);
+}
+
+EMotionAnim CChimera::player_animation(EAction action)
+{
+    const u32 now = Device.dwTimeGlobal;
+    if (action != ACT_STAND_IDLE)
+    {
+        m_player_idle_started = m_player_gesture_started = 0;
+        m_player_next_gesture = 18000;
+        switch (action)
+        {
+        case ACT_WALK_FWD: return eAnimWalkFwd;
+        case ACT_RUN: return eAnimRun;
+        case ACT_ATTACK: return eAnimUpperAttack;
+        case ACT_EAT: return eAnimEat;
+        default: return eAnimMiscAction_00;
+        }
+    }
+    if (!m_player_idle_started)
+        m_player_idle_started = now;
+    if (m_player_gesture_started)
+    {
+        if (now - m_player_gesture_started < m_player_gesture_duration)
+            return eAnimMiscAction_01;
+        m_player_gesture_started = 0;
+        m_player_next_gesture = now - m_player_idle_started + Random.randI(25000, 40001);
+    }
+    if (now - m_player_idle_started >= m_player_next_gesture)
+    {
+        m_player_gesture_started = now;
+        m_player_gesture_duration = u32(anim().get_animation_length(eAnimMiscAction_01, 1) * 1000.f);
+        return eAnimMiscAction_01;
+    }
+    return eAnimMiscAction_00;
 }
 
 void CChimera::CheckSpecParams(u32 spec_params)

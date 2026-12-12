@@ -28,6 +28,7 @@
 #include "InfoPortion.h"
 #include "Inventory.h"
 #include "CustomDetector.h"
+#include "MutantEvolution.h"
 #include "ai/monsters/basemonster/base_monster.h"
 #include "ai/trader/ai_trader.h"
 
@@ -115,6 +116,9 @@ void CActor::AddGameTask(const CInfoPortion* info_portion) const
 
 void CActor::AddGameNews(GAME_NEWS_DATA&& news_data)
 {
+    if (mutant_evolution::prepared())
+        return;
+
     // news_on_before_show (engine gaps P30): a subscriber may drop the news - not shown, not kept in the PDA log
     if (!gw::addons::objevents::NewsBeforeShow(news_data.news_caption.c_str(), news_data.news_text.c_str(),
             news_data.texture_name.c_str(), news_data.show_time, news_data.m_type))
@@ -268,10 +272,13 @@ void CActor::NewPdaContact(CInventoryOwner* pInvOwner)
     if (!IsGameTypeSingle())
         return;
 
-    auto entityAlive = smart_cast<CEntityAlive*>(pInvOwner);
-    const bool isAlive = !!entityAlive->g_Alive();
-    const bool isMonster = entityAlive->cast_base_monster(); // no sound for monsters
-    CurrentGameUI()->UIMainIngameWnd->AnimateContacts(isAlive && !isMonster);
+    if (!mutant_evolution::prepared())
+    {
+        auto entityAlive = smart_cast<CEntityAlive*>(pInvOwner);
+        const bool isAlive = !!entityAlive->g_Alive();
+        const bool isMonster = entityAlive->cast_base_monster(); // no sound for monsters
+        CurrentGameUI()->UIMainIngameWnd->AnimateContacts(isAlive && !isMonster);
+    }
 
     Level().MapManager().AddRelationLocation(pInvOwner);
 }
@@ -292,6 +299,9 @@ void CActor::LostPdaContact(CInventoryOwner* pInvOwner)
 
 void CActor::AddGameNews_deffered(GAME_NEWS_DATA&& news_data, u32 delay)
 {
+    if (mutant_evolution::prepared())
+        return;
+
     m_defferedMessages.emplace_back(SDefNewsMsg{ std::move(news_data), Device.dwTimeGlobal + delay });
     std::sort(m_defferedMessages.begin(), m_defferedMessages.end());
 }

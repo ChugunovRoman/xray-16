@@ -95,6 +95,9 @@ void CPda::feel_touch_new(IGameObject* O)
 
 void CPda::feel_touch_delete(IGameObject* O)
 {
+    // Feel::Touch calls this before a released object is freed. The UI can read
+    // the derived cache before the next scheduled PDA refresh, even without an owner.
+    m_active_contacts.erase(std::remove(m_active_contacts.begin(), m_active_contacts.end(), O), m_active_contacts.end());
     if (!H_Parent())
         return;
     if (CInventoryOwner* pLostContactInvOwner = smart_cast<CInventoryOwner*>(O))
@@ -160,6 +163,18 @@ CInventoryOwner* CPda::GetOriginalOwner()
     CInventoryOwner* pInvOwner = smart_cast<CInventoryOwner*>(pObject);
 
     return pInvOwner;
+}
+
+void CPda::AureliusContacts(const CEntityAlive* actor, u32& alive, u32& enemies) const
+{
+    alive = enemies = 0;
+    // Reuse the PDA radius/model; contacts can die between scheduled PDA updates.
+    for (auto* object : m_active_contacts)
+        if (const auto* entity = smart_cast<const CEntityAlive*>(object); entity && entity != actor && entity->g_Alive())
+        {
+            ++alive;
+            if (entity->is_relation_enemy(actor)) ++enemies;
+        }
 }
 
 void CPda::ActivePDAContacts(xr_vector<CPda*>& res)

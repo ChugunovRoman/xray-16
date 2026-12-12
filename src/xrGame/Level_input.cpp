@@ -8,6 +8,7 @@
 #include "xrAICore/Navigation/level_graph.h"
 #include "xrEngine/FDemoRecord.h"
 #include "Level.h"
+#include "MutantEvolution.h"
 #include "xrEngine/xr_level_controller.h"
 #include "game_cl_base.h"
 #include "stalker_movement_manager_smart_cover.h"
@@ -108,6 +109,9 @@ void CLevel::IR_OnMouseMove(int dx, int dy)
             return;
     }
 
+    if (mutant_evolution::mouse(dx, dy))
+        return;
+
     if (CURRENT_ENTITY())
     {
         IInputReceiver* IR = smart_cast<IInputReceiver*>(smart_cast<CGameObject*>(CURRENT_ENTITY()));
@@ -128,6 +132,14 @@ extern float g_separate_radius;
 #include "xrScriptEngine/script_engine.hpp"
 #include "ai_space.h"
 
+static EGameActions evolution_input_action(int key, EGameActions ordinary)
+{
+    if (!g_actor || !mutant_evolution::anchor(*g_actor))
+        return ordinary;
+    const auto action = GetBindedAction(key, EKeyContext::Evolution);
+    return action != kNOTBINDED ? action : ordinary;
+}
+
 void CLevel::IR_OnKeyboardPress(int key)
 {
     ZoneScopedN("CLevel::IR_OnKeyboardPress");
@@ -138,7 +150,7 @@ void CLevel::IR_OnKeyboardPress(int key)
 
     bool b_ui_exist = !!CurrentGameUI();
 
-    EGameActions _curr = GetBindedAction(key);
+    EGameActions _curr = evolution_input_action(key, GetBindedAction(key));
 
     /* avo: script callback */
     if (!g_bDisableAllInput && g_actor)
@@ -234,6 +246,9 @@ void CLevel::IR_OnKeyboardPress(int key)
         if (Device.Paused() && !IsDemoPlay())
             return;
     }
+
+    if (mutant_evolution::key_press(_curr))
+        return;
 
     {
         ZoneScopedN("CLevel::IR_OnKeyboardPress/game_cl_OnKeyboardPress");
@@ -496,6 +511,7 @@ void CLevel::IR_OnKeyboardPress(int key)
 
 void CLevel::IR_OnKeyboardRelease(int key)
 {
+    const bool evolution_input = mutant_evolution::key_release(evolution_input_action(key, GetBindedAction(key)));
     if (!bReady || g_bDisableAllInput)
         return;
 
@@ -507,6 +523,8 @@ void CLevel::IR_OnKeyboardRelease(int key)
     }
 
     if (CurrentGameUI() && CurrentGameUI()->IR_UIOnKeyboardRelease(key))
+        return;
+    if (evolution_input)
         return;
     if (game && game->OnKeyboardRelease(GetBindedAction(key)))
         return;
@@ -570,6 +588,8 @@ void CLevel::IR_OnKeyboardHold(int key)
 
     if (CurrentGameUI() && CurrentGameUI()->IR_UIOnKeyboardHold(key))
         return;
+    if (mutant_evolution::key_hold(evolution_input_action(key, GetBindedAction(key))))
+        return;
 
 #ifndef MASTER_GOLD
     if (!psActorFlags.test(AF_NO_CLIP))
@@ -630,6 +650,10 @@ void CLevel::IR_OnControllerPress(int key, const ControllerAxisState& state)
         if (Device.Paused() && !IsDemoPlay())
             return;
     }
+
+    const auto action = evolution_input_action(key, kNOTBINDED);
+    if (action != kNOTBINDED && mutant_evolution::key_press(action))
+        return;
 
     if (CURRENT_ENTITY())
     {

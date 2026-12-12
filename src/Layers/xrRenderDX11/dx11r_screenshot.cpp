@@ -4,13 +4,74 @@
 
 #include "xrCore/Media/Image.hpp"
 #include "xrEngine/xrImage_Resampler.h"
+#include "Layers/xrRender/ResourceManager.h"
 
 #include <DirectXTex.h>
 #include <wincodec.h>
 
 namespace xray::render::RENDER_NAMESPACE
 {
-#define GAMESAVE_SIZE 128
+namespace
+{
+constexpr size_t GAMESAVE_WIDTH = 1280;
+constexpr size_t GAMESAVE_HEIGHT = 720;
+
+HRESULT prepare_save_preview(const DirectX::Image& source, DirectX::ScratchImage& output)
+{
+    // Crop the actual framebuffer before its only resize. Integer 16:9 dimensions
+    // preserve geometry on 4:3 and ultrawide displays as well as native 16:9.
+    const size_t units = _min(source.width / 16, source.height / 9);
+    if (!units)
+        return E_INVALIDARG;
+    const size_t width = units * 16;
+    const size_t height = units * 9;
+    DirectX::ScratchImage cropped;
+    auto hr = cropped.Initialize2D(source.format, width, height, 1, 1);
+    if (FAILED(hr))
+        return hr;
+    hr = DirectX::CopyRectangle(source,
+        DirectX::Rect((source.width - width) / 2, (source.height - height) / 2, width, height),
+        *cropped.GetImage(0, 0, 0), DirectX::TEX_FILTER_DEFAULT, 0, 0);
+    if (FAILED(hr))
+        return hr;
+    DirectX::ScratchImage resized;
+    hr = DirectX::Resize(*cropped.GetImage(0, 0, 0), GAMESAVE_WIDTH, GAMESAVE_HEIGHT,
+        DirectX::TEX_FILTER_FANT, resized);
+    if (FAILED(hr))
+        return hr;
+    // Lossless legacy DDS has no BC1 blocks, DX10-only formats or lower mips.
+    if (resized.GetMetadata().format == DXGI_FORMAT_B8G8R8A8_UNORM)
+        output = std::move(resized);
+    else
+    {
+        hr = DirectX::Convert(*resized.GetImage(0, 0, 0), DXGI_FORMAT_B8G8R8A8_UNORM,
+            DirectX::TEX_FILTER_DEFAULT, 0.f, output);
+        if (FAILED(hr))
+            return hr;
+    }
+    const auto* pixels = output.GetImage(0, 0, 0);
+    for (size_t y = 0; y < pixels->height; ++y)
+        for (size_t x = 0; x < pixels->width; ++x)
+            pixels->pixels[y * pixels->rowPitch + x * 4 + 3] = 255;
+    return S_OK;
+}
+
+void invalidate_save_preview(pcstr path)
+{
+    xr_string texture(path);
+    const size_t separator = texture.find_last_of("\\/");
+    if (separator != xr_string::npos)
+        texture.erase(0, separator + 1);
+    // Rewritten quick/autosaves may still be held by another cached dialog.
+    // Do not create or load a texture that has never been displayed.
+    if (RImplementation.Resources->_TextureRegistered(texture.c_str()))
+    {
+        ref_texture cached;
+        cached.create(texture.c_str());
+        cached->Unload(); // Also synchronizes and detaches pending async loads.
+    }
+}
+}
 
 void CRender::Screenshot(ScreenshotMode mode /*= SM_NORMAL*/, pcstr name /*= nullptr*/)
 {
@@ -37,31 +98,31 @@ void CRender::Screenshot(ScreenshotMode mode /*= SM_NORMAL*/, pcstr name /*= nul
     {
     case IRender::SM_FOR_GAMESAVE:
     {
-        // resize
-        DirectX::ScratchImage resized;
-        auto hr = Resize(*image.GetImage(0, 0, 0), GAMESAVE_SIZE, GAMESAVE_SIZE,
-            DirectX::TEX_FILTER_BOX, resized);
+        DirectX::ScratchImage preview;
+        auto hr = prepare_save_preview(*image.GetImage(0, 0, 0), preview);
         if (FAILED(hr))
-            goto _end_;
-
-        // compress
-        DirectX::ScratchImage compressed;
-        hr = Compress(*resized.GetImage(0, 0, 0), DXGI_FORMAT_BC1_UNORM,
-            DirectX::TEX_COMPRESS_DEFAULT | DirectX::TEX_COMPRESS_PARALLEL, 0.0f, compressed);
-        if (FAILED(hr))
-            goto _end_;
+        {
+            Msg("! Failed to prepare save preview: 0x%08x", u32(hr));
+            break;
+        }
 
         // save (logical & physical)
         DirectX::Blob saved;
-        hr = SaveToDDSMemory(*compressed.GetImage(0, 0, 0), DirectX::DDS_FLAGS_FORCE_DX9_LEGACY, saved);
+        hr = SaveToDDSMemory(*preview.GetImage(0, 0, 0), DirectX::DDS_FLAGS_FORCE_DX9_LEGACY, saved);
         if (FAILED(hr))
-            goto _end_;
+        {
+            Msg("! Failed to encode save preview: 0x%08x", u32(hr));
+            break;
+        }
 
         if (IWriter* fs = FS.w_open(name))
         {
             fs->w(saved.GetBufferPointer(), saved.GetBufferSize());
             FS.w_close(fs);
+            invalidate_save_preview(name);
         }
+        else
+            Msg("! Failed to write save preview: %s", name);
         break;
     }
     case IRender::SM_NORMAL:

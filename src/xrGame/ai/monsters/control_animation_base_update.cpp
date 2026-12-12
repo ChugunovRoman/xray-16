@@ -1,5 +1,8 @@
 #include "StdAfx.h"
 #include "control_animation_base.h"
+#include "MutantEvolution.h"
+#include "ai/monsters/controller/controller.h"
+#include "ai/monsters/chimera/chimera.h"
 #include "control_direction_base.h"
 #include "control_movement_base.h"
 #include "basemonster/base_monster.h"
@@ -70,7 +73,12 @@ void CControlAnimationBase::update_frame()
 void CControlAnimationBase::update()
 {
     if (m_state_attack)
-        return;
+    {
+        if (!mutant_evolution::possessed(*m_object) || !smart_cast<CChimera*>(m_object))
+            return;
+        // Possession can begin while the AI's old stand_idle_ attack is still latched.
+        m_state_attack = false;
+    }
 
     // Установка Yaw
     if (m_object->control().path_builder().is_moving_on_path() && m_object->path().enabled())
@@ -138,6 +146,15 @@ void CControlAnimationBase::set_override_animation(pcstr name)
 // Out:	установить анимацию в cur_anim_info().motion
 void CControlAnimationBase::SelectAnimation()
 {
+    const bool possessed = mutant_evolution::possessed(*m_object);
+    if (possessed)
+        if (auto* chimera = smart_cast<CChimera*>(m_object))
+        {
+            // Resolve player actions before the generic attack latch can select an idle clip.
+            const auto motion = chimera->player_animation(m_tAction);
+            SetCurAnim(m_override_animation != eAnimUndefined ? m_override_animation : motion);
+            return;
+        }
     // Lain: added
     if (m_override_animation != eAnimUndefined)
     {
@@ -146,6 +163,11 @@ void CControlAnimationBase::SelectAnimation()
     }
 
     EAction action = m_tAction;
+    if (possessed && action == ACT_RUN && smart_cast<CController*>(m_object))
+    {
+        SetCurAnim(eAnimMiscAction_00);
+        return;
+    }
 
     if (m_object->control().path_builder().is_moving_on_path() && m_object->path().enabled())
     {
@@ -160,8 +182,11 @@ void CControlAnimationBase::SelectAnimation()
         if (CheckTransition(prev_motion, cur_anim_info().get_motion()))
             return;
 
-    CheckReplacedAnim();
-    SetTurnAnimation();
+    if (!possessed)
+    {
+        CheckReplacedAnim();
+        SetTurnAnimation();
+    }
 }
 
 #define MOVE_TURN_ANGLE deg(30)
@@ -199,6 +224,22 @@ void CControlAnimationBase::SetTurnAnimation()
 //		установить скорость анимации в соответствие с физ скоростью
 void CControlAnimationBase::SelectVelocities()
 {
+    const auto motion = cur_anim_info().get_motion();
+    if (motion == eAnimWalkFwd || motion == eAnimRun ||
+        (motion == eAnimMiscAction_00 && smart_cast<CController*>(m_object)))
+    {
+        const float speed = mutant_evolution::locomotion_speed(*m_object);
+        if (speed >= 0.f)
+        {
+            // Player locomotion keeps its selected gait and only adjusts playback speed.
+            const float gait_speed = std::max(.1f, _abs(m_anim_storage[motion]->velocity.velocity.linear));
+            const float factor = std::clamp(speed / gait_speed, .08f, 2.f);
+            cur_anim_info().speed._set_target(GetAnimSpeed(motion) * factor);
+            set_animation_speed();
+            return;
+        }
+    }
+
     // получить скорости движения по пути
     bool b_moving = m_object->control().path_builder().is_moving_on_path();
     SMotionVel path_vel;

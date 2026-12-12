@@ -60,6 +60,7 @@ public:
     void ShowZoneMap(bool status);
     void DrawZoneMap();
     void UpdateZoneMap();
+    CUIZoneMap* ZoneMap() { return UIZoneMap; }
 
     void DrawMainIndicatorsForInventory();
 

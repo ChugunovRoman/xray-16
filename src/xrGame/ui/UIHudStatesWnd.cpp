@@ -973,6 +973,17 @@ void CUIHudStatesWnd::EnableFakeIndicators(bool enable) { m_fake_indicators_upda
 
 void CUIHudStatesWnd::Draw()
 {
+    if (aurelius_hud_active() && !gw_bodycam_motion::hud_active())
+    {
+        CUIWindow* replaced[]={m_back,m_back_v,m_static_health,m_static_armor,m_static_weapon,
+            m_ui_health_bar,m_ui_armor_bar,m_ui_stamina_bar,m_ui_weapon_cur_ammo,m_ui_weapon_fmj_ammo,
+            m_ui_weapon_ap_ammo,m_ui_weapon_third_ammo,m_fire_mode,m_ui_weapon_sign_ammo,m_ui_weapon_icon};
+        bool shown[std::size(replaced)]{};
+        for(size_t i=0;i<std::size(replaced);++i) if(replaced[i]) {shown[i]=replaced[i]->IsShown();replaced[i]->Show(false);}
+        inherited::Draw();
+        for(size_t i=0;i<std::size(replaced);++i) if(replaced[i]) replaced[i]->Show(shown[i]);
+        return;
+    }
     if (!gw_bodycam_motion::hud_active())
     {
         inherited::Draw();

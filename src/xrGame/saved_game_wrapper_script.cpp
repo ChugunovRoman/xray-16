@@ -21,6 +21,232 @@
 #include "alife_simulator.h"
 #include "alife_object_registry.h"
 #include "xrCore/ContentPatches.h"
+#include "xrCore/Compression/lzo_compressor.h"
+#include "date_time.h"
+#include "xrNetServer/NET_Messages.h"
+#include "xrAICore/Navigation/game_graph.h"
+
+namespace
+{
+// Metadata is read without creating server entities or invoking assert-based save deserializers.
+struct DossierReader
+{
+    const u8* data{};
+    size_t size{}, pos{};
+    template <class T> bool read(T& out)
+    {
+        if (pos > size || sizeof(T) > size - pos) return false;
+        memcpy(&out, data + pos, sizeof(T)); pos += sizeof(T); return true;
+    }
+    bool skip(size_t n) { if (pos > size || n > size - pos) return false; pos += n; return true; }
+    bool string(xr_string& out, size_t limit)
+    {
+        if (pos > size) return false;
+        const auto* end = static_cast<const u8*>(memchr(data + pos, 0, size - pos));
+        if (!end || size_t(end - data - pos) > limit) return false;
+        out.assign(reinterpret_cast<const char*>(data + pos), size_t(end - data - pos));
+        pos = size_t(end - data) + 1; return true;
+    }
+};
+
+// Only bounded header/vertex reads are needed, even for an older save without the data bus.
+xr_string dossier_graph_level(DossierReader graph, u16 graph_id)
+{
+    u8 version{}, level_count{}; u16 vertex_count{};
+    if (!graph.read(version) || !graph.read(vertex_count) || graph_id >= vertex_count
+        || !graph.skip(2 * sizeof(u32) + sizeof(xrGUID)) || !graph.read(level_count)) return {};
+    xr_map<u8, xr_string> levels;
+    for (u32 i = 0; i < level_count; ++i)
+    {
+        xr_string name, section; u8 id{};
+        if (!graph.string(name, 255) || !graph.skip(sizeof(Fvector)) || !graph.read(id)
+            || !graph.string(section, 255) || !graph.skip(sizeof(xrGUID))) return {};
+        levels[id] = std::move(name);
+    }
+    if (size_t(vertex_count) > (graph.size - graph.pos) / sizeof(GameGraph::CGameVertex)) return {};
+    // Serialized CGameVertex: two vectors followed by the packed level/node id.
+    if (!graph.skip(size_t(graph_id) * sizeof(GameGraph::CGameVertex) + 2 * sizeof(Fvector))) return {};
+    u8 id{};
+    if (!graph.read(id)) return {};
+    const auto found = levels.find(id);
+    return found == levels.end() ? xr_string{} : found->second;
+}
+
+xr_string dossier_spawn_level(DossierReader spawn, u16 graph_id)
+{
+    xr_string spawn_name;
+    while (spawn.pos < spawn.size)
+    {
+        u32 id{}, size{};
+        if (!spawn.read(id) || !spawn.read(size) || size > spawn.size - spawn.pos || (id & 0x80000000u)) return {};
+        DossierReader chunk{spawn.data + spawn.pos, size};
+        if (id == 0 && (!chunk.string(spawn_name, 255) || !chunk.skip(sizeof(xrGUID)))) return {};
+        spawn.pos += size;
+    }
+    if (spawn_name.empty() || strchr(spawn_name.c_str(), '/') || strchr(spawn_name.c_str(), '\\')
+        || strchr(spawn_name.c_str(), ':') || spawn_name == "." || spawn_name == "..") return {};
+    string_path filename;
+    if (!FS.exist(filename, "$game_spawn$", spawn_name.c_str(), ".spawn")) return {};
+    IReader* file = FS.r_open(filename);
+    if (!file) return {};
+    xr_string level;
+    DossierReader chunks{static_cast<const u8*>(file->pointer()), size_t(file->length())};
+    bool graph_found = false;
+    while (chunks.pos < chunks.size)
+    {
+        u32 id{}, size{};
+        if (!chunks.read(id) || !chunks.read(size) || size > chunks.size - chunks.pos || (id & 0x80000000u)) break;
+        if (id == 4)
+        {
+            graph_found = true;
+            level = dossier_graph_level({chunks.data + chunks.pos, size}, graph_id);
+            break;
+        }
+        chunks.pos += size;
+    }
+    FS.r_close(file);
+    if (!graph_found)
+    {
+        FS.update_path(filename, "$game_data$", GRAPH_NAME);
+        if (IReader* graph = FS.r_open(filename))
+        {
+            level = dossier_graph_level({static_cast<const u8*>(graph->pointer()), size_t(graph->length())}, graph_id);
+            FS.r_close(graph);
+        }
+    }
+    return level;
+}
+
+luabind::object saved_game_dossier_info(lua_State* L, pcstr name)
+{
+    luabind::object result = luabind::newtable(L);
+    result["valid"] = false;
+    if (!name || !name[0] || xr_strlen(name) > 255 || strchr(name, '/') || strchr(name, '\\') || strchr(name, ':')) return result;
+    string_path file;
+    if (!FS.exist(CSavedGameWrapper::saved_game_full_name(name, file, SAVE_EXTENSION)))
+        if (!FS.exist(CSavedGameWrapper::saved_game_full_name(name, file, SAVE_EXTENSION_LEGACY))) return result;
+    IReader* stream = FS.r_open(file);
+    if (!stream) return result;
+    if (stream->length() < 12 || !CSavedGameWrapper::valid_saved_game(*stream)) { FS.r_close(stream); return result; }
+    const u32 source_size = stream->r_u32();
+    constexpr u32 max_metadata_stream = 256u * 1024u * 1024u;
+    if (!source_size || source_size > max_metadata_stream || stream->elapsed() <= 0) { FS.r_close(stream); return result; }
+    xr_vector<u8> bytes(source_size);
+    u32 decoded_size = source_size;
+    const int decoded = lzo_decompress_dict(stream->pointer(), u32(stream->elapsed()), bytes.data(), decoded_size, nullptr, nullptr, 0);
+    FS.r_close(stream);
+    if (decoded != 0 || decoded_size != source_size) return result;
+    // Validate every top-level boundary before the engine's checked data-bus reader sees it.
+    DossierReader chunks{bytes.data(), bytes.size()};
+    DossierReader objects{}, time{}, spawn{};
+    while (chunks.pos < chunks.size)
+    {
+        u32 id{}, size{};
+        if (!chunks.read(id) || !chunks.read(size) || size > chunks.size - chunks.pos || (id & 0x80000000u)) return result;
+        DossierReader part{chunks.data + chunks.pos, size};
+        if (id == OBJECT_CHUNK_DATA) { if (objects.data) return result; objects = part; }
+        if (id == GAME_TIME_CHUNK_DATA) { if (time.data) return result; time = part; }
+        if (id == SPAWN_CHUNK_DATA) { if (spawn.data) return result; spawn = part; }
+        chunks.pos += size;
+    }
+    u64 game_time{};
+    u32 count{};
+    u16 spawn_size{}, update_size{}, message{};
+    if (!objects.data || !time.read(game_time) || !time.skip(2 * sizeof(float)) || !objects.read(count) || !count
+        || !objects.read(spawn_size) || spawn_size > objects.size - objects.pos) return result;
+    DossierReader actor_spawn{objects.data + objects.pos, spawn_size};
+    objects.pos += spawn_size;
+    if (!objects.read(update_size) || update_size > objects.size - objects.pos) return result;
+    DossierReader actor_update{objects.data + objects.pos, update_size};
+    objects.pos += update_size;
+    // A truncated later object must disable loading too, not only a corrupt actor packet.
+    if (count > objects.size / (2 * sizeof(u16))) return result;
+    for (u32 i = 1; i < count; ++i)
+    {
+        for (u32 packet = 0; packet < 2; ++packet)
+        {
+            u16 size{}, type{};
+            if (!objects.read(size) || size < sizeof(u16) || size > objects.size - objects.pos) return result;
+            DossierReader header{objects.data + objects.pos, size};
+            if (!header.read(type) || type != (packet ? M_UPDATE : M_SPAWN)) return result;
+            objects.pos += size;
+        }
+    }
+    xr_string section, actor_name;
+    u16 actor_id{}, parent_id{}, phantom{}, flags{}, version{}, state_size{};
+    if (!actor_spawn.read(message) || message != M_SPAWN || !actor_spawn.string(section, 255)
+        || !actor_spawn.string(actor_name, 255) || !actor_spawn.skip(2 + 2 * sizeof(Fvector) + sizeof(u16))
+        || !actor_spawn.read(actor_id) || actor_id != 0 || !actor_spawn.read(parent_id) || parent_id != u16(-1)
+        || !actor_spawn.read(phantom) || !actor_spawn.read(flags) || !(flags & M_SPAWN_VERSION)
+        || !actor_spawn.read(version) || version < 83) return result;
+    if (!pSettings->section_exist(section.c_str()) || !pSettings->line_exist(section.c_str(), "class")) return result;
+    const pcstr cls = pSettings->r_string(section.c_str(), "class");
+    if (xr_strcmp(cls, "S_ACTOR") && xr_strcmp(cls, "O_ACTOR")) return result;
+    if (version > 120 && !actor_spawn.skip(sizeof(u16))) return result;
+    if (!actor_spawn.skip(sizeof(u16))) return result; // script version (>69)
+    u16 client_size{};
+    if (version > 93) { if (!actor_spawn.read(client_size)) return result; }
+    else { u8 client_byte_count{}; if (!actor_spawn.read(client_byte_count)) return result; client_size = client_byte_count; }
+    if (!actor_spawn.skip(client_size) || !actor_spawn.skip(sizeof(u16))) return result;
+    if (version < 112)
+    {
+        if (version > 82 && !actor_spawn.skip(sizeof(float))) return result;
+        if (version > 83)
+        {
+            xr_string unused;
+            if (!actor_spawn.skip(sizeof(u32)) || !actor_spawn.string(unused, spawn_size)
+                || !actor_spawn.skip(2 * sizeof(u32) + sizeof(u64))) return result;
+        }
+        if (version > 84 && !actor_spawn.skip(2 * sizeof(u64))) return result;
+    }
+    u16 graph_id{};
+    if (!actor_spawn.read(state_size) || state_size <= sizeof(u16) || state_size - sizeof(u16) > actor_spawn.size - actor_spawn.pos
+        || !actor_spawn.read(graph_id)) return result;
+    // CSE_ALifeCreatureAbstract::UPDATE_Write starts with health; inherited UPDATE_Write adds no bytes.
+    float health{};
+    if (!actor_update.read(message) || message != M_UPDATE || !actor_update.read(health) || !_valid(health)) return result;
+    gw::addons::data::SaveValues data;
+    IReader reader(bytes.data(), bytes.size());
+    gw::addons::data::ReadSaveValues(reader, data);
+    xr_string level, pack;
+    auto string_value = [&](pcstr key, xr_string& out)
+    {
+        auto it = data.find(key);
+        return it != data.end() && gw::SaveValueString(&it->second.view(), out);
+    };
+    string_value(gw::kSaveLevelNameKey, level);
+    string_value(gw::kSaveLevelPackKey, pack);
+    if (level.empty() && ai().get_alife() && (pack.empty() || pack == gw::ActiveLevelPack().id))
+    {
+        const CGameGraph& graph = ai().game_graph();
+        if (graph_id < graph.header().vertex_count())
+        {
+            const auto level_id = graph.vertex(graph_id)->level_id();
+            if (graph.header().level_exist(level_id)) level = graph.header().level(level_id).name().c_str();
+        }
+    }
+    if (level.empty() && (pack.empty() || pack == gw::ActiveLevelPack().id))
+        level = dossier_spawn_level(spawn, graph_id);
+    u32 year{}, month{}, day{}, hour{}, minute{}, second{}, ms{};
+    split_time(game_time, year, month, day, hour, minute, second, ms);
+    if (!year || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) return result;
+    result["valid"] = true;
+    result["level"] = level.c_str();
+    // Expose the pack and faction metadata without instantiating saved server entities.
+    if (!pack.empty())
+        result["level_pack"] = pack.c_str();
+    for (pcstr field : {"actor_faction", "actor_faction_name", "sector", "enemy_faction_name"})
+    {
+        xr_string value;
+        if (string_value((xr_string("gw/game/") + field).c_str(), value))
+            result[field] = value.c_str();
+    }
+    result["health"] = clampr(health, 0.f, 1.f);
+    result["year"] = year; result["month"] = month; result["day"] = day;
+    result["hour"] = hour; result["minute"] = minute;
+    return result;
+}
+} // namespace
 
 void CSavedGameWrapper::script_register(lua_State* luaState)
 {
@@ -28,6 +254,7 @@ void CSavedGameWrapper::script_register(lua_State* luaState)
 
     module(luaState)
     [
+        def("saved_game_dossier_info", &saved_game_dossier_info),
         class_<CSavedGameWrapper>("CSavedGameWrapper")
             .def(constructor<pcstr>())
             .def("game_time", +[](const CSavedGameWrapper* self)

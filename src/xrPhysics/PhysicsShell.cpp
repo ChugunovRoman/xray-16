@@ -222,6 +222,10 @@ void ApplySpawnIniToPhysicShell(CInifile const* ini, CPhysicsShell* physics_shel
         {
             physics_shell->SetIgnoreSmall();
         }
+        if (ini->line_exist("collide", "ignore_characters"))
+        {
+            physics_shell->DisableCharacterCollision();
+        }
         if (ini->line_exist("collide", "ignore_ragdoll"))
         {
             physics_shell->SetIgnoreRagDoll();

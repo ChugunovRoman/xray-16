@@ -27,6 +27,7 @@ XRSOUND_API float psSoundVEffects = 1.0f;
 XRSOUND_API float psSoundVFactor = 1.0f;
 
 XRSOUND_API float psSoundVMusic = 1.f;
+XRSOUND_API std::atomic<bool> g_loading_screen_music{ false };
 XRSOUND_API int psSoundCacheSizeMB = 96;
 XRSOUND_API float psSoundCacheShortSec = 8.0f;
 // 34-sound-cold-load.md: the sound prefetch (read ahead) is always on since 2026-10-18 (snd_source_prefetch removed,

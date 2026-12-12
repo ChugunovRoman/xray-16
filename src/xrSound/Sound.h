@@ -6,6 +6,7 @@
 #include "xrCore/_vector3d.h"
 #include "xrCore/xr_token.h"
 #include "xrCommon/xr_vector.h" // DEFINE_VECTOR
+#include <atomic>
 
 #ifdef XRAY_STATIC_BUILD
 #   define XRSOUND_API
@@ -44,6 +45,8 @@ XRSOUND_API extern u32 psSoundModel;
 XRSOUND_API extern float psSoundVEffects;
 XRSOUND_API extern float psSoundVFactor;
 XRSOUND_API extern float psSoundVMusic;
+// Internal loading-screen owner; keeps precache game effects silent without muting music.
+XRSOUND_API extern std::atomic<bool> g_loading_screen_music;
 XRSOUND_API extern float psSoundRolloff;
 XRSOUND_API extern float psSoundOcclusionScale;
 XRSOUND_API extern float psSoundTimeFactor; //--#SM+#--

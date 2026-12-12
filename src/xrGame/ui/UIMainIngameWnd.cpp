@@ -1,5 +1,6 @@
 #include "StdAfx.h"
 #include "../bodycam_motion.h"
+#include "../CommandMode.h"
 #include "UIMainIngameWnd.h"
 #include "UIMessagesWindow.h"
 #include "UIZoneMap.h"
@@ -307,11 +308,26 @@ void CUIMainIngameWnd::Draw()
             m_ind_boost_weight,m_ind_boost_health,m_ind_boost_power,m_ind_boost_rad};
         for(int i=0;i<8;++i) move_bodycam(boost[i],1024.f-(342.f-i*20.f)*UI().get_current_kx(),626.f,16.f*UI().get_current_kx(),18.f);
     }
+    else if (aurelius_hud_active())
+    {
+        // Keep native effects above HUD08's health row, anchored to the bottom-left.
+        constexpr float sy = 768.f / 1440.f;
+        const float k = UI().get_current_kx();
+        CUIStatic* status[]={m_ind_bleeding,m_ind_radiation,m_ind_starvation,m_ind_weapon_broken,
+            m_ind_helmet_broken,m_ind_outfit_broken,m_ind_overweight};
+        for(int i=0;i<7;++i)
+            if(status[i])move_bodycam(status[i],(42.f+i*58.f)*sy*k,1230.f*sy,status[i]->GetWidth(),status[i]->GetHeight());
+        CUIStatic* boost[]={m_ind_boost_psy,m_ind_boost_radia,m_ind_boost_chem,m_ind_boost_wound,
+            m_ind_boost_weight,m_ind_boost_health,m_ind_boost_power,m_ind_boost_rad};
+        for(int i=0;i<8;++i)
+            if(boost[i])move_bodycam(boost[i],(42.f+i*50.f)*sy*k,1167.f*sy,boost[i]->GetWidth(),boost[i]->GetHeight());
+    }
     else UIMotionIcon->Draw();
 
     UIZoneMap->visible = true;
     bool tmp = UIMotionIcon->IsShown();
-    if(bodycam)UIMotionIcon->Show(false);
+    // The legacy noise/visibility arcs can be children of the minimap frame.
+    if(bodycam || aurelius_hud_active())UIMotionIcon->Show(false);
     UIZoneMap->Render();
 
     UIMotionIcon->Show(false);
@@ -661,7 +677,14 @@ void CUIMainIngameWnd::reset_ui()
 
 bool CUIMainIngameWnd::IsZoneMapShown() { return UIZoneMap->visible; }
 void CUIMainIngameWnd::ShowZoneMap(bool status) { UIZoneMap->visible = status; }
-void CUIMainIngameWnd::DrawZoneMap() { UIZoneMap->Render(); }
+void CUIMainIngameWnd::DrawZoneMap()
+{
+    const bool shown = UIMotionIcon->IsShown();
+    if (command_mode::active())
+        UIMotionIcon->Show(false);
+    UIZoneMap->Render();
+    UIMotionIcon->Show(shown);
+}
 void CUIMainIngameWnd::UpdateZoneMap() { UIZoneMap->Update(); }
 void CUIMainIngameWnd::UpdateMainIndicators()
 {

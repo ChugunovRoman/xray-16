@@ -220,23 +220,17 @@ void CControlAnimation::restart(SAnimationPart& part, PlayCallback callback)
     VERIFY(part.get_motion().valid());
     VERIFY(part.blend);
 
-    u16 bone_or_part = m_skeleton_animated->LL_GetMotionDef(part.get_motion())->bone_or_part;
-    if (bone_or_part == u16(-1))
-        bone_or_part = m_skeleton_animated->LL_PartID("default");
-
-    // save
-    float time_saved = part.blend->timeCurrent;
-
-    // start
-    part.blend = m_skeleton_animated->LL_PlayCycle(bone_or_part, part.get_motion(), TRUE, callback, this);
-
-    // restore
-    part.blend->timeCurrent = time_saved;
+    // The previous visual is already destroyed. Its blend must never be dereferenced,
+    // including by play_part's phase synchronization or the footstep manager.
+    part.blend = nullptr;
+    part.actual = false;
+    play_part(part, callback);
 }
 
 void CControlAnimation::restart()
 {
     m_skeleton_animated = smart_cast<IKinematicsAnimated*>(m_object->Visual());
+    m_global_animation_end = m_legs_animation_end = m_torso_animation_end = false;
 
     if (m_data.global.blend)
         restart(m_data.global, global_animation_end_callback);

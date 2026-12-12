@@ -928,6 +928,7 @@ protected:
 
 public:
     IC int GetAmmoElapsed() const { return /*int(m_magazine.size())*/ iAmmoElapsed; }
+    u32 m_aureliusShotSequence{}; // Confirmed native recoil events, independent from magazine refill.
     IC int GetAmmoMagSize() const { return iMagazineSize; }
     int GetSuitableAmmoTotal(bool use_item_to_spawn = false) const;
 

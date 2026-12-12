@@ -40,6 +40,7 @@ void CALifeSurgeManager::spawn_new_spawns()
         timer.Start();
 #endif
         create(object, spawn, *I);
+        LoadingScreenPump(); // New-game creation has released its per-entity work before drawing.
 #ifdef DEBUG
         if (psAI_Flags.test(aiALife))
             Msg("LSS : SURGE : SPAWN : [%s],[%s], level %s, time %f ms", spawn->s_name.c_str(), spawn->name_replace(),

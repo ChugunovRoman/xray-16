@@ -1,4 +1,5 @@
 #include "pch_script.h"
+#include "CommandMode.h"
 #include "ActorCondition.h"
 #include "Actor.h"
 #include "ActorEffector.h"
@@ -15,6 +16,17 @@
 #include "xrScriptEngine/script_callback_ex.h"
 #include "Common/object_broker.h"
 #include "Weapon.h"
+#include "WeaponCustomPistol.h"
+#include "WeaponBinoculars.h"
+#include "Grenade.h"
+#include "xrScriptEngine/script_engine.hpp"
+#include <cmath>
+
+namespace
+{
+float survival_sprint_cost = 1.f, survival_restore = 1.f;
+bool survival_pistol_only = false, survival_panic = false;
+}
 #include "Wound.h"
 
 #include "PDA.h"
@@ -37,6 +49,7 @@ BOOL GodMode()
 
 CActorCondition::CActorCondition(CActor* object) : inherited(object)
 {
+    SetSurvivalTraits(survival_sprint_cost, survival_restore, survival_pistol_only, survival_panic);
     m_fJumpPower = 0.f;
     m_fStandPower = 0.f;
     m_fWalkPower = 0.f;
@@ -174,6 +187,7 @@ float CActorCondition::GetZoneMaxPower(ALife::EHitType hit_type) const
 
 void CActorCondition::UpdateCondition()
 {
+    if (g_actor && command_mode::anchor(*g_actor)) return;
     if (psActorFlags.test(AF_GODMODE_RT))
     {
         UpdateSatiety();
@@ -418,11 +432,46 @@ float CActorCondition::GetZoneDanger() const
 }
 
 void CActorCondition::UpdateRadiation() { inherited::UpdateRadiation(); }
+void CActorCondition::SetSurvivalTraits(float sprint_cost, float restore, bool pistol_only, bool panic)
+{
+    m_survival_sprint_cost = std::isfinite(sprint_cost) ? clampr(sprint_cost, 0.f, 10.f) : 1.f;
+    m_survival_restore = std::isfinite(restore) ? clampr(restore, 0.f, 10.f) : 1.f;
+    m_survival_pistol_only = pistol_only;
+    m_survival_panic = panic;
+}
+
+void CActorCondition::SetSurvivalDefaults(float sprint_cost, float restore, bool pistol_only, bool panic)
+{
+    survival_sprint_cost = sprint_cost;
+    survival_restore = restore;
+    survival_pistol_only = pistol_only;
+    survival_panic = panic;
+}
+
+bool CActorCondition::SurvivalWeaponAllowed(CInventoryItem* item, bool notify) const
+{
+    if (!m_survival_pistol_only || !item || smart_cast<CWeaponBinoculars*>(item) ||
+        (!smart_cast<CWeapon*>(item) && !smart_cast<CGrenade*>(item)))
+        return true;
+    // Global War classifies SMGs as "pps" even when weapon_class varies between
+    // pistol, auto_pistol and assault_rifle. Check the inherited gameplay category.
+    pcstr category = pSettings->read_if_exists<pcstr>(item->object().cNameSect(), "debugger_category", "");
+    pcstr weapon_class = pSettings->read_if_exists<pcstr>(item->object().cNameSect(), "weapon_class", "");
+    if (smart_cast<CWeapon*>(item) && (xr_strcmp(category, "pistols") == 0 ||
+        xr_strcmp(category, "pps") == 0 || xr_strcmp(weapon_class, "knife") == 0))
+        return true;
+    if (notify)
+    {
+        luabind::functor<void> denied;
+        if (GEnv.ScriptEngine->functor("gw_survival_traits.on_weapon_denied", denied)) denied();
+    }
+    return false;
+}
 void CActorCondition::UpdateSatiety()
 {
     if (!IsGameTypeSingle())
     {
-        m_fDeltaPower += m_fV_SatietyPower * m_fDeltaTime;
+        ChangePower(m_fV_SatietyPower * m_fDeltaTime);
         return;
     }
 
@@ -437,7 +486,7 @@ void CActorCondition::UpdateSatiety()
     if (CanBeHarmed() && !psActorFlags.test(AF_GODMODE_RT))
     {
         m_fDeltaHealth += m_fV_SatietyHealth * satiety_health_koef * m_fDeltaTime;
-        m_fDeltaPower += m_fV_SatietyPower * m_fSatiety * m_fDeltaTime;
+        ChangePower(m_fV_SatietyPower * m_fSatiety * m_fDeltaTime);
     }
 }
 
@@ -466,6 +515,7 @@ void CActorCondition::ConditionWalk(float weight, bool accel, bool sprint)
     float power = m_fWalkPower;
     power += m_fWalkWeightPower * weight * (weight > 1.f ? m_fOverweightWalkK : 1.f);
     power *= m_fDeltaTime * (accel ? (sprint ? m_fSprintK : m_fAccelK) : 1.f);
+    if (accel && power > 0.f) power *= m_survival_sprint_cost;
     m_fPower -= HitPowerEffect(power);
 }
 
@@ -473,7 +523,7 @@ void CActorCondition::ConditionStand(float weight)
 {
     float power = m_fStandPower;
     power *= m_fDeltaTime;
-    m_fPower -= power;
+    m_fPower += SurvivalRestorePower(-power);
 }
 
 bool CActorCondition::IsCantWalk() const
@@ -549,6 +599,7 @@ void CActorCondition::save(NET_Packet& output_packet)
 
 void CActorCondition::load(IReader& input_packet)
 {
+    SetSurvivalTraits(survival_sprint_cost, survival_restore, survival_pistol_only, survival_panic);
     inherited::load(input_packet);
     load_data(m_fAlcohol, input_packet);
     load_data(m_condition_flags, input_packet);
@@ -578,6 +629,7 @@ void CActorCondition::load(IReader& input_packet)
 
 void CActorCondition::reinit()
 {
+    SetSurvivalTraits(survival_sprint_cost, survival_restore, survival_pistol_only, survival_panic);
     inherited::reinit();
     m_bLimping = false;
     m_fSatiety = 1.f;

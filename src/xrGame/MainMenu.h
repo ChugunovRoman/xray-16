@@ -105,6 +105,7 @@ class CMainMenu : public IMainMenu,
     Flags16 m_Flags;
     string_path m_screenshot_name;
     u32 m_screenshotFrame;
+    bool m_saveScreenshotCaptured = false;
 
     xr_vector<CUIWindow*> m_pp_draw_wnds;
 
@@ -157,6 +158,8 @@ protected:
     xr_vector<CUIMessageBoxEx*> m_pMB_ErrDlgs;
     bool ReloadUI();
     bool m_restarting_scripts = false; // RestartScripts
+    bool m_pause_capture_pending = false;
+    bool m_pause_frame_captured = false;
     void DropStartDialog();
 
 public:

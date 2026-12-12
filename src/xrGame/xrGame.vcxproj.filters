@@ -4752,6 +4752,10 @@
     <ClInclude Include="Level.h">
       <Filter>Core\Client\Level</Filter>
     </ClInclude>
+    <ClInclude Include="CommandMode.h" />
+    <ClInclude Include="MutantEvolution.h">
+      <Filter>Core\Client\Level</Filter>
+    </ClInclude>
     <ClInclude Include="Level_Bullet_Manager.h">
       <Filter>Core\Client\Level\Bullet Manager</Filter>
     </ClInclude>
@@ -8000,6 +8004,10 @@
       <Filter>Core\Client\Game Persistent</Filter>
     </ClCompile>
     <ClCompile Include="Level.cpp">
+      <Filter>Core\Client\Level</Filter>
+    </ClCompile>
+    <ClCompile Include="CommandMode.cpp" />
+    <ClCompile Include="MutantEvolution.cpp">
       <Filter>Core\Client\Level</Filter>
     </ClCompile>
     <ClCompile Include="Level_GameSpy_Funcs.cpp">

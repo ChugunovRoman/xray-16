@@ -802,6 +802,11 @@ bool CUIXmlInitBase::InitFont(const CUIXml& xml_doc, pcstr path, int index, u32&
         {
             pFnt = UI().Font().pFontMenu;
         }
+        else if ((!strncmp(font_name, "aurelius_", 9) || !strncmp(font_name, "dossier_", 8))
+            && pSettings->section_exist(font_name))
+        {
+            pFnt = UI().Font().GetCustomFont(font_name);
+        }
         else
         {
             R_ASSERT3(0, "unknown font", font_name);

@@ -392,6 +392,16 @@ void CUIEditKeyBind::OnMessage(LPCSTR message)
             return;
     }
 
+    const game_action* other_action = ActionNameToPtr(command, true);
+    const bool own_evolution = m_action && m_action->key_context == EKeyContext::Evolution;
+    const bool other_evolution = other_action && other_action->key_context == EKeyContext::Evolution;
+    if (own_evolution || other_evolution)
+    {
+        if (own_evolution && other_evolution)
+            ClearKey();
+        return;
+    }
+
     // game_action* other_action = ActionNameToPtr(command);
 
     // bool no_conflict  = IsGroupNotConflicted(m_action->key_group, other_action->key_group);

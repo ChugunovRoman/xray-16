@@ -69,6 +69,7 @@ void CPseudoGigant::Load(LPCSTR section)
     anim().AddAnim(eAnimRunDamaged, "stand_walk_fwd_dmg_", -1, &velocity_walk_dmg, PS_STAND, fxs);
     anim().AddAnim(eAnimEat, "stand_eat_", -1, &velocity_none, PS_STAND, fxs);
     anim().AddAnim(eAnimAttack, "stand_attack_", -1, &velocity_none, PS_STAND, fxs);
+    anim().AddAnim(eAnimThreaten, "stand_kick_", 0, &velocity_none, PS_STAND, fxs);
     anim().AddAnim(eAnimLookAround, "stand_idle_", -1, &velocity_none, PS_STAND, fxs);
     anim().AddAnim(eAnimSteal, "stand_steal_", -1, &velocity_steal, PS_STAND, fxs);
     anim().AddAnim(eAnimDie, "stand_idle_", -1, &velocity_none, PS_STAND, fxs);
@@ -214,7 +215,7 @@ void CPseudoGigant::on_activate_control(ControlCom::EControlType type)
     }
 }
 
-void CPseudoGigant::on_threaten_execute()
+void CPseudoGigant::stomp_effects()
 {
     // разбросить объекты
     m_nearest.clear();
@@ -242,7 +243,11 @@ void CPseudoGigant::on_threaten_execute()
 
     // играть партиклы
     PlayParticles(m_kick_particles, pos, Direction());
+}
 
+void CPseudoGigant::on_threaten_execute()
+{
+    stomp_effects();
     CActor* pA = const_cast<CActor*>(smart_cast<const CActor*>(EnemyMan.get_enemy()));
     if (!pA)
         return;

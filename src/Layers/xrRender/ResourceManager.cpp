@@ -95,7 +95,10 @@ struct TextureWarmReader
             return;
         const u64 t0 = now_us();
         while (!passed[i].load(std::memory_order_acquire) && !finished.load(std::memory_order_acquire))
+        {
+            LoadingScreenPump(); // No-op when the waiting load belongs to a worker.
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
         waited_us.fetch_add(now_us() - t0, std::memory_order_relaxed);
     }
 };
@@ -1237,7 +1240,7 @@ void CResourceManager::DeferredUpload()
         reader->prepare(textures, next);
         reader_thread = Threading::RunThread("Texture warm", &texture_warm_thread, reader.get());
     }
-    xr_parallel_for(TaskRange<size_t>(0, tasks, 1), [&](const TaskRange<size_t>&)
+    auto& upload_task = xr_parallel_for(TaskRange<size_t>(0, tasks, 1), false, [&](const TaskRange<size_t>&)
     {
         for (;;)
         {
@@ -1247,8 +1250,17 @@ void CResourceManager::DeferredUpload()
             if (reader)
                 reader->wait(i);
             textures[i]->Load();
+            LoadingScreenPump(); // Only the participating main thread can draw here.
         }
     });
+    // Retain the existing task pool and work stealing, but service the screen
+    // while main waits for the final texture tasks instead of a blocking join.
+    while (!upload_task.IsFinished())
+    {
+        if (!TaskScheduler->ExecuteOneTask())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        LoadingScreenPump();
+    }
     if (reader)
     {
         reader->stop.store(true, std::memory_order_relaxed);
@@ -1284,6 +1296,7 @@ void CResourceManager::DeferredUpload()
             next.store(i + 1, std::memory_order_relaxed);
             reader.wait(i);
             textures[i]->Load();
+            LoadingScreenPump();
         }
         reader.stop.store(true, std::memory_order_relaxed);
         reader_thread.join();
@@ -1293,7 +1306,10 @@ void CResourceManager::DeferredUpload()
         return;
     }
     for (auto& texture : m_textures)
+    {
         texture.second->Load();
+        LoadingScreenPump();
+    }
 #else
 #   error No graphics API selected or enabled!
 #endif

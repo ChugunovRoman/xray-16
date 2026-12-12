@@ -1,6 +1,8 @@
 #include "pch_script.h"
 #include "addon_event_bus.h"
 #include "Level.h"
+#include "MutantEvolution.h"
+#include "CommandMode.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #include "xrCore/Profiling/SysDiag.hpp"
 #include "Level_Bullet_Manager.h"
@@ -125,6 +127,8 @@ void CLevel::net_Stop()
     xray::perf::FrameSessionMark(xray::perf::frame_session::Exit);
     gw::addons::events::FlushBatches(true); // the ids in the batches are still valid here, throttle ignored
     gw::addons::events::Emit(gw::addons::events::EBuiltin::LevelOnStop);
+    command_mode::disconnect(*this);
+    mutant_evolution::disconnect(*this);
 
     if (CurrentGameUI())
     {

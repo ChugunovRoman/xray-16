@@ -221,7 +221,13 @@ void CConsole::OnFrame()
         // Activate console input after hiding the editor
         // XXX: not really great I'd say
         if (pInput->CurrentIR() != this)
+        {
+            // A loading gate can capture above us. Remove the old stack entry
+            // before moving the console back to the top, or Hide leaves an
+            // invisible console receiver blocking gameplay after continuation.
+            IR_Release();
             IR_Capture();
+        }
     }
 
     bool bGame = false;

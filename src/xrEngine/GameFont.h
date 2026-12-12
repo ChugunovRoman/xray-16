@@ -70,6 +70,7 @@ private:
         bool OpenType = false;
         bool HasUnicodeCharmap = false; // true if FreeType selected a Unicode cmap
         bool IsBitmap = false;          // true: legacy bitmap font (.dds + .ini), no FreeType atlas
+        bool UseUITextScale = true;     // fixed-canvas interfaces may opt out; occupies existing padding
         u16 Size = 14;
         const char* Name = nullptr;      // font family file name (e.g. "arial")
         const char* Shader = nullptr;
@@ -154,6 +155,7 @@ public:
     float SizeOf_(int cChar); // internal single-codepoint width, used by rendering pipeline
 
 private:
+    float TextScale() const;
     float LetterSpacing = 0.f;
     float LineSpacing = 1.f;
     u32 Size = 14;
