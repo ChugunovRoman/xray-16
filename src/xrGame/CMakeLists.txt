@@ -2350,6 +2350,9 @@ target_sources(xrGame PRIVATE
     ui/UIFactionEditorMapWnd.h
     ui/UIFactionEditorMapWnd_script.cpp
     ui/UIFactionVisualGridWnd.cpp
+    ui/UIItemIconGridWnd.cpp
+    ui/UIItemIconGridWnd.h
+    ui/UIItemIconGridWnd_script.cpp
     ui/UIFactionVisualGridWnd.h
     ui/UIFactionVisualGridWnd_script.cpp
     ui/UIMapFilters.cpp

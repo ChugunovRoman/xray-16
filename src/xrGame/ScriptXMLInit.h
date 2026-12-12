@@ -29,6 +29,7 @@ class CUIScrollView;
 class CUIListWnd;
 class CUIListBox;
 class CUIProgressBar;
+class CUIItemIconGridWnd;
 class UIHint;
 class CUIDragDropListEx;
 class CUICellItem;
@@ -69,6 +70,7 @@ public:
     CUIListBox* InitListBox(LPCSTR path, CUIWindow* parent);
     CUIProgressBar* InitProgressBar(LPCSTR path, CUIWindow* parent);
     CUIDragDropListEx* InitDragDropListEx(LPCSTR path, CUIWindow* parent);
+    CUIItemIconGridWnd* InitItemIconGrid(LPCSTR path, CUIWindow* parent);
     CUICellItem* InitUICellItem(LPCSTR path, CUIWindow* parent);
 
 	CUIXml&	GetXml() { return m_xml; }

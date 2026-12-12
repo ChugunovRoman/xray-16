@@ -27,6 +27,7 @@
 #include "xrUICore/ProgressBar/UIProgressBar.h"
 #include "xrGame/ui/UIDragDropListEx.h"
 #include "xrGame/ui/UICellItem.h"
+#include "xrGame/ui/UIItemIconGridWnd.h"
 
 void _attach_child(CUIWindow* _child, CUIWindow* _parent)
 {
@@ -296,6 +297,14 @@ CUICellItem* CScriptXmlInit::InitUICellItem(LPCSTR path, CUIWindow* parent)
     return pWnd;
 }
 
+CUIItemIconGridWnd* CScriptXmlInit::InitItemIconGrid(LPCSTR path, CUIWindow* parent)
+{
+    CUIItemIconGridWnd* pWnd = xr_new<CUIItemIconGridWnd>();
+    pWnd->InitFromXML(m_xml, path);
+    _attach_child(pWnd, parent);
+    return pWnd;
+}
+
 void CScriptXmlInit::script_register(lua_State* luaState)
 {
     using namespace luabind;
@@ -349,6 +358,7 @@ void CScriptXmlInit::script_register(lua_State* luaState)
             })
             .def("InitProgressBar", &CScriptXmlInit::InitProgressBar)
             .def("InitDragDropListEx", &CScriptXmlInit::InitDragDropListEx)
+            .def("InitItemIconGrid", &CScriptXmlInit::InitItemIconGrid)
             .def("InitUICellItem", &CScriptXmlInit::InitUICellItem)
     ];
 }

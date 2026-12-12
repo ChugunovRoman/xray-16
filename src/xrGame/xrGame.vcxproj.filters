@@ -5862,6 +5862,9 @@
     <ClInclude Include="ui\UIFactionVisualGridWnd.h">
       <Filter>UI\Common\PDA\MAP</Filter>
     </ClInclude>
+    <ClInclude Include="ui\UIItemIconGridWnd.h">
+      <Filter>UI\UIWindows\DragDrop</Filter>
+    </ClInclude>
     <ClInclude Include="ui\UIMapWnd.h">
       <Filter>UI\Common\PDA\MAP</Filter>
     </ClInclude>
@@ -6834,6 +6837,12 @@
     </ClCompile>
     <ClCompile Include="ui\UIFactionVisualGridWnd_script.cpp">
       <Filter>UI\Common\PDA\MAP</Filter>
+    </ClCompile>
+    <ClCompile Include="ui\UIItemIconGridWnd.cpp">
+      <Filter>UI\UIWindows\DragDrop</Filter>
+    </ClCompile>
+    <ClCompile Include="ui\UIItemIconGridWnd_script.cpp">
+      <Filter>UI\UIWindows\DragDrop</Filter>
     </ClCompile>
     <ClCompile Include="alife_update_manager.cpp">
       <Filter>AI\ALife\update_manager</Filter>
