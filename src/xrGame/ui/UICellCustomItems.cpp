@@ -109,7 +109,10 @@ CUIInventoryCellItem::CUIInventoryCellItem(shared_str section_id)
     if (!b_isOutfit && pSettings->line_exist(m_section_id.c_str(), "class") && xr_strcmp(pSettings->r_string(m_section_id.c_str(), "class"), "EQU_STLK") == 0)
     {
         b_isOutfit = true;
-        s_outfitFaction = pSettings->r_string(m_section_id.c_str(), "faction");
+        // A base section of the outfits (outfit_base, outfit_exo_base ...) has the class but no faction of its own: an
+        // unconditional r_string here stopped the game (the debug spawner lists such sections too). Without a faction
+        // the cell simply draws no patch (UICellItem::Update)
+        s_outfitFaction = pSettings->read_if_exists<pcstr>(m_section_id.c_str(), "faction", "");
     }
 
     u32 sl = pSettings->read_if_exists<u32>(m_section_id.c_str(), "slot", NO_ACTIVE_SLOT - 1);

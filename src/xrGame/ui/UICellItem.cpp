@@ -205,6 +205,14 @@ void CUICellItem::Update()
             }
             else
                 faction = s_outfitFaction;
+
+            // An outfit without a faction (a base section of the configs, a civilian suit) has no patch: an empty name
+            // would ask for the texture of a bare folder. Nothing of the cell follows this block
+            if (faction.size() == 0)
+            {
+                m_faction->Show(false);
+                return;
+            }
     
             pcstr icon = pSettingsFE->read_if_exists<pcstr>(faction.c_str(), "icon", make_string("icons\\patches\\%s", faction.c_str()).c_str());
             std::string iconPath{icon};
