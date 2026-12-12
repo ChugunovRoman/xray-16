@@ -16,6 +16,8 @@
 #include "Grenade.h"
 #include "game_base_space.h"
 #include "Artefact.h"
+#include "MutantEvolution.h"
+#include "xrCDB/xr_collide_defs.h"
 
 static const float VEL_MAX = 10.f;
 static const float VEL_A_MAX = 10.f;
@@ -65,6 +67,38 @@ void CActor::g_fireParams(const CHudItem* pHudItem, Fvector& fire_pos, Fvector& 
 {
     fire_pos = Cameras().Position();
     fire_dir = Cameras().Direction();
+
+    auto* host = mutant_evolution::weapon_body(*this);
+    auto* weapon = smart_cast<const CWeapon*>(pHudItem);
+    if (host && weapon && weapon->H_Parent() == this && !mutant_evolution::camera_first_person())
+    {
+        // Aim through the camera, but emit the bullet from the physical weapon so cover still blocks it.
+        struct AimTrace
+        {
+            const CActor* actor;
+            const CEntityAlive* host;
+            float distance;
+        } trace{this, host, 1000.f};
+        collide::rq_results hits;
+        const collide::ray_defs ray(fire_pos, fire_dir, trace.distance, CDB::OPT_CULL, collide::rqtBoth);
+        const auto accept = [](collide::rq_result& hit, LPVOID data) -> bool
+        {
+            auto& aim = *static_cast<AimTrace*>(data);
+            if (hit.O == aim.actor || hit.O == aim.host)
+                return true;
+            aim.distance = hit.range;
+            return false;
+        };
+        Level().ObjectSpace.RayQuery(hits, ray, accept, &trace, nullptr, host);
+        Fvector target;
+        target.mad(fire_pos, fire_dir, trace.distance);
+        fire_pos = const_cast<CWeapon*>(weapon)->get_LastFP();
+        Fvector direction;
+        direction.sub(target, fire_pos);
+        if (direction.square_magnitude() > EPS_S)
+            fire_dir = direction.normalize();
+        return;
+    }
 
     const CMissile* pMissile = smart_cast<const CMissile*>(pHudItem);
     if (pMissile)

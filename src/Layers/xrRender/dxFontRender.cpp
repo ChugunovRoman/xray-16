@@ -106,11 +106,11 @@ void dxFontRender::OnRender(CGameFont& owner)
             Y2 -= 0.5f;
 
             bool firstGlyph = true;
-            // Apply the global text scale to per-glyph metrics here too, so the
+            // Apply the font's text scale to per-glyph metrics here too, so the
             // rendered advance/offset matches what WidthOf() reported for layout
             // and alignment. Without this, alRight/alCenter text drifts to the
             // right and glyph baselines look uneven when scale != 1.0.
-            const float scale = g_text_scale;
+            const float scale = owner.TextScale();
             for (const char* p = text; *p;)
             {
                 size_t cpLen = 0;

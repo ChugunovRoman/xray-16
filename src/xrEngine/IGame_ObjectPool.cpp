@@ -110,6 +110,7 @@ void IGame_ObjectPool::prefetch()
         pObject->Load(item.name.c_str());
         VERIFY2(pObject->cNameSect().c_str(), item.name.c_str());
         m_PrefetchObjects.push_back(pObject);
+        LoadingScreenPump();
     }
 
     // out statistic

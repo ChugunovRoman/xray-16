@@ -45,6 +45,8 @@ public:
     pcstr get_monster_class_name() override { return "psydog"; }
     u8 get_phantoms_count();
     bool must_hide() { return get_phantoms_count() < m_min_phantoms_count; }
+    void SpawnPlayerPhantoms(const CEntityAlive* target = nullptr);
+    void ClearPlayerPhantoms();
 
 private:
     bool spawn_phantom();
@@ -56,6 +58,12 @@ private:
 
 private:
     xr_vector<CPsyDogPhantom*> m_storage;
+    u16 m_player_phantom_target = u16(-1);
+    shared_str m_player_phantom_target_name;
+    u32 m_player_phantom_until = 0;
+
+    CEntityAlive* PlayerPhantomTarget();
+    bool PlayerPhantomsActive() const;
 
 private:
     DECLARE_SCRIPT_REGISTER_FUNCTION(CAI_PseudoDog);
@@ -97,6 +105,7 @@ public:
     virtual void Die(IGameObject* who);
 
     void destroy_from_parent();
+    bool BelongsTo(const CCustomMonster& parent) const { return m_parent_id != u16(-1) && m_parent == &parent; }
 
 private:
     void destroy_me();

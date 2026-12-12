@@ -223,6 +223,14 @@ enum EGameActions : u32
     // (key_bindings, the event level_input_on_key_press) and must stay the same.
     kBODYCAM_SMS, // bodycam HUD: show / hide the SMS feed (g_bodycam_sms), F11 by default
 
+    kEVOLUTION_ATTACK,
+    kEVOLUTION_ABILITY,
+    kEVOLUTION_DEVOUR,
+    kEVOLUTION_JUMP,
+    kEVOLUTION_MENU,
+    kEVOLUTION_MAP,
+    kEVOLUTION_CAMERA,
+
     kLASTACTION,
     kNOTBINDED
 };
@@ -233,6 +241,7 @@ enum class EKeyContext
     UI, // UI overall
     PDA,
     Talk,
+    Evolution,
 };
 
 constexpr char GAME_ACTION_MARK = 27; // escape symbol

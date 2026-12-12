@@ -52,6 +52,7 @@ public:
     virtual void on_activate_control(ControlCom::EControlType);
 
     virtual void on_threaten_execute();
+    void stomp_effects();
 
     virtual void HitEntityInJump(const CEntity* pEntity);
     virtual void TranslateActionToPathParams();

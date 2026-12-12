@@ -234,4 +234,5 @@ public:
     const shared_str& CurrentHudMotion() const { return m_current_motion; }
     const CMotionDef* CurrentHudMotionDef() const { return m_current_motion_def; }
     u32 CurrentHudMotionStartTime() const { return m_bStopAtEndAnimIsRunning ? m_dwMotionStartTm : 0; }
+    u32 CurrentHudMotionEndTime() const { return m_bStopAtEndAnimIsRunning ? m_dwMotionEndTm : 0; }
 };

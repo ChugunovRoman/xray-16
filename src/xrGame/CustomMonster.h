@@ -176,6 +176,7 @@ public:
     virtual void SelectAnimation(const Fvector& _view, const Fvector& _move, float speed) = 0;
 
     virtual bool is_base_monster_with_enemy() { return false; }
+    void renderable_Render(u32 context_id, IRenderable* root) override;
 // debug
 #ifdef DEBUG
     virtual void OnRender();

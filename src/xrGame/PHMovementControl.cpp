@@ -5,6 +5,7 @@
 #include "xrServerEntities/alife_space.h"
 
 #include "xrPhysics/PHCharacter.h"
+#include "xrPhysics/ExtendedGeom.h"
 #include "xrPhysics/IPHCapture.h"
 #include "xrPhysics/IPhysicsShellHolder.h"
 #include "xrPhysics/ElevatorState.h"
@@ -28,9 +29,29 @@
 #include "Include/xrRender/Kinematics.h"
 #include "xrPhysics/PHStepDefer.h"
 #include "CharacterPhysicsSupport.h"
+#include "CustomMonster.h"
+#include "MutantEvolution.h"
 
 namespace
 {
+constexpr char evolution_companion_section[] = "gw_evolution_rat_companion";
+
+void evolution_companion_contact(
+    bool& do_collide, bool first, dContact& contact, SGameMtl*, SGameMtl*)
+{
+    if (!do_collide || !mutant_evolution::prepared())
+        return;
+
+    const auto* other_geom = PHRetrieveGeomUserData(first ? contact.geom.g2 : contact.geom.g1);
+    if (!other_geom || !other_geom->ph_object || other_geom->ph_object->CastType() != CPHObject::tpCharacter)
+        return;
+
+    const auto* monster = smart_cast<const CCustomMonster*>(other_geom->ph_ref_object);
+    if (monster && monster->g_Alive() && (mutant_evolution::possessed(*monster) ||
+            monster->cNameSect() == evolution_companion_section))
+        do_collide = false;
+}
+
 // B6 early physics kick (plans/optimization_mt/09-physics-earlier-parallel.md): a capture's joints and body take part
 // in the running step (its island merges with the dragged corpse's). Releasing or destroying it from the Game thread
 // (monster drag/eat states in Think, in_shedule_Update) waits for the post-step flush. The owner is found again by ID
@@ -1284,6 +1305,9 @@ void CPHMovementControl::CreateCharacter()
 {
     dVector3 size = {aabb.x2 - aabb.x1, aabb.y2 - aabb.y1, aabb.z2 - aabb.z1};
     m_character->Create(size);
+    // Cohesive followers cannot stack collision impulses on one another or on the possessed body.
+    if (pObject->cNameSect() == evolution_companion_section)
+        m_character->SetObjectContactCallback(evolution_companion_contact);
     m_character->SetMaterial(m_material);
     m_character->SetAirControlFactor(fAirControlParam);
 #ifdef DEBUG

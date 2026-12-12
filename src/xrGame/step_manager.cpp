@@ -28,6 +28,10 @@ IFactoryObject* CStepManager::_construct()
 
 void CStepManager::reload(LPCSTR section)
 {
+    // Motion ids and blends belong to one skeleton instance.
+    m_steps_map.clear();
+    m_step_info.disable = true;
+    m_blend = nullptr;
     m_legs_count = pSettings->r_u8(section, "LegsCount");
     LPCSTR anim_section = pSettings->r_string(section, "step_params");
 

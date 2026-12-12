@@ -22,6 +22,7 @@
 #include "ik/math3d.h"
 #include "Actor.h"
 #include "ai/monsters/basemonster/base_monster.h"
+#include "MutantEvolution.h"
 
 extern ENGINE_API int ps_r__WallmarksOnSkeleton;
 
@@ -48,6 +49,14 @@ bool CBulletManager::test_callback(const collide::ray_defs& rd, IGameObject* obj
     if ((object->ID() == bullet->parent_id) && (bullet->fly_dist < parent_ignore_distance) &&
         (!bullet->flags.ricochet_was))
         return FALSE;
+    if (bullet->fly_dist < parent_ignore_distance && !bullet->flags.ricochet_was &&
+        g_actor && bullet->parent_id == g_actor->ID())
+    {
+        // HUD weapons belong to the hidden actor while its controlled body remains physical.
+        const auto* host = smart_cast<CCustomMonster*>(object);
+        if (host && mutant_evolution::controlled_stalker(*host))
+            return FALSE;
+    }
 
     BOOL bRes = TRUE;
     CEntity* entity = smart_cast<CEntity*>(object);

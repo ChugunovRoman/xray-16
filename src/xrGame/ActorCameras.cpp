@@ -1,6 +1,8 @@
 #include "StdAfx.h"
 #include "bodycam_motion.h"
 #include "Actor.h"
+#include "MutantEvolution.h"
+#include "CommandMode.h"
 #include "Include/xrRender/Kinematics.h"
 #include "xrEngine/CameraBase.h"
 #ifdef DEBUG
@@ -322,6 +324,9 @@ void update_bodycam_death_camera(CActor* actor,int head,Fvector& point,Fvector& 
 
 void CActor::cam_Update(float dt, float fFOV)
 {
+    if (command_mode::camera(*this, fFOV) || mutant_evolution::camera(*this, fFOV))
+        return;
+
     if (m_holder)
         return;
 

@@ -483,6 +483,9 @@ private:
 };
 extern ENGINE_API CLoadScreenRenderer load_screen_renderer;
 
+// Cooperative loading boundary only: never dispatches gameplay or renders from a worker.
+ENGINE_API void LoadingScreenPump();
+
 class CDeviceResetNotifier : public pureDeviceReset
 {    
 public:

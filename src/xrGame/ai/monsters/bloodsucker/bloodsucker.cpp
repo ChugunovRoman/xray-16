@@ -16,6 +16,7 @@
 #include "ai/monsters/control_movement_base.h"
 #include "ai/monsters/control_rotation_jump.h"
 #include "sound_player.h"
+#include "MutantEvolution.h"
 #include "xrEngine/CameraBase.h"
 #include "xrEngine/xr_level_controller.h"
 #include "ActorCondition.h"
@@ -505,6 +506,10 @@ void CAI_Bloodsucker::force_visibility_state(int state)
 
 void CAI_Bloodsucker::update_invisibility()
 {
+    // The challenge owns the player's cloak timer. NPC visibility decisions must
+    // not undo it when its AI enemy manager is intentionally suspended.
+    if (mutant_evolution::possessed(*this) && g_Alive())
+        return;
     using namespace ::detail::bloodsucker;
 
     if (!g_Alive())
@@ -692,10 +697,14 @@ void CAI_Bloodsucker::predator_start()
     cNameVisual_set(m_visual_predator);
     CDamageManager::reload(cNameSect().c_str(), "damage", pSettings);
 
+    CStepManager::reload(cNameSect().c_str());
+    sound().on_visual_changed();
+    vfAssignBones();
     control().animation().restart();
 
     CParticlesPlayer::StartParticles(invisible_particle_name, Fvector().set(0.0f, 0.1f, 0.0f), ID());
-    sound().play(CAI_Bloodsucker::eChangeVisibility);
+    if (!mutant_evolution::possessed(*this))
+        sound().play(CAI_Bloodsucker::eChangeVisibility);
 
     m_predator = true;
     // state_invisible				= false;
@@ -731,10 +740,14 @@ void CAI_Bloodsucker::predator_stop()
 
     CDamageManager::reload(cNameSect().c_str(), "damage", pSettings);
 
+    CStepManager::reload(cNameSect().c_str());
+    sound().on_visual_changed();
+    vfAssignBones();
     control().animation().restart();
 
     CParticlesPlayer::StartParticles(invisible_particle_name, Fvector().set(0.0f, 0.1f, 0.0f), ID());
-    sound().play(CAI_Bloodsucker::eChangeVisibility);
+    if (!mutant_evolution::possessed(*this))
+        sound().play(CAI_Bloodsucker::eChangeVisibility);
     m_predator = false;
 }
 

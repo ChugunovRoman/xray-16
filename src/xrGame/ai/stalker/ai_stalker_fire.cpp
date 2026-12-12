@@ -8,6 +8,7 @@
 
 #include "pch_script.h"
 #include "ai_stalker.h"
+#include "MutantEvolution.h"
 #include "ai_stalker_impl.h"
 #include "script_entity_action.h"
 #include "Inventory.h"
@@ -114,6 +115,12 @@ float CAI_Stalker::GetWeaponAccuracy() const
 
 void CAI_Stalker::g_fireParams(const CHudItem* pHudItem, Fvector& P, Fvector& D)
 {
+    if (mutant_evolution::controlled_stalker(*this) && g_Alive())
+    {
+        P = eye_matrix.c;
+        D = eye_matrix.k;
+        return;
+    }
     //.	VERIFY				(inventory().ActiveItem());
     if (!inventory().ActiveItem())
     {

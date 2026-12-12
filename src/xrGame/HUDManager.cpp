@@ -7,6 +7,7 @@
 #include "xrEngine/xr_input.h"
 #include "GamePersistent.h"
 #include "MainMenu.h"
+#include "MutantEvolution.h"
 #include "Grenade.h"
 #include "Spectator.h"
 #include "Car.h"
@@ -161,6 +162,7 @@ void CHUDManager::RenderUI()
     if (!b_online)
         return;
 
+    const bool evolution = mutant_evolution::prepared();
     if (true /*|| psHUD_Flags.is(HUD_DRAW | HUD_DRAW_RT)*/)
     {
         bool bodycamHidden=false;
@@ -169,14 +171,16 @@ void CHUDManager::RenderUI()
             const auto* actor=smart_cast<CActor*>(Level().CurrentViewEntity());
             bodycamHidden=!actor || !actor->g_Alive() || Device.Paused() || (pUIGame && pUIGame->TopInputReceiver());
         }
-        if(!bodycamHidden)HitMarker.Render();
+        if (!evolution && !bodycamHidden)
+            HitMarker.Render();
         if (pUIGame)
             pUIGame->Render();
 
         UI().RenderFont();
     }
 
-    m_pHUDTarget->Render();
+    if (!evolution)
+        m_pHUDTarget->Render();
 
     if (Device.Paused() && bShowPauseString)
     {

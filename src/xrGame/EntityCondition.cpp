@@ -11,6 +11,8 @@
 #include "Include/xrRender/Kinematics.h"
 #include "Common/object_broker.h"
 #include "ActorHelmet.h"
+#include "Actor.h"
+#include "ActorCondition.h"
 
 #define MAX_HEALTH 1.0f
 #define MIN_HEALTH -0.01f
@@ -160,7 +162,11 @@ void CEntityCondition::ChangeHealth(const float value)
     m_fDeltaHealth += (CanBeHarmed() || (value > 0)) ? value : 0;
 }
 
-void CEntityCondition::ChangePower(const float value) { m_fDeltaPower += value; }
+void CEntityCondition::ChangePower(const float value)
+{
+    const auto* actor = smart_cast<CActor*>(m_object);
+    m_fDeltaPower += actor ? actor->conditions().SurvivalRestorePower(value) : value;
+}
 void CEntityCondition::ChangeRadiation(const float value) { m_fDeltaRadiation += value; }
 void CEntityCondition::ChangePsyHealth(const float value) { m_fDeltaPsyHealth += value; }
 void CEntityCondition::ChangeCircumspection(const float value) { m_fDeltaCircumspection += value; }

@@ -58,6 +58,7 @@ bool CLevel::net_start_client2()
         {
             ClientReceive();
             Server->Update();
+            LoadingScreenPump();
         }
     }
 
@@ -168,11 +169,15 @@ bool CLevel::net_start_client4()
             CTimer timer_sync;
             timer_sync.Start();
             while (!net_isCompleted_Connect())
+            {
+                LoadingScreenPump();
                 Sleep(5);
+            }
             Msg("* connection sync: %d ms", timer_sync.GetElapsed_ms());
             while (!net_isCompleted_Sync())
             {
                 ClientReceive();
+                LoadingScreenPump();
                 Sleep(5);
             }
         }

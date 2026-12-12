@@ -10,6 +10,9 @@
 #include "level_changer.h"
 #include "Hit.h"
 #include "Actor.h"
+#include "CustomMonster.h"
+#include "MutantEvolution.h"
+#include "CommandMode.h"
 #include "xrServer_Objects_ALife.h"
 #include "Level.h"
 #include "xrAICore/Navigation/ai_object_location.h"
@@ -95,6 +98,44 @@ void CLevelChanger::shedule_Update(u32 dt)
 {
     inherited::shedule_Update(dt);
 
+    if (command_mode::active())
+    {
+        // Test the camera point against the authored three-dimensional volume.
+        // The technical actor's sphere must not activate a transition above it.
+        const Fvector camera = command_mode::camera_position();
+        bool inside = false;
+        for (const auto& shape : static_cast<CCF_Shape*>(GetCForm())->Shapes())
+        {
+            if (shape.type == 0)
+            {
+                Fvector center;
+                XFORM().transform_tiny(center, shape.data.sphere.P);
+                inside = camera.distance_to_sqr(center) <= shape.data.sphere.R * shape.data.sphere.R;
+            }
+            else if (shape.type == 1)
+            {
+                Fmatrix box, inverse;
+                box.mul_43(XFORM(), shape.data.box);
+                inverse.invert(box);
+                Fvector local;
+                inverse.transform_tiny(local, camera);
+                inside = std::abs(local.x) <= .5f && std::abs(local.y) <= .5f && std::abs(local.z) <= .5f;
+            }
+            if (inside)
+                break;
+        }
+        if (command_mode::transition_edge(ID(), inside) && m_b_enabled)
+        {
+            if (auto* ui = smart_cast<CUIGameSP*>(CurrentGameUI()))
+            {
+                Fvector position{0.f, 0.f, 0.f}, rotation{0.f, 0.f, 0.f};
+                ui->ChangeLevel(m_game_vertex_id, m_level_vertex_id, m_position, m_angles,
+                    position, rotation, false, m_invite_str, m_b_enabled);
+            }
+        }
+        return;
+    }
+
     const Fsphere& s = GetCForm()->getSphere();
     Fvector P;
     XFORM().transform_tiny(P, s.P);
@@ -104,11 +145,26 @@ void CLevelChanger::shedule_Update(u32 dt)
 }
 #include "xrAICore/Navigation/PatrolPath/patrol_path.h"
 #include "xrAICore/Navigation/PatrolPath/patrol_path_storage.h"
+
+namespace
+{
+bool can_enter(IGameObject* object)
+{
+    if (command_mode::active())
+        return false;
+    if (mutant_evolution::prepared())
+    {
+        auto* body = smart_cast<CCustomMonster*>(object);
+        return body && mutant_evolution::possessed(*body) && mutant_evolution::can_change_level();
+    }
+    auto* actor = smart_cast<CActor*>(object);
+    return actor && actor->g_Alive();
+}
+}
+
 void CLevelChanger::feel_touch_new(IGameObject* tpObject)
 {
-    CActor* l_tpActor = smart_cast<CActor*>(tpObject);
-    VERIFY(l_tpActor);
-    if (!l_tpActor->g_Alive())
+    if (!can_enter(tpObject))
         return;
 
     if (m_bSilentMode)
@@ -126,7 +182,7 @@ void CLevelChanger::feel_touch_new(IGameObject* tpObject)
         return;
     }
     Fvector p, r;
-    bool b = get_reject_pos(p, r);
+    bool b = get_reject_pos(p, r) && !mutant_evolution::prepared();
     CUIGameSP* pGameSP = smart_cast<CUIGameSP*>(CurrentGameUI());
     if (pGameSP)
         pGameSP->ChangeLevel(
@@ -164,9 +220,7 @@ bool CLevelChanger::get_reject_pos(Fvector& p, Fvector& r)
 
 bool CLevelChanger::feel_touch_contact(IGameObject* object)
 {
-    bool bRes = (((CCF_Shape*)GetCForm())->Contact(object));
-    bRes = bRes && smart_cast<CActor*>(object) && smart_cast<CActor*>(object)->g_Alive();
-    return bRes;
+    return can_enter(object) && static_cast<CCF_Shape*>(GetCForm())->Contact(object);
 }
 
 void CLevelChanger::update_actor_invitation()
@@ -178,17 +232,14 @@ void CLevelChanger::update_actor_invitation()
 
     for (; it != it_e; ++it)
     {
-        CActor* l_tpActor = smart_cast<CActor*>(*it);
-        VERIFY(l_tpActor);
-
-        if (!l_tpActor->g_Alive())
+        if (!can_enter(*it))
             continue;
 
         if (m_entrance_time + 5.0f < Device.fTimeGlobal)
         {
             CUIGameSP* pGameSP = smart_cast<CUIGameSP*>(CurrentGameUI());
             Fvector p, r;
-            bool b = get_reject_pos(p, r);
+            bool b = get_reject_pos(p, r) && !mutant_evolution::prepared();
 
             if (pGameSP)
                 pGameSP->ChangeLevel(

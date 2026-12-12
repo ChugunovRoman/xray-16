@@ -329,6 +329,13 @@ float ps_r2_gloss_factor = 4.0f;
 //- Mad Max
 
 // Temporary A/B switches of the render: like CCC_Integer, but not kept in user.ltx (always start at the default)
+float ps_r__load_dossier_blur = 0.f;
+class CCC_DossierBlur final : public CCC_Float
+{
+public:
+    using CCC_Float::CCC_Float;
+    void Save(IWriter*) override {}
+};
 int ps_r__bodycam = 0;
 static int bodycam_support = 1;
 
@@ -829,6 +836,7 @@ void xrRender_initconsole()
 {
     ZoneScoped;
 
+    CMD4(CCC_DossierBlur, "gw_load_modal_blur", &ps_r__load_dossier_blur, 0.f, 1.f);
     CMD3(CCC_Preset, "_preset", &ps_Preset, qpreset_token);
 
     CMD4(CCC_Integer, "rs_skeleton_update", &psSkeletonUpdate, 2, 128);

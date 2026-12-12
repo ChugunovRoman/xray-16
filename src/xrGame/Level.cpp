@@ -12,6 +12,8 @@
 #include "xrEngine/EngineThreading.h"
 #include "ParticlesObject.h"
 #include "Level.h"
+#include "MutantEvolution.h"
+#include "CommandMode.h"
 #include "level_preview_model.h"
 #include "VisionBatch.h"
 #include "Include/xrRender/Kinematics.h"
@@ -2550,6 +2552,8 @@ void CLevel::OnGameLogicFrame()
 {
     ZoneScoped;
     PERF_SCOPE(game_logic_frame);
+    command_mode::frame(*this);
+    mutant_evolution::frame(*this);
     // 29-game-thread-next.md, A2: UpdateWorkload of the bullets of a game/render overlap frame as a
     // task from here (the dispatch of the frame is over - nothing on the Game thread plays or reads the bullets' sounds
     // beside it any more) to its old place in seqParallel, where the Game thread waits for it (no-op unless
@@ -3081,6 +3085,7 @@ void CLevel::OnRender()
         // after the join: the Game thread has finished its frame
         ZoneScopedN("lvl_world_draw");
         gw::world_draw::Render();
+        command_mode::render();
     }
     {
         ZoneScopedN("lvl_RenderUI");

@@ -44,6 +44,7 @@
 #include "memory_manager.h"
 #include "enemy_manager.h"
 #include "Actor.h"
+#include "CommandMode.h"
 #include "xrEngine/xr_collide_form.h"
 #include "script_game_object.h"
 #include "xrScriptEngine/script_callback_ex.h"
@@ -1626,7 +1627,17 @@ void CGameObject::renderable_Render(u32 context_id, IRenderable* root)
     if (!svp_worker_is_current_thread())
         MakeMeCrow();
     // ~
-    GEnv.Render->add_Visual(context_id, root, Visual(), XFORM());
+    if (command_mode::active() && xray::perf::TlPass() == xray::perf::pass::Main &&
+        smart_cast<CAI_Stalker *>(this))
+    {
+        // The graph and the head indicator must use precisely the same model
+        // matrix, even if game logic advances XFORM during the world build.
+        Fmatrix world = XFORM();
+        GEnv.Render->add_Visual(context_id, root, Visual(), world);
+        command_mode::capture_render_head(*this, world);
+    }
+    else
+        GEnv.Render->add_Visual(context_id, root, Visual(), XFORM());
     Visual()->getVisData().hom_frame = Device.dwFrame;
 }
 
@@ -2370,6 +2381,8 @@ void CGameObject::OnRender()
 bool CGameObject::use(IGameObject* obj)
 {
     VERIFY(obj);
+    if (auto *actor = smart_cast<CActor *>(obj); actor && command_mode::anchor(*actor))
+        return false;
     CScriptGameObject* scriptObj = lua_game_object();
     if (scriptObj && scriptObj->m_door)
     {

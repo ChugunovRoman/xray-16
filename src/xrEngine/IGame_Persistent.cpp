@@ -9,6 +9,7 @@
 #include "xrCore/Profiling/SysDiag.hpp"
 #include "StringTable/StringTable.h"
 #include "xrScriptEngine/script_engine.hpp"
+#include "EngineThreading.h"
 
 #ifndef _EDITOR
 #include "Environment.h"
@@ -27,6 +28,7 @@
 #endif
 
 ENGINE_API IGame_Persistent* g_pGamePersistent = nullptr;
+extern ENGINE_API std::atomic<bool> g_bRendering;
 
 #ifndef _EDITOR
 namespace
@@ -691,8 +693,8 @@ void IGame_Persistent::Level_Set(u32 id)
             path[0] = 0;
     }
 
-    if (path[0])
-        m_pLoadingScreen->SetLevelLogo(path);
+    // The destination is valid even when this level has no legacy preview.
+    m_pLoadingScreen->SetLevelLogo(path);
 }
 
 int IGame_Persistent::Level_ID(pcstr name, pcstr ver, bool bSet)
@@ -1023,7 +1025,14 @@ void IGame_Persistent::LoadBegin()
     {
         loaded = false;
         phase_timer.Start();
-        load_stage = 0;
+        if (!m_pLoadingScreen || !m_pLoadingScreen->IsShown())
+        {
+            load_stage = 0;
+            // Precache may open a new reference after Level_Set; keep that same
+            // visible session's destination and completed work until it is hidden.
+            if (m_pLoadingScreen)
+                m_pLoadingScreen->Show(true);
+        }
         // 50n-frame-spike-report.md: no frame spike report until the level is in play and warmed up
         xray::perf::FrameSessionMark(xray::perf::frame_session::Exit);
     }
@@ -1117,13 +1126,36 @@ void IGame_Persistent::LoadStage(bool draw /*= true*/)
 
     if (draw)
         LoadDraw();
-    ++load_stage;
+    // Precache frame redraws do not complete another loading operation.
+    if (draw)
+        ++load_stage;
 }
 
 void IGame_Persistent::LoadDraw() const
 {
-    if (loaded)
+    if (loaded || GEnv.isDedicatedServer || !Device.b_is_Ready ||
+        g_bRendering.load(std::memory_order_relaxed) || XRay::Engine::IsGameThreadRunning() ||
+        !XRay::Engine::IsGameLogicThread())
         return;
+
+    // Cooperative boundaries may be reached while a loading resource is itself being prepared.
+    static bool drawing = false;
+    if (drawing)
+        return;
+    struct DrawScope
+    {
+        bool& active;
+        explicit DrawScope(bool& value) : active(value) { active = true; }
+        ~DrawScope() { active = false; }
+    } draw_scope(drawing);
+
+    // BeforeFrame skips seqFrame/seqFrameMT while a loading event runs. Feed the
+    // independent music stream here without invoking game logic or Lua callbacks.
+    if (GEnv.Sound && g_loading_screen_music.load(std::memory_order_relaxed))
+    {
+        GEnv.Sound->update(Device.vCameraPosition, Device.vCameraDirection, Device.vCameraTop, Device.vCameraRight);
+        GEnv.Sound->render();
+    }
 
     Device.dwFrame += 1;
 

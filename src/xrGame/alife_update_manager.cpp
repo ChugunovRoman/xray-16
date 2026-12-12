@@ -9,6 +9,7 @@
 #include "StdAfx.h"
 #include "addon_object_events.h"
 #include "alife_update_manager.h"
+#include "MutantEvolution.h"
 #include "addon_event_bus.h"
 #include "addon_api_alife_ext.h"
 #include "alife_simulator_header.h"
@@ -463,6 +464,9 @@ bool CALifeUpdateManager::change_level(NET_Packet& net_packet)
 {
     if (m_changing_level)
         return (false);
+    const bool evolution = mutant_evolution::prepared();
+    if (evolution && !mutant_evolution::start_level_change())
+        return false;
 
     // plans/lua_to_cpp/55-timeskip-squad-movement.md: fast travel calls ChangeLevel right after change_game_time - the
     // catch-up of the offline movement finishes before the save of the level change (one hitch on the loading)
@@ -532,13 +536,16 @@ bool CALifeUpdateManager::change_level(NET_Packet& net_packet)
     }
 
     string256 autoave_name;
-    strconcat(sizeof(autoave_name), autoave_name, Core.UserName, " - ", "autosave");
+    if (evolution)
+        xr_strcpy(autoave_name, mutant_evolution::travel_save_name);
+    else
+        strconcat(sizeof(autoave_name), autoave_name, Core.UserName, " - ", "autosave");
     LPCSTR temp0 = strchr(m_server_command_line->c_str(), '/');
     VERIFY(temp0);
     string256 temp;
     *m_server_command_line = strconcat(sizeof(temp), temp, autoave_name, temp0);
 
-    save(autoave_name);
+    save(autoave_name, !evolution, evolution);
     gw::addons::events::MarkLevelChange(); // the next ALife start (loading this autosave) is a level change
 
     graph().actor()->m_tGraphID = safe_graph_vertex_id;

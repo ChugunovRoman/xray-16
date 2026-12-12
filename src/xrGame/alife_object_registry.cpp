@@ -216,6 +216,7 @@ void CALifeObjectRegistry::load(IReader& file_stream)
     {
         if (CSE_ALifeDynamicObject* object = load_object(file_stream, unknown_count, inside_count))
             add(object);
+        LoadingScreenPump(); // Serialized object and script callbacks are complete at this boundary.
     }
 
     // C8: a guard for a parent missing from the stream for any other reason (a child always follows its parent, the

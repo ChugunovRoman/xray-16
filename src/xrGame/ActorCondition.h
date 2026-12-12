@@ -10,6 +10,7 @@ template <typename _return_type>
 class CScriptCallbackEx;
 class CActor;
 class CActorDeathEffector;
+class CInventoryItem;
 
 class CActorCondition : public CEntityCondition
 {
@@ -87,6 +88,12 @@ public:
     void ConditionStand(float weight);
     IC float MaxWalkWeight() const { return m_MaxWalkWeight; }
     float GetAlcohol() { return m_fAlcohol; }
+    // Transient Survival policy: never modifies base actor/config values or serialized saves.
+    void SetSurvivalTraits(float sprint_cost, float restore, bool pistol_only, bool panic);
+    static void SetSurvivalDefaults(float sprint_cost, float restore, bool pistol_only, bool panic);
+    bool SurvivalWeaponAllowed(CInventoryItem* item, bool notify = false) const;
+    bool SurvivalPanic() const { return m_survival_panic; }
+    float SurvivalRestorePower(float value) const { return value > 0.f ? value * m_survival_restore : value; }
     float GetPsy() { return 1.0f - GetPsyHealth(); }
     float GetSatiety() { return m_fSatiety; }
     IC float GetSatietyPower() const { return m_fV_SatietyPower * m_fSatiety; };
@@ -121,6 +128,10 @@ public:
     float GetMaxWoundProtection() const { return m_max_wound_protection; };
     float GetMaxFireWoundProtection() const { return m_max_fire_wound_protection; };
 protected:
+    float m_survival_sprint_cost = 1.f;
+    float m_survival_restore = 1.f;
+    bool m_survival_pistol_only = false;
+    bool m_survival_panic = false;
     SMedicineInfluenceValues m_curr_medicine_influence;
     float m_fAlcohol;
     float m_fV_Alcohol;

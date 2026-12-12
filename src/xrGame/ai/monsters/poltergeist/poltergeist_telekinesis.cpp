@@ -10,6 +10,20 @@ CPolterTele::CPolterTele(CPoltergeist* polter)
 
 CPolterTele::~CPolterTele() {}
 
+CPolterTele* CPoltergeist::player_tele() const
+{
+    return static_cast<CPolterTele*>(m_tele);
+}
+
+bool CPolterTele::player_raise(CPhysicsShellHolder& object)
+{
+    auto* held = m_object->CTelekinesis::activate(&object, m_pmt_raise_speed, m_pmt_object_height,
+        m_pmt_time_object_keep, false);
+    if (held)
+        held->set_sound(m_sound_tele_hold, m_sound_tele_throw);
+    return held != nullptr;
+}
+
 void CPolterTele::load(LPCSTR section)
 {
     inherited::load(section);
@@ -311,10 +325,15 @@ void CPolterTele::tele_fire_objects()
             CPhysicsShellHolder* hobj = tele_object.get_object();
 
             VERIFY(hobj);
-            hobj->set_collision_hit_callback(xr_new<SCollisionHitCallback>(hobj, m_pmt_object_collision_damage));
-            m_object->CTelekinesis::fire_t(tele_object.get_object(), enemy_pos,
-                tele_object.get_object()->Position().distance_to(enemy_pos) / m_pmt_fly_velocity);
+            throw_at(*hobj, enemy_pos);
             return;
         }
     }
+}
+
+void CPolterTele::throw_at(CPhysicsShellHolder& object, const Fvector& target)
+{
+    object.set_collision_hit_callback(xr_new<SCollisionHitCallback>(&object, m_pmt_object_collision_damage));
+    m_object->CTelekinesis::fire_t(&object, target,
+        std::max(.05f, object.Position().distance_to(target) / m_pmt_fly_velocity));
 }

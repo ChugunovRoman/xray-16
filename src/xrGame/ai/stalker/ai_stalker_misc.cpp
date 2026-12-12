@@ -26,6 +26,7 @@
 #include "danger_object_location.h"
 #include "member_order.h"
 #include "Level.h"
+#include "MutantEvolution.h"
 #include "Actor.h"
 #include "sound_player.h"
 #include "enemy_manager.h"
@@ -124,6 +125,17 @@ bool CAI_Stalker::is_nearby_idle_state_optimization_candidate() const
 
 ALife::ERelationType CAI_Stalker::tfGetRelationType(const CEntityAlive* tpEntityAlive) const
 {
+    // Possession exposes the existing fighter as an enemy without changing faction goodwill.
+    if (tpEntityAlive && tpEntityAlive != this)
+        if (const auto* stalker = smart_cast<const CAI_Stalker*>(tpEntityAlive))
+            if (mutant_evolution::controlled_stalker(*this) || mutant_evolution::controlled_stalker(*stalker))
+                return ALife::eRelationTypeEnemy;
+
+    // Ordinary rats remain neutral to stalkers, but the possessed rat and its pack are combatants.
+    if (tpEntityAlive && (mutant_evolution::possessed_rat(*tpEntityAlive) ||
+        (mutant_evolution::prepared() && tpEntityAlive->cNameSect() == "gw_evolution_rat_companion")))
+        return ALife::eRelationTypeEnemy;
+
     const CInventoryOwner* pOtherIO = smart_cast<const CInventoryOwner*>(tpEntityAlive);
 
     ALife::ERelationType relation = ALife::eRelationTypeDummy;

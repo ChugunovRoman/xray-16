@@ -7,7 +7,9 @@
 #include "xrServer.h"
 #include "xrAICore/Navigation/ai_object_location.h"
 #include "Level.h"
+#include "MutantEvolution.h"
 #include "ai/monsters/control_movement_base.h"
+#include "ai/monsters/control_path_builder_base.h"
 #include "ai/monsters/monster_velocity_space.h"
 #include "restricted_object.h"
 #include "Actor.h"
@@ -76,9 +78,8 @@ void CPsyDog::unregister_phantom(CPsyDogPhantom* phantom)
     if (it == m_storage.end())
         return;
 
-    m_storage.erase(it);
-
     const auto idx = std::distance(m_storage.begin(), it);
+    m_storage.erase(it);
     if (idx < m_max_phantoms_count)
         m_phantoms_die_time[idx] = time();
 }
@@ -90,7 +91,9 @@ void CPsyDog::unregister_phantom(CPsyDogPhantom* phantom)
 bool CPsyDog::spawn_phantom()
 {
     u32 node;
-    if (!control().path_builder().get_node_in_radius(ai_location().level_vertex_id(), 4, 8, 5, node))
+    const bool player = mutant_evolution::possessed(*this);
+    if (!control().path_builder().get_node_in_radius(ai_location().level_vertex_id(),
+            player ? 1.5f : 4.f, player ? 4.f : 8.f, player ? 24 : 5, node))
         return false;
 
     // set id to created server object
@@ -99,7 +102,11 @@ bool CPsyDog::spawn_phantom()
     CSE_Abstract* phantom = Level().spawn_item(phantomSection, ai().level_graph().vertex_position(node), node, 0xffff, true);
     //Alundaio: END
     CSE_ALifeMonsterBase* pSE_Monster = smart_cast<CSE_ALifeMonsterBase*>(phantom);
-    VERIFY(pSE_Monster);
+    if (!pSE_Monster)
+    {
+        F_entity_Destroy(phantom);
+        return false;
+    }
 
     pSE_Monster->m_spec_object_id = ID();
 
@@ -110,6 +117,74 @@ bool CPsyDog::spawn_phantom()
     F_entity_Destroy(phantom);
 
     return true;
+}
+
+void CPsyDog::SpawnPlayerPhantoms(const CEntityAlive* target)
+{
+    ClearPlayerPhantoms();
+    if (target && target->g_Alive() && !target->getDestroy())
+    {
+        m_player_phantom_target = target->ID();
+        m_player_phantom_target_name = target->cName();
+    }
+    m_player_phantom_until = Device.dwTimeGlobal + 5500;
+    for (u8 i = 0; i < std::min<u8>(m_max_phantoms_count, 2); ++i)
+        spawn_phantom();
+}
+
+void CPsyDog::ClearPlayerPhantoms()
+{
+    m_player_phantom_target = u16(-1);
+    m_player_phantom_target_name = nullptr;
+    m_player_phantom_until = 0;
+    delete_all_phantoms();
+}
+
+bool CPsyDog::PlayerPhantomsActive() const
+{
+    return g_Alive() && m_player_phantom_until && s32(m_player_phantom_until - Device.dwTimeGlobal) > 0;
+}
+
+CEntityAlive* CPsyDog::PlayerPhantomTarget()
+{
+    if (!PlayerPhantomsActive())
+        return nullptr;
+    auto* target = smart_cast<CEntityAlive*>(Level().Objects.net_Find(m_player_phantom_target));
+    if (target && !target->getDestroy() && target->g_Alive() && target->cName() == m_player_phantom_target_name)
+        return target;
+
+    // A summon remains useful without a melee hit. Acquire a visible enemy when one approaches.
+    xr_vector<IGameObject*> nearby;
+    Fvector origin;
+    Center(origin);
+    Level().ObjectSpace.GetNearest(nearby, origin, 18.f, this);
+    float closest = 18.f;
+    target = nullptr;
+    for (auto* object : nearby)
+    {
+        auto* candidate = smart_cast<CEntityAlive*>(object);
+        if (!candidate || candidate == Actor() || !candidate->g_Alive() || candidate->getDestroy() ||
+            candidate->cNameSect() == "gw_evolution_rat_companion" || !is_relation_enemy(candidate))
+            continue;
+        if (const auto* phantom = smart_cast<CPsyDogPhantom*>(candidate); phantom && phantom->BelongsTo(*this))
+            continue;
+        Fvector center, direction;
+        candidate->Center(center);
+        direction.sub(center, origin);
+        const float distance = direction.magnitude();
+        if (distance <= EPS_L || distance >= closest)
+            continue;
+        direction.div(distance);
+        collide::rq_result hit;
+        if (Level().ObjectSpace.RayPick(origin, direction, distance, collide::rqtBoth, hit, this) &&
+            hit.O != candidate)
+            continue;
+        closest = distance;
+        target = candidate;
+    }
+    m_player_phantom_target = target ? target->ID() : u16(-1);
+    m_player_phantom_target_name = target ? target->cName() : shared_str{};
+    return target;
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -209,6 +284,34 @@ void CPsyDogPhantom::Think()
 {
     if (is_wait_to_destroy_object())
         return;
+    if (m_parent && mutant_evolution::possessed(*m_parent))
+    {
+        if (!m_parent->PlayerPhantomsActive())
+        {
+            destroy_me();
+            return;
+        }
+        if (m_state == eWaitToAppear)
+        {
+            m_state = eAttack;
+            setVisible(TRUE);
+            setEnabled(TRUE);
+            CParticlesPlayer::StartParticles(m_particles_appear, Fvector().set(0.f, .1f, 0.f), ID());
+        }
+        auto* target = m_parent->PlayerPhantomTarget();
+        if (!target)
+        {
+            // Keep an untargeted summon visible for its full lifetime.
+            path().disable_path();
+            set_action(ACT_STAND_IDLE);
+            return;
+        }
+        if (EnemyMan.get_enemy() != target)
+            EnemyMan.force_enemy(target);
+        path().enable_path();
+        inherited::Think();
+        return;
+    }
     inherited::Think();
 
     if(!try_to_register_to_parent())

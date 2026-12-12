@@ -3,6 +3,9 @@
 #include "device.h"
 #include "EngineThreading.h"
 
+bool IRender::CapturePauseFrame() { return false; }
+void IRender::ReleasePauseFrame() {}
+
 namespace
 {
 // B2.1 light/glow graveyard (see resptrcode_light in Render.h). True only on the dedicated Game logic thread while

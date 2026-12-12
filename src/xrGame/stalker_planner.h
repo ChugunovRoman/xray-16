@@ -29,6 +29,7 @@ private:
     u32 m_solve_update_interval{0};
     u32 m_next_actuality_check_time{0};
     u32 m_actuality_check_interval{0};
+    bool m_command_wake_pending{false};
 
 protected:
     void add_evaluators();
@@ -44,6 +45,7 @@ public:
     virtual ~CStalkerPlanner();
     virtual void setup(CAI_Stalker* object);
     virtual void update(u32 time_delta);
+    void command_wake();
     IC void affect_cover(bool value);
     IC bool affect_cover() const;
 

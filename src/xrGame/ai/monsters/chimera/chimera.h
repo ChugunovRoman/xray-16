@@ -10,6 +10,7 @@ public:
     virtual void Load(LPCSTR section);
     virtual void reinit();
     virtual void UpdateCL();
+    EMotionAnim player_animation(EAction action);
 
     virtual void CheckSpecParams(u32 spec_params);
     virtual void HitEntityInJump(const CEntity* pEntity);
@@ -23,6 +24,10 @@ private:
 
     SVelocityParam m_velocity_rotate;
     SVelocityParam m_velocity_jump_start;
+    u32 m_player_idle_started = 0;
+    u32 m_player_gesture_started = 0;
+    u32 m_player_next_gesture = 18000;
+    u32 m_player_gesture_duration = 0;
 
     struct attack_params
     {

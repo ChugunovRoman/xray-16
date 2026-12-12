@@ -1,6 +1,8 @@
 #include "StdAfx.h"
 // #include <dinput.h>
 #include "Actor.h"
+#include "MutantEvolution.h"
+#include "CommandMode.h"
 #include "addon_object_events.h"
 #include "Torch.h"
 #include "trade.h"
@@ -40,6 +42,10 @@ bool g_bAutoClearCrouch = true;
 
 void CActor::IR_OnKeyboardPress(int cmd)
 {
+    if (command_mode::anchor(*this))
+        return;
+    if (mutant_evolution::prepared() && !mutant_evolution::anchor(*this))
+        return;
     ZoneScopedN("CActor::IR_OnKeyboardPress");
     ZoneTextF("EGameAction %d", cmd);
 
@@ -234,6 +240,8 @@ void CActor::IR_OnKeyboardPress(int cmd)
 
 void CActor::IR_OnMouseWheel(float x, float y)
 {
+    if (command_mode::anchor(*this))
+        return;
     if (GamePersistent().GetHudTuner().is_active())
         return;
 
@@ -276,6 +284,8 @@ void CActor::IR_OnMouseWheel(float x, float y)
 
 void CActor::IR_OnKeyboardRelease(int cmd)
 {
+    if (command_mode::anchor(*this))
+        return;
     if (GamePersistent().GetHudTuner().is_active())
         return;
 
@@ -322,6 +332,10 @@ void CActor::IR_OnKeyboardRelease(int cmd)
 
 void CActor::IR_OnKeyboardHold(int cmd)
 {
+    if (command_mode::anchor(*this))
+        return;
+    if (mutant_evolution::prepared() && !mutant_evolution::anchor(*this))
+        return;
     if (GamePersistent().GetHudTuner().is_active())
         return;
 
@@ -402,6 +416,8 @@ void CActor::OnAxisMove(float x, float y, float scaleX, float scaleY, bool inver
 
 void CActor::IR_OnMouseMove(int dx, int dy)
 {
+    if (command_mode::anchor(*this))
+        return;
     if (GamePersistent().GetHudTuner().is_active())
         return;
 
@@ -425,6 +441,10 @@ void CActor::IR_OnMouseMove(int dx, int dy)
 
 void CActor::IR_OnControllerPress(int cmd, const ControllerAxisState& state)
 {
+    if (command_mode::anchor(*this))
+        return;
+    if (mutant_evolution::prepared() && !mutant_evolution::anchor(*this))
+        return;
     switch (cmd)
     {
     case kLOOK_AROUND:
@@ -509,6 +529,8 @@ void CActor::IR_OnControllerPress(int cmd, const ControllerAxisState& state)
 
 void CActor::IR_OnControllerRelease(int cmd, const ControllerAxisState& state)
 {
+    if (command_mode::anchor(*this))
+        return;
     if (Remote() || !g_Alive())
         return;
 
@@ -539,6 +561,10 @@ void CActor::IR_OnControllerRelease(int cmd, const ControllerAxisState& state)
 
 void CActor::IR_OnControllerHold(int cmd, const ControllerAxisState& state)
 {
+    if (command_mode::anchor(*this))
+        return;
+    if (mutant_evolution::prepared() && !mutant_evolution::anchor(*this))
+        return;
     if (cmd == kLOOK_AROUND)
     {
         PIItem iitem = inventory().ActiveItem();
@@ -620,6 +646,8 @@ void CActor::IR_OnControllerHold(int cmd, const ControllerAxisState& state)
 
 void CActor::IR_OnControllerAttitudeChange(Fvector change)
 {
+    if (command_mode::anchor(*this))
+        return;
     PIItem iitem = inventory().ActiveItem();
     if (iitem && iitem->cast_hud_item())
         iitem->cast_hud_item()->ResetSubStateTime();
@@ -794,7 +822,7 @@ void CActor::ActorUse()
 
 BOOL CActor::HUDview() const
 {
-    return IsFocused() && (cam_active == eacFirstEye) &&
+    return (!mutant_evolution::anchor(*this) || mutant_evolution::host_hud(*this)) && IsFocused() && (cam_active == eacFirstEye) &&
         ((!m_holder) || (m_holder && m_holder->allowWeapon() && m_holder->HUDView()));
 }
 

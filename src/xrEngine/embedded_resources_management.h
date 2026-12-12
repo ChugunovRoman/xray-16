@@ -88,15 +88,39 @@ inline void ExtractAndSetWindowIcon(SDL_Window* wnd, int iconIdx)
 {
     ZoneScoped;
 
-    const HICON icon = (HICON)ExtractImage(iconIdx, IMAGE_ICON);
-
     SDL_SysWMinfo info;
     SDL_VERSION(&info.version);
     R_ASSERT2(SDL_GetWindowWMInfo(wnd, &info), SDL_GetError());
 
     const HWND hwnd = info.info.win.window;
-    SendMessage(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)icon);
-    SendMessage(hwnd, WM_SETICON, ICON_BIG, (LPARAM)icon);
+    // Load native-size frames instead of stretching one small icon on the taskbar.
+    // Resolve the DPI helpers dynamically to retain support for older Windows.
+    using DpiForWindow = UINT(WINAPI*)(HWND);
+    using MetricsForDpi = int(WINAPI*)(int, UINT);
+    using SystemMetrics = int(WINAPI*)(int);
+    const HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    const auto dpiForWindow = reinterpret_cast<DpiForWindow>(GetProcAddress(user32, "GetDpiForWindow"));
+    const auto metricsForDpi = reinterpret_cast<MetricsForDpi>(GetProcAddress(user32, "GetSystemMetricsForDpi"));
+    const auto systemMetrics = reinterpret_cast<SystemMetrics>(GetProcAddress(user32, "GetSystemMetrics"));
+    const UINT dpi = dpiForWindow ? dpiForWindow(hwnd) : 0;
+    // xrCore excludes NOSYSMETRICS declarations; these are the stable WinUser metric IDs.
+    constexpr int iconWidth = 11, iconHeight = 12, smallIconWidth = 49, smallIconHeight = 50;
+    const auto metric = [=](int index, int fallback)
+    {
+        const int value = dpi && metricsForDpi ? metricsForDpi(index, dpi) :
+            systemMetrics ? systemMetrics(index) : fallback;
+        return value > 0 ? value : fallback;
+    };
+    // Shared resource icons stay valid for the complete window lifetime.
+    const HICON small = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(iconIdx),
+        IMAGE_ICON, metric(smallIconWidth, 16), metric(smallIconHeight, 16), LR_DEFAULTCOLOR | LR_SHARED));
+    const HICON big = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(iconIdx),
+        IMAGE_ICON, metric(iconWidth, 32), metric(iconHeight, 32), LR_DEFAULTCOLOR | LR_SHARED));
+    if (small || big)
+    {
+        SendMessage(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(small ? small : big));
+        SendMessage(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big ? big : small));
+    }
 }
 #else
 inline SDL_Surface* ExtractSplashScreen()

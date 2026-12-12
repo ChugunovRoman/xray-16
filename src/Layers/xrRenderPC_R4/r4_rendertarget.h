@@ -245,6 +245,9 @@ public:
     ref_shader s_postprocess_msaa; // if MSAA is disabled, just an alias of s_bloom
     ref_geom g_postprocess;
     ref_shader s_menu;
+    ref_shader s_dossier_blur;
+    ref_rt rt_pause_frame, rt_pause_work, rt_pause_blur;
+    ref_shader s_pause_blur_h, s_pause_blur_v, s_pause_background;
     ref_geom g_menu;
 #if 0 // kept for historical reasons
     ref_shader s_flip;

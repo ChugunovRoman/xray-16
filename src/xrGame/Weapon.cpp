@@ -8,6 +8,8 @@
 #include "Inventory.h"
 #include "xrServer_Objects_ALife_Items.h"
 #include "Actor.h"
+#include "ActorCondition.h"
+#include "MutantEvolution.h"
 #include "ActorEffector.h"
 #include "Level.h"
 #include "npc_cpp_profile.h"
@@ -41,6 +43,8 @@
 #include "xrCommon/xr_map.h"
 #include "weapon_inv_icon.h"
 #include "xrEngine/Render.h"
+#include "xrScriptEngine/script_engine.hpp"
+#include "script_game_object.h"
 
 #define WEAPON_REMOVE_TIME 60000
 #define ROTATION_TIME 0.25f
@@ -417,6 +421,11 @@ void CWeapon::UpdateXFormFromOwner(EOwnerBones bones)
 
     // Get access to entity and its visual
     CEntityAlive* E = smart_cast<CEntityAlive*>(H_Parent());
+    if (const auto* actor = smart_cast<CActor*>(E))
+    {
+        if (auto* host = mutant_evolution::weapon_body(*actor); host && actor->inventory().ActiveItem() == this)
+            E = host;
+    }
 
     if (!E)
     {
@@ -2546,6 +2555,12 @@ BOOL CWeapon::CheckForMisfire()
 
         bMisfire = true;
         SwitchState(eMisfire);
+        if (auto* actor = smart_cast<CActor*>(H_Parent()); actor && actor->conditions().SurvivalPanic())
+        {
+            // Only the transition into a real misfire, not every trigger pull on a jammed gun.
+            luabind::functor<bool> panic;
+            if (GEnv.ScriptEngine->functor("gw_survival_traits.on_jam", panic)) panic(lua_game_object());
+        }
 
         return TRUE;
     }
