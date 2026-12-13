@@ -290,6 +290,22 @@ float multiplier()
         return session.shift;
     return 1.f;
 }
+// Is a key bound to the action held now: the first two slots of the binding (the keyboard; the pad is not read here,
+// as it never was). The camera of the mode follows the bindings of the player instead of a fixed WASD.
+bool action_held(EGameActions action)
+{
+    if (!pInput)
+        return false;
+    const key_binding &binding = g_key_bindings[action];
+    for (u8 i = 0; i < 2; ++i)
+    {
+        const keyboard_key *key = binding.m_keyboard[i];
+        if (key && key->dik != 0 && pInput->iGetAsyncKeyState(key->dik))
+            return true;
+    }
+    return false;
+}
+
 void push(const char *kind, int key = 0)
 {
     if (session.events.size() < 128)
@@ -632,17 +648,20 @@ void frame(CLevel &level)
         right.crossproduct(Fvector().set(0, 1, 0), direction);
         right.normalize_safe();
         Fvector delta{0, 0, 0};
-        if (pInput->iGetAsyncKeyState(SDL_SCANCODE_W))
+        // The camera moves by the bindings of the player: the movement actions and, for the height, the jump and the
+        // crouch ones. A keyboard of WASD or ESDF works the same, and a key an action of its own takes (the map, the
+        // PDA) does not move the camera.
+        if (action_held(kFWD))
             delta.add(direction);
-        if (pInput->iGetAsyncKeyState(SDL_SCANCODE_S))
+        if (action_held(kBACK))
             delta.sub(direction);
-        if (pInput->iGetAsyncKeyState(SDL_SCANCODE_D))
+        if (action_held(kR_STRAFE))
             delta.add(right);
-        if (pInput->iGetAsyncKeyState(SDL_SCANCODE_A))
+        if (action_held(kL_STRAFE))
             delta.sub(right);
-        if (pInput->iGetAsyncKeyState(SDL_SCANCODE_SPACE))
+        if (action_held(kJUMP))
             delta.y += 1;
-        if (pInput->iGetAsyncKeyState(SDL_SCANCODE_LCTRL) || pInput->iGetAsyncKeyState(SDL_SCANCODE_RCTRL))
+        if (action_held(kCROUCH))
             delta.y -= 1;
         if (delta.square_magnitude() > EPS_S)
         {
