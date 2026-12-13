@@ -308,7 +308,7 @@ bool movement_key(EGameActions key, bool down)
     case kBACK: run.movement[1] = down; return true;
     case kL_STRAFE: run.movement[2] = down; return true;
     case kR_STRAFE: run.movement[3] = down; return true;
-    case kACCEL: run.movement[4] = down; return true;
+    case kEVOLUTION_SPRINT: run.movement[4] = down; return true;
     default: return false;
     }
 }

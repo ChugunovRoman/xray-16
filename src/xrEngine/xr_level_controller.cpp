@@ -236,6 +236,7 @@ game_action actions[] =
     { "evolution_menu",        kEVOLUTION_MENU,            _sp,    EKeyContext::Evolution },
     { "evolution_map",         kEVOLUTION_MAP,             _sp,    EKeyContext::Evolution },
     { "evolution_camera",      kEVOLUTION_CAMERA,          _sp,    EKeyContext::Evolution },
+    { "evolution_sprint",      kEVOLUTION_SPRINT,          _sp,    EKeyContext::Evolution },
 
     { nullptr,                  kLASTACTION,                _both }
 };
@@ -1477,6 +1478,7 @@ class CCC_DefControls : public CCC_UnBindAll
         { kEVOLUTION_MENU,         { SDL_SCANCODE_P,        SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_LEFTSHOULDER } },
         { kEVOLUTION_MAP,          { SDL_SCANCODE_M,        SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_RIGHTSHOULDER } },
         { kEVOLUTION_CAMERA,       { SDL_SCANCODE_V,        SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_INVALID } },
+        { kEVOLUTION_SPRINT,       { SDL_SCANCODE_LCTRL,    SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_INVALID } },
     };
     // clang-format on
 

@@ -281,7 +281,8 @@ void key_binding_registrator::script_register(lua_State* luaState)
                 value("kEVOLUTION_JUMP",           int(kEVOLUTION_JUMP)),
                 value("kEVOLUTION_MENU",           int(kEVOLUTION_MENU)),
                 value("kEVOLUTION_MAP",            int(kEVOLUTION_MAP)),
-                value("kEVOLUTION_CAMERA",         int(kEVOLUTION_CAMERA))
+                value("kEVOLUTION_CAMERA",         int(kEVOLUTION_CAMERA)),
+                value("kEVOLUTION_SPRINT",         int(kEVOLUTION_SPRINT))
             ],
 
         class_<KeyBindingRegistrator>("DIK_keys")
