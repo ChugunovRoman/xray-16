@@ -12,7 +12,9 @@
 
 namespace
 {
-constexpr float kMinCellSize = 8.0f;
+// NB: unity builds merge several .cpp files of xrGame into one TU, so anonymous-namespace names must stay unique
+// across the directory (UIFactionVisualGridWnd.cpp declares its own kMinCellSize).
+constexpr float kMinIconCellSize = 8.0f;
 // The live icon textures: a texture of an object that is not shown is dropped above this. The icons of 9k sections
 // would cost gigabytes (GetEquipmentIconShader keeps every shader it made for good), the grid keeps only the ones
 // around the view.
@@ -72,8 +74,8 @@ void CUIItemIconGridWnd::InitFromXML(CUIXml& xml, pcstr path, int index)
 {
     CUIXmlInit::InitWindow(xml, path, index, this);
 
-    m_cell_size.x = std::max(kMinCellSize, xml.ReadAttribFlt(path, index, "cell_width", m_cell_size.x));
-    m_cell_size.y = std::max(kMinCellSize, xml.ReadAttribFlt(path, index, "cell_height", m_cell_size.y));
+    m_cell_size.x = std::max(kMinIconCellSize, xml.ReadAttribFlt(path, index, "cell_width", m_cell_size.x));
+    m_cell_size.y = std::max(kMinIconCellSize, xml.ReadAttribFlt(path, index, "cell_height", m_cell_size.y));
     m_cell_spacing.x = std::max(0.0f, xml.ReadAttribFlt(path, index, "cell_spacing_x", m_cell_spacing.x));
     m_cell_spacing.y = std::max(0.0f, xml.ReadAttribFlt(path, index, "cell_spacing_y", m_cell_spacing.y));
     m_padding.x = std::max(0.0f, xml.ReadAttribFlt(path, index, "padding_x", m_padding.x));

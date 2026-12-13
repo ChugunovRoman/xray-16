@@ -112,14 +112,15 @@ inline void ExtractAndSetWindowIcon(SDL_Window* wnd, int iconIdx)
         return value > 0 ? value : fallback;
     };
     // Shared resource icons stay valid for the complete window lifetime.
-    const HICON small = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(iconIdx),
+    // NB: names must not be "small"/"big" - the Windows SDK defines 'small' as a macro (rpcndr.h).
+    const HICON smallIcon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(iconIdx),
         IMAGE_ICON, metric(smallIconWidth, 16), metric(smallIconHeight, 16), LR_DEFAULTCOLOR | LR_SHARED));
-    const HICON big = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(iconIdx),
+    const HICON bigIcon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(iconIdx),
         IMAGE_ICON, metric(iconWidth, 32), metric(iconHeight, 32), LR_DEFAULTCOLOR | LR_SHARED));
-    if (small || big)
+    if (smallIcon || bigIcon)
     {
-        SendMessage(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(small ? small : big));
-        SendMessage(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big ? big : small));
+        SendMessage(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon ? smallIcon : bigIcon));
+        SendMessage(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(bigIcon ? bigIcon : smallIcon));
     }
 }
 #else
