@@ -232,6 +232,18 @@ enum EGameActions : u32
     kEVOLUTION_CAMERA,
     kEVOLUTION_SPRINT,
 
+    // The command mode: the camera, the modifiers of its speed / selection and the panel. Appended after the evolution
+    // ones for the same reason - the ids of the actions before them go to Lua and to the plugins.
+    kCOMMAND_FWD,
+    kCOMMAND_BACK,
+    kCOMMAND_LEFT,
+    kCOMMAND_RIGHT,
+    kCOMMAND_UP,
+    kCOMMAND_DOWN,
+    kCOMMAND_ADD_SELECT,
+    kCOMMAND_SPEED,
+    kCOMMAND_EXPAND,
+
     kLASTACTION,
     kNOTBINDED
 };
@@ -243,6 +255,7 @@ enum class EKeyContext
     PDA,
     Talk,
     Evolution,
+    Command, // the camera of the command mode: its keys repeat the movement ones without a conflict
 };
 
 constexpr char GAME_ACTION_MARK = 27; // escape symbol

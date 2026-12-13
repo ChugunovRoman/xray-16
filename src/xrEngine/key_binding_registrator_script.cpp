@@ -55,7 +55,8 @@ void key_binding_registrator::script_register(lua_State* luaState)
                 value("ui",                         int(EKeyContext::UI)),
                 value("pda",                        int(EKeyContext::PDA)),
                 value("talk",                       int(EKeyContext::Talk)),
-                value("evolution",                  int(EKeyContext::Evolution))
+                value("evolution",                  int(EKeyContext::Evolution)),
+                value("command",                    int(EKeyContext::Command))
             ],
 
         class_<EnumGameActions>("key_bindings")
@@ -282,7 +283,16 @@ void key_binding_registrator::script_register(lua_State* luaState)
                 value("kEVOLUTION_MENU",           int(kEVOLUTION_MENU)),
                 value("kEVOLUTION_MAP",            int(kEVOLUTION_MAP)),
                 value("kEVOLUTION_CAMERA",         int(kEVOLUTION_CAMERA)),
-                value("kEVOLUTION_SPRINT",         int(kEVOLUTION_SPRINT))
+                value("kEVOLUTION_SPRINT",         int(kEVOLUTION_SPRINT)),
+                value("kCOMMAND_FWD",              int(kCOMMAND_FWD)),
+                value("kCOMMAND_BACK",             int(kCOMMAND_BACK)),
+                value("kCOMMAND_LEFT",             int(kCOMMAND_LEFT)),
+                value("kCOMMAND_RIGHT",            int(kCOMMAND_RIGHT)),
+                value("kCOMMAND_UP",               int(kCOMMAND_UP)),
+                value("kCOMMAND_DOWN",             int(kCOMMAND_DOWN)),
+                value("kCOMMAND_ADD_SELECT",       int(kCOMMAND_ADD_SELECT)),
+                value("kCOMMAND_SPEED",            int(kCOMMAND_SPEED)),
+                value("kCOMMAND_EXPAND",           int(kCOMMAND_EXPAND))
             ],
 
         class_<KeyBindingRegistrator>("DIK_keys")

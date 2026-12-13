@@ -238,6 +238,15 @@ game_action actions[] =
     { "evolution_camera",      kEVOLUTION_CAMERA,          _sp,    EKeyContext::Evolution },
     { "evolution_sprint",      kEVOLUTION_SPRINT,          _sp,    EKeyContext::Evolution },
 
+    { "command_fwd",           kCOMMAND_FWD,                _sp,    EKeyContext::Command },
+    { "command_back",          kCOMMAND_BACK,               _sp,    EKeyContext::Command },
+    { "command_left",          kCOMMAND_LEFT,               _sp,    EKeyContext::Command },
+    { "command_right",         kCOMMAND_RIGHT,              _sp,    EKeyContext::Command },
+    { "command_up",            kCOMMAND_UP,                 _sp,    EKeyContext::Command },
+    { "command_down",          kCOMMAND_DOWN,               _sp,    EKeyContext::Command },
+    { "command_add_select",    kCOMMAND_ADD_SELECT,         _sp,    EKeyContext::Command },
+    { "command_speed",         kCOMMAND_SPEED,              _sp,    EKeyContext::Command },
+    { "command_expand",        kCOMMAND_EXPAND,             _sp,    EKeyContext::Command },
     { nullptr,                  kLASTACTION,                _both }
 };
 
@@ -1479,6 +1488,17 @@ class CCC_DefControls : public CCC_UnBindAll
         { kEVOLUTION_MAP,          { SDL_SCANCODE_M,        SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_RIGHTSHOULDER } },
         { kEVOLUTION_CAMERA,       { SDL_SCANCODE_V,        SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_INVALID } },
         { kEVOLUTION_SPRINT,       { SDL_SCANCODE_LCTRL,    SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_INVALID } },
+
+        // The command mode: the camera keeps the WASD / space / ctrl keys of the mode as it was, the modifiers - alt / shift
+        { kCOMMAND_FWD,            { SDL_SCANCODE_W,        SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_INVALID } },
+        { kCOMMAND_BACK,           { SDL_SCANCODE_S,        SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_INVALID } },
+        { kCOMMAND_LEFT,           { SDL_SCANCODE_A,        SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_INVALID } },
+        { kCOMMAND_RIGHT,          { SDL_SCANCODE_D,        SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_INVALID } },
+        { kCOMMAND_UP,             { SDL_SCANCODE_SPACE,    SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_INVALID } },
+        { kCOMMAND_DOWN,           { SDL_SCANCODE_LCTRL,    SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_INVALID } },
+        { kCOMMAND_ADD_SELECT,     { SDL_SCANCODE_LSHIFT,   SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_INVALID } },
+        { kCOMMAND_SPEED,          { SDL_SCANCODE_LALT,     SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_INVALID } },
+        { kCOMMAND_EXPAND,         { MOUSE_3,               SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_INVALID } },
     };
     // clang-format on
 

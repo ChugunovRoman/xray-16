@@ -282,16 +282,9 @@ float setting(pcstr name, float fallback)
 {
     return pSettings->read_if_exists<float>("gw_command_camera", name, fallback);
 }
-float multiplier()
-{
-    if (pInput->iGetAsyncKeyState(SDL_SCANCODE_LALT) || pInput->iGetAsyncKeyState(SDL_SCANCODE_RALT))
-        return session.alt;
-    if (pInput->iGetAsyncKeyState(SDL_SCANCODE_LSHIFT) || pInput->iGetAsyncKeyState(SDL_SCANCODE_RSHIFT))
-        return session.shift;
-    return 1.f;
-}
 // Is a key bound to the action held now: the first two slots of the binding (the keyboard; the pad is not read here,
-// as it never was). The camera of the mode follows the bindings of the player instead of a fixed WASD.
+// as it never was). The camera of the command mode has actions of its own, so a key the player gives to another action
+// (the map, the PDA) or rebinds for his movement never moves it by accident.
 bool action_held(EGameActions action)
 {
     if (!pInput)
@@ -305,14 +298,20 @@ bool action_held(EGameActions action)
     }
     return false;
 }
-
+float multiplier()
+{
+    if (action_held(kCOMMAND_SPEED))
+        return session.alt;
+    if (action_held(kCOMMAND_ADD_SELECT))
+        return session.shift;
+    return 1.f;
+}
 void push(const char *kind, int key = 0)
 {
     if (session.events.size() < 128)
         session.events.push_back(
             {kind, key, session.expanded ? session.cursor_x : .5f, session.expanded ? session.cursor_y : .5f,
-                pInput && (pInput->iGetAsyncKeyState(SDL_SCANCODE_LSHIFT) ||
-                    pInput->iGetAsyncKeyState(SDL_SCANCODE_RSHIFT))});
+                action_held(kCOMMAND_ADD_SELECT)});
 }
 bool ui_input()
 {
@@ -348,6 +347,12 @@ class Input final : public IInputReceiver
             Level().IR_OnKeyboardPress(key);
             return;
         }
+        if (GetBindedAction(key, EKeyContext::Command) == kCOMMAND_EXPAND)
+        {
+            set_expanded(!session.expanded);
+            push("middle");
+            return;
+        }
         if (session.expanded && key >= SDL_SCANCODE_1 && key <= SDL_SCANCODE_0)
             push("hotkey", key == SDL_SCANCODE_0 ? 10 : key - SDL_SCANCODE_1 + 1);
     }
@@ -368,7 +373,8 @@ class Input final : public IInputReceiver
             Level().IR_OnMousePress(key);
             return;
         }
-        if (key == MOUSE_3)
+        // The panel opens by its own bind (command_expand, the middle button by default), a keyboard key or a mouse one
+        if (GetBindedAction(key, EKeyContext::Command) == kCOMMAND_EXPAND)
         {
             set_expanded(!session.expanded);
             push("middle");
@@ -413,9 +419,8 @@ class Input final : public IInputReceiver
             GetUICursor().SetUICursorPosition({session.cursor_x * 1024.f, session.cursor_y * 768.f});
             return;
         }
-        const bool alt = pInput->iGetAsyncKeyState(SDL_SCANCODE_LALT) || pInput->iGetAsyncKeyState(SDL_SCANCODE_RALT);
-        const bool shift =
-            pInput->iGetAsyncKeyState(SDL_SCANCODE_LSHIFT) || pInput->iGetAsyncKeyState(SDL_SCANCODE_RSHIFT);
+        const bool alt = action_held(kCOMMAND_SPEED);
+        const bool shift = action_held(kCOMMAND_ADD_SELECT);
         const float turn = session.sensitivity * (alt ? session.alt_turn : shift ? session.shift_turn : 1.f);
         session.yaw += dx * turn;
         session.pitch = clampr(session.pitch - dy * turn, -1.55f, 1.55f);
@@ -648,20 +653,20 @@ void frame(CLevel &level)
         right.crossproduct(Fvector().set(0, 1, 0), direction);
         right.normalize_safe();
         Fvector delta{0, 0, 0};
-        // The camera moves by the bindings of the player: the movement actions and, for the height, the jump and the
-        // crouch ones. A keyboard of WASD or ESDF works the same, and a key an action of its own takes (the map, the
-        // PDA) does not move the camera.
-        if (action_held(kFWD))
+        // The camera moves by the actions of its own group in the options (Controls -> Command mode): they repeat the
+        // movement keys by default but are set up apart, so a key of another action (the map, the PDA) or a rebind of the
+        // movement never moves the camera, and a rebind here never moves the actor.
+        if (action_held(kCOMMAND_FWD))
             delta.add(direction);
-        if (action_held(kBACK))
+        if (action_held(kCOMMAND_BACK))
             delta.sub(direction);
-        if (action_held(kR_STRAFE))
+        if (action_held(kCOMMAND_RIGHT))
             delta.add(right);
-        if (action_held(kL_STRAFE))
+        if (action_held(kCOMMAND_LEFT))
             delta.sub(right);
-        if (action_held(kJUMP))
+        if (action_held(kCOMMAND_UP))
             delta.y += 1;
-        if (action_held(kCROUCH))
+        if (action_held(kCOMMAND_DOWN))
             delta.y -= 1;
         if (delta.square_magnitude() > EPS_S)
         {
@@ -696,8 +701,7 @@ luabind::object cursor(lua_State *L)
     auto result = luabind::newtable(L);
     result["x"] = session.cursor_x;
     result["y"] = session.cursor_y;
-    result["shift"] = pInput &&
-        (pInput->iGetAsyncKeyState(SDL_SCANCODE_LSHIFT) || pInput->iGetAsyncKeyState(SDL_SCANCODE_RSHIFT));
+    result["shift"] = action_held(kCOMMAND_ADD_SELECT);
     return result;
 }
 luabind::object poll(lua_State *L)

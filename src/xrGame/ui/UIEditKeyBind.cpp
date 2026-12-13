@@ -393,11 +393,13 @@ void CUIEditKeyBind::OnMessage(LPCSTR message)
     }
 
     const game_action* other_action = ActionNameToPtr(command, true);
-    const bool own_evolution = m_action && m_action->key_context == EKeyContext::Evolution;
-    const bool other_evolution = other_action && other_action->key_context == EKeyContext::Evolution;
-    if (own_evolution || other_evolution)
+    // An action of a context of its own (the evolution, the command mode) may repeat the keys of the game actions and of
+    // the other contexts: only a row of the same context gives the key up
+    const EKeyContext own_context = m_action ? m_action->key_context : EKeyContext::Undefined;
+    const EKeyContext other_context = other_action ? other_action->key_context : EKeyContext::Undefined;
+    if (own_context != EKeyContext::Undefined || other_context != EKeyContext::Undefined)
     {
-        if (own_evolution && other_evolution)
+        if (own_context == other_context)
             ClearKey();
         return;
     }
