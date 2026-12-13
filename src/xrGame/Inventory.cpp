@@ -2,6 +2,7 @@
 #include "addon_object_events.h"
 #include "Inventory.h"
 #include "Actor.h"
+#include "ActorCondition.h"
 #include "CustomOutfit.h"
 #include "CustomDetector.h"
 #include "trade.h"
@@ -403,6 +404,8 @@ bool CInventory::DropItem(CGameObject* pObj, bool just_before_destroy, bool dont
 bool CInventory::Slot(u16 slot_id, PIItem pIItem, bool bNotActivate, bool strict_placement)
 {
     VERIFY(pIItem);
+    auto* actor = smart_cast<CActor*>(m_pOwner);
+    if (actor && !actor->conditions().SurvivalWeaponAllowed(pIItem, true)) return false;
 
     if (ItemFromSlot(slot_id) == pIItem)
         return false;
@@ -646,6 +649,9 @@ void CInventory::Activate(u16 slot, bool bForce)
     if (slot != NO_ACTIVE_SLOT)
         tmp_item = ItemFromSlot(slot);
 
+    auto* actor = smart_cast<CActor*>(m_pOwner);
+    if (actor && !actor->conditions().SurvivalWeaponAllowed(tmp_item, true)) return;
+
     if (tmp_item && IsSlotBlocked(tmp_item) && (!bForce))
     {
         // to restore after unblocking ...
@@ -745,6 +751,13 @@ void CInventory::SendActionEvent(u16 cmd, u32 flags)
 bool CInventory::Action(u16 cmd, u32 flags)
 {
     CActor* pActor = smart_cast<CActor*>(m_pOwner);
+    if (pActor && (cmd == kWPN_FIRE || cmd == kWPN_RELOAD || cmd == kWPN_FUNC || cmd == kWPN_ZOOM || cmd == kWPN_ZOOM_SECOND)
+        && !pActor->conditions().SurvivalWeaponAllowed(ActiveItem(), true))
+    {
+        // A restored/previously equipped forbidden weapon cannot attack or reload.
+        if (auto* weapon = smart_cast<CWeapon*>(ActiveItem())) weapon->Action(kWPN_FIRE, CMD_STOP);
+        return false;
+    }
 
     if (pActor)
     {
@@ -1364,6 +1377,8 @@ bool CInventory::InRuck(const CInventoryItem* pIItem) const
 
 bool CInventory::CanPutInSlot(PIItem pIItem, u16 slot_id) const
 {
+    const auto* actor = smart_cast<CActor*>(m_pOwner);
+    if (actor && !actor->conditions().SurvivalWeaponAllowed(pIItem, true)) return false;
     if (!m_bSlotsUseful)
         return false;
 

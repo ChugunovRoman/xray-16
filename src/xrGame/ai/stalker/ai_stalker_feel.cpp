@@ -8,6 +8,10 @@
 
 #include "StdAfx.h"
 #include "ai_stalker.h"
+#include "MutantEvolution.h"
+#include "Actor.h"
+#include "Inventory.h"
+#include "Weapon.h"
 #include "inventory_item.h"
 #include "memory_manager.h"
 #include "visual_memory_manager.h"
@@ -36,8 +40,19 @@ bool CAI_Stalker::feel_vision_isRelevant(IGameObject* O)
 
 void CAI_Stalker::renderable_Render(u32 context_id, IRenderable* root)
 {
+    if (mutant_evolution::hide_body(*this) && g_Alive())
+        return;
     inherited::renderable_Render(context_id, root);
-    CInventoryOwner::renderable_Render(context_id, root);
+    if (mutant_evolution::controlled_stalker(*this) && g_actor &&
+        mutant_evolution::weapon_body(*g_actor) == this)
+    {
+        // The host holds the actor-owned HUD gun; its other inventory must not draw a second weapon.
+        auto* weapon = smart_cast<CWeapon*>(g_actor->inventory().ActiveItem());
+        if (weapon && weapon->H_Parent() == g_actor)
+            weapon->renderable_Render(context_id, root);
+    }
+    else
+        CInventoryOwner::renderable_Render(context_id, root);
 
 #ifdef DEBUG
     if (g_Alive())
@@ -48,7 +63,11 @@ void CAI_Stalker::renderable_Render(u32 context_id, IRenderable* root)
 #endif // DEBUG
 }
 
-void CAI_Stalker::Exec_Look(float dt) { sight().Exec_Look(dt); }
+void CAI_Stalker::Exec_Look(float dt)
+{
+    if (!mutant_evolution::controlled_stalker(*this))
+        sight().Exec_Look(dt);
+}
 bool CAI_Stalker::bfCheckForNodeVisibility(u32 dwNodeID, bool bIfRayPick)
 {
     return (memory().visual().visible(dwNodeID, movement().m_head.current.yaw, ffGetFov()));

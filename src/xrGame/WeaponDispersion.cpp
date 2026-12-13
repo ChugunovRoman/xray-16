@@ -8,7 +8,10 @@
 #include "bodycam_motion.h"
 #include "InventoryOwner.h"
 #include "Actor.h"
+#include "ActorCondition.h"
 #include "inventory_item_impl.h"
+#include "xrScriptEngine/script_engine.hpp"
+#include "script_game_object.h"
 
 #include "ActorEffector.h"
 #include "EffectorShot.h"
@@ -56,7 +59,18 @@ float CWeapon::GetFireDispersion(float cartridge_k, bool for_crosshair)
 
 //////////////////////////////////////////////////////////////////////////
 // Для эффекта отдачи оружия
-void CWeapon::AddShotEffector() { gw_bodycam_motion::shot(this); inventory_owner().on_weapon_shot_start(this); }
+void CWeapon::AddShotEffector()
+{
+    ++m_aureliusShotSequence;
+    gw_bodycam_motion::shot(this);
+    inventory_owner().on_weapon_shot_start(this);
+    if (auto* actor = smart_cast<CActor*>(H_Parent()); actor && actor->conditions().SurvivalPanic())
+    {
+        luabind::functor<bool> panic;
+        if (GEnv.ScriptEngine->functor("gw_survival_traits.on_shot", panic) && panic(lua_game_object(), m_aureliusShotSequence))
+            FireEnd();
+    }
+}
 void CWeapon::RemoveShotEffector()
 {
     CInventoryOwner* pInventoryOwner = smart_cast<CInventoryOwner*>(H_Parent());

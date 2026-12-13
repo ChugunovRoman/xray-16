@@ -9,6 +9,7 @@
 #include "StdAfx.h"
 #include "UIMessagesWindow.h"
 #include "../bodycam_motion.h"
+#include "../CommandMode.h"
 #include "../Level.h"
 #include "../UIGameCustom.h"
 #include "UIGameLog.h"
@@ -237,6 +238,19 @@ void CUIMessagesWindow::Update()
 
 void CUIMessagesWindow::Draw()
 {
+    if (IsGameTypeSingle() && command_mode::active() && command_mode::expanded())
+    {
+        // Keep strategic news above the bottom GPS without changing the saved
+        // layout or the normal/bodycam HUD. Children inherit this draw offset.
+        const auto original = GetWndPos();
+        const float scale = _min(float(Device.dwWidth) / 2560.f, float(Device.dwHeight) / 1440.f);
+        const float bottom = UI_BASE_HEIGHT * (1.f - 386.f * scale / float(Device.dwHeight));
+        const float offset = _min(0.f, bottom - m_pGameLog->GetWndRect().y2);
+        SetWndPos(Fvector2().set(original.x, original.y + offset));
+        CUIWindow::Draw();
+        SetWndPos(original);
+        return;
+    }
     if(!IsGameTypeSingle() || !gw_bodycam_motion::hud_active())
     {
         CUIWindow::Draw();return;

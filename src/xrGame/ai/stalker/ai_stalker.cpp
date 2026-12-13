@@ -8,6 +8,7 @@
 
 #include "pch_script.h"
 #include "ai_stalker.h"
+#include "MutantEvolution.h"
 #include "ai/ai_monsters_misc.h"
 #include "Weapon.h"
 #include "Hit.h"
@@ -992,6 +993,13 @@ void CAI_Stalker::net_Import(NET_Packet& P)
 
 void CAI_Stalker::update_object_handler()
 {
+    if (mutant_evolution::controlled_stalker(*this))
+    {
+        // The HUD weapon belongs to the actor. The host's remaining inventory has no autonomous trigger.
+        if (auto* weapon = smart_cast<CWeapon*>(inventory().ActiveItem()); weapon && weapon->H_Parent() == this)
+            weapon->Action(kWPN_FIRE, CMD_STOP);
+        return;
+    }
     NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerObjectHandlerUpdate);
     PERF_SCOPE(pseq_object_handler); // 22-game-thread.md: a seqParallel delegate (mt_object_handler)
     PERF_FF_CALLER(xray::perf::ff_caller::ObjectHandler); // 24-critical-path.md, M11: npc/ff/pick_oh
@@ -1794,7 +1802,8 @@ void CAI_Stalker::UpdateCL()
             NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerUpdateCLSightManager);
             try
             {
-                sight().update();
+                if (!mutant_evolution::controlled_stalker(*this))
+                    sight().update();
             }
             catch (...)
             {
@@ -2085,7 +2094,8 @@ void CAI_Stalker::shedule_Update(u32 DT)
         m_fTimeUpdateDelta = dt;
         Level().AIStats.Think.Begin();
         START_PROFILE("stalker/schedule_update/apply")
-        if (GetScriptControl())
+        const bool controlled = mutant_evolution::controlled_stalker(*this);
+        if (!controlled && GetScriptControl())
         {
             ZoneScopedN("sh_stalker_ProcessScripts");
             START_PROFILE("stalker/schedule_update/script_control")
@@ -2095,7 +2105,7 @@ void CAI_Stalker::shedule_Update(u32 DT)
             m_dwLastUpdateTime = Device.dwTimeGlobal;
             STOP_PROFILE
         }
-        else
+        else if (!controlled)
 #ifdef DEBUG
             if (Device.dwFrame > (spawn_time() + g_AI_inactive_time))
 #endif

@@ -385,15 +385,25 @@ LPCSTR GetElipsisText(CGameFont* pFont, float width, LPCSTR source_text, pstr bu
     float text_len = pFont->SizeOf_(source_text);
     UI().ClientToScreenScaledWidth(text_len);
 
-    if (text_len < width)
+    if (text_len <= width)
     {
         return source_text;
     }
     else
     {
+        if (!buff || buff_len <= 0)
+            return "";
+
         buff[0] = 0;
+        constexpr size_t suffix_size = sizeof("..") - 1;
+        const size_t capacity = static_cast<size_t>(buff_len);
+        // A narrow field can be shorter than even the ellipsis itself.
+        if (capacity <= suffix_size || width <= 0.f)
+            return buff;
         float el_len = pFont->SizeOf_("..");
         UI().ClientToScreenScaledWidth(el_len);
+        if (el_len > width)
+            return buff;
 
         size_t buff_pos = 0;
         for (pcstr p = source_text; *p; p = XRay::Utf8::Next(p))
@@ -405,12 +415,13 @@ LPCSTR GetElipsisText(CGameFont* pFont, float width, LPCSTR source_text, pstr bu
             float slice_len = pFont->SizeOf_(slice.c_str());
             UI().ClientToScreenScaledWidth(slice_len);
 
-            if (slice_len + el_len < width)
+            if (slice_len + el_len <= width)
             {
-                if (buff_pos + cp_bytes >= static_cast<size_t>(buff_len))
+                // Reserve the dots and NUL, not just the next UTF-8 character.
+                if (cp_bytes > capacity - suffix_size - 1 - buff_pos)
                     break;
 
-                strncpy_s(buff + buff_pos, static_cast<size_t>(buff_len) - buff_pos, p, cp_bytes);
+                memcpy(buff + buff_pos, p, cp_bytes);
                 buff_pos += cp_bytes;
                 buff[buff_pos] = 0;
             }
@@ -420,7 +431,7 @@ LPCSTR GetElipsisText(CGameFont* pFont, float width, LPCSTR source_text, pstr bu
             }
         }
 
-        xr_strcat(buff, buff_len, "..");
+        memcpy(buff + buff_pos, "..", suffix_size + 1);
         return buff;
     }
 }
@@ -457,7 +468,8 @@ void CUILines::Draw(float x, float y)
             m_pFont->SetAligment((CGameFont::EAligment)m_eTextAlign);
             if (uFlags.test(flEllipsis))
             {
-                u32 buff_len = sizeof(char) * xr_strlen(m_text.c_str()) + 1;
+                // The result may be longer than a short source (e.g. "1" -> "..").
+                u32 buff_len = xr_strlen(m_text.c_str()) + sizeof("..");
 
                 char* p = static_cast<char*>(xr_alloca(buff_len));
                 LPCSTR str = GetElipsisText(m_pFont, m_wndSize.x, m_text.c_str(), p, buff_len);

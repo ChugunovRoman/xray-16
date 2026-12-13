@@ -31,6 +31,13 @@
 ENGINE_API CRenderDevice Device;
 ENGINE_API CLoadScreenRenderer load_screen_renderer;
 
+ENGINE_API bool LoadingScreenWorldReady()
+{
+    return !GEnv.isDedicatedServer && load_screen_renderer.IsActive() &&
+        load_screen_renderer.NeedsUserInput() && g_loading_events.empty() &&
+        Device.dwPrecacheFrame == 0 && g_pGameLevel && g_pGameLevel->bReady;
+}
+
 ENGINE_API std::atomic<bool> g_bRendering = false;
 
 // Id of the dedicated SVP build thread (a plain std::thread, NOT a task-scheduler worker) while
@@ -54,6 +61,22 @@ string512 g_sBenchmarkName;
 
 int ps_fps_limit = 501;
 int ps_fps_limit_in_menu = 60;
+
+void LoadingScreenPump()
+{
+    // Resource loading can run on TaskManager workers too; the graphics context stays on main.
+    if (GEnv.isDedicatedServer || !Device.b_is_Ready || !g_pGamePersistent ||
+        g_bRendering.load(std::memory_order_relaxed) || XRay::Engine::IsGameThreadRunning() ||
+        !XRay::Engine::IsGameLogicThread())
+        return;
+    static u32 last_draw = 0;
+    const u32 now = Device.TimerAsync();
+    if (now - last_draw < 33)
+        return;
+    last_draw = now;
+    SDL_PumpEvents(); // Keep the window responsive without dispatching gameplay/input callbacks.
+    g_pGamePersistent->LoadDraw();
+}
 
 bool g_bLoaded = false;
 ref_light precache_light = 0;
@@ -99,7 +122,9 @@ void CRenderDevice::RenderEnd(void)
     ZoneScoped;
     if (dwPrecacheFrame)
     {
-        GEnv.Sound->set_master_volume(0.f);
+        // A custom loading track has its own music category; xrSound mutes only
+        // effect voices while it owns this flag. Legacy screens keep full mute.
+        GEnv.Sound->set_master_volume(g_loading_screen_music.load(std::memory_order_relaxed) ? 1.f : 0.f);
         dwPrecacheFrame--;
         if (!dwPrecacheFrame)
         {
@@ -208,7 +233,9 @@ bool CRenderDevice::BeforeFrame()
     {
         if (g_loading_events.front()())
             g_loading_events.pop_front();
-        g_pGamePersistent->LoadDraw();
+        LoadingScreenPump();
+        // Polling events may finish immediately; do not spin between throttled draws.
+        Sleep(1);
         return false;
     }
 
@@ -1025,7 +1052,7 @@ void CRenderDevice::Pause(bool bOn, bool bTimer, bool bSound, [[maybe_unused]] p
     {
         if (!Paused())
         {
-            if (editor_mode())
+            if (editor_mode() || (reason && (xr_strcmp(reason, "mm_activate1") == 0 || xr_strcmp(reason, "mm_activate2") == 0)))
                 bShowPauseString = false;
 #ifdef DEBUG
             else if (xr_strcmp(reason, "li_pause_key_no_clip") == 0)

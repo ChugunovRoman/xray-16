@@ -79,6 +79,7 @@ public:
     void renderable_Render(u32 context_id, IRenderable* root) override;
 
     IC CPolterSpecialAbility* ability() { return (m_flame ? m_flame : m_tele); }
+    CPolterTele* player_tele() const;
     IC bool is_hidden() { return state_invisible; }
     // Poltergeist ability
     void PhysicalImpulse(const Fvector& position);
@@ -94,6 +95,7 @@ public:
     float target_height;
 
     void UpdateHeight();
+    void PreparePlayerBody();
 
     // Invisibility
 
@@ -310,4 +312,7 @@ private:
     void tele_fire_objects();
 
     bool trace_object(IGameObject* obj, const Fvector& target);
+public:
+    bool player_raise(CPhysicsShellHolder& object);
+    void throw_at(CPhysicsShellHolder& object, const Fvector& target);
 };

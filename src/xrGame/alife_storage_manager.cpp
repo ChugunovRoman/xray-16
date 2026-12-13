@@ -8,6 +8,7 @@
 
 #include "StdAfx.h"
 #include "alife_storage_manager.h"
+#include "MutantEvolution.h"
 #include "alife_simulator_header.h"
 #include "alife_time_manager.h"
 #include "alife_time_skip.h"
@@ -80,8 +81,11 @@ void EmitObjectsSkipped(pcstr save_name, const xr_vector<ALife::_OBJECT_ID>& ids
 } // namespace
 
 CALifeStorageManager::~CALifeStorageManager() {}
-void CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name)
+void CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name, bool evolution_travel)
 {
+    if (mutant_evolution::prepared() && !evolution_travel)
+        return;
+
     GW_FRAME_EVENT(Save); // 50n: the frame spike report
     // 50z5-extra-diagnostics.md: the "* [save]" line - the stages of the save and its size
     const u64 save_t0 = xray::perf::Ticks();
@@ -95,7 +99,8 @@ void CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name)
     strncpy_s(save_name, sizeof(save_name), save_name_no_check,
         sizeof(save_name) - 5 - xr_strlen(gameSaveExtension) - xr_strlen(game_saves_path));
 
-    xr_strcpy(g_last_saved_game, save_name);
+    if (!evolution_travel)
+        xr_strcpy(g_last_saved_game, save_name);
 
     string_path saveBackup;
     xr_strcpy(saveBackup, m_save_name);
@@ -258,6 +263,7 @@ void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR fil
         object.second->ID = server().PerformIDgen(id);
         VERIFY(id == object.second->ID);
         register_object(object.second, false);
+        LoadingScreenPump();
     }
 
     registry().load(source);
@@ -304,6 +310,7 @@ void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR fil
     {
         object.second->on_register();
         gw::addons::alife_ext::OnServerObjectRegistered(object.second); // server_object_on_register
+        LoadingScreenPump(); // Never yield inside an on_register Lua/addon callback.
     }
 
     // Addons: every object is registered. Before the early return: the event must come on every load.
@@ -326,6 +333,10 @@ void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR fil
 
 bool CALifeStorageManager::load(LPCSTR save_name_no_check)
 {
+    const bool evolution_travel = mutant_evolution::resume_level_change(save_name_no_check);
+    if (!evolution_travel && xr_strcmp(save_name_no_check, mutant_evolution::travel_save_name) == 0)
+        return false;
+
     pcstr gameSaveExtension = SAVE_EXTENSION;
     if (ShadowOfChernobylMode || ClearSkyMode)
         gameSaveExtension = SAVE_EXTENSION_LEGACY;
@@ -401,11 +412,23 @@ bool CALifeStorageManager::load(LPCSTR save_name_no_check)
 
     Msg("* Game %s is successfully loaded from file '%s' (%.3fs)", save_name, file_name, timer.GetElapsed_sec());
 
+    if (evolution_travel)
+    {
+        string_path sidecar;
+        strconcat(sizeof(sidecar), sidecar, mutant_evolution::travel_save_name, ".scoc");
+        FS.file_delete("$game_saves$", sidecar);
+        FS.file_delete(file_name);
+        m_save_name[0] = 0;
+        g_last_saved_game[0] = 0;
+    }
     return (true);
 }
 
 void CALifeStorageManager::save(NET_Packet& net_packet)
 {
+    if (mutant_evolution::prepared())
+        return;
+
     prepare_objects_for_save();
 
     shared_str game_name;

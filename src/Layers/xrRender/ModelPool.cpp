@@ -783,7 +783,10 @@ struct StartupWarm
         const u64 t0 = prefetch_now_us();
         while (!warmed[pos].load(std::memory_order_acquire) && running.load(std::memory_order_acquire) > 0 &&
             !stop.load(std::memory_order_relaxed))
+        {
+            LoadingScreenPump(); // The guard rejects the load workers that also use this wait.
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
         waited_us.fetch_add(prefetch_now_us() - t0, std::memory_order_relaxed);
     }
 };
@@ -1223,7 +1226,16 @@ struct ParallelPrefetch
     dxRender_Visual* wait_result(size_t index)
     {
         std::unique_lock<std::mutex> lk(mutex);
-        cv.wait(lk, [&] { return done[index] != 0; });
+        while (done[index] == 0)
+        {
+            cv.wait_for(lk, std::chrono::milliseconds(4));
+            if (done[index] == 0)
+            {
+                lk.unlock();
+                LoadingScreenPump();
+                lk.lock();
+            }
+        }
         return loads[index].result;
     }
 };
@@ -2628,24 +2640,27 @@ void CModelPool::PrefetchItems(const xr_vector<ModelPrefetchItem>& items, pcstr 
             main_wait_us += prefetch_now_us() - t0;
         }
 
-        ModelPool_mtlock lock;
-        // The load threads may be in the motions part of a model now; Create / Delete below copy and release shared
-        // motions (CKinematicsAnimated::Copy, reference counts)
-        ScopeLock motions(&s_motions_lock);
-        if (loaded)
         {
-            pcstr key = keys[pos].c_str();
-            if (!Instance_Find(key))
-                Instance_Register(key, loaded);
-            else
+            ModelPool_mtlock lock;
+            // The load threads may be in the motions part of a model now; Create / Delete below copy and release shared
+            // motions (CKinematicsAnimated::Copy, reference counts)
+            ScopeLock motions(&s_motions_lock);
+            if (loaded)
             {
-                // Became a base meanwhile on another thread (none loads models during the prefetch, just in case)
-                loaded->Release();
-                xr_delete(loaded);
+                pcstr key = keys[pos].c_str();
+                if (!Instance_Find(key))
+                    Instance_Register(key, loaded);
+                else
+                {
+                    // Became a base meanwhile on another thread (none loads models during the prefetch, just in case)
+                    loaded->Release();
+                    xr_delete(loaded);
+                }
             }
+            dxRender_Visual* V = Create(items[pos].name.c_str(), items[pos].suffix.c_str());
+            Delete(V, FALSE);
         }
-        dxRender_Visual* V = Create(items[pos].name.c_str(), items[pos].suffix.c_str());
-        Delete(V, FALSE);
+        LoadingScreenPump(); // All pool/motion locks are released before rendering.
     }
     const u32 load_ms = timer.GetElapsed_ms();
 

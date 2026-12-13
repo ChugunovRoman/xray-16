@@ -6,6 +6,9 @@
 #include "Inventory.h"
 #include "xrEngine/XR_IOConsole.h"
 
+extern int g_aureliusHud;
+inline bool aurelius_hud_active() { return g_aureliusHud != 0; }
+
 namespace gw_bodycam_motion
 {
 struct Spring
@@ -30,7 +33,9 @@ inline int& sms_visible(){static int value=1;return value;}
 inline float gps_top(){return sms_visible()?400.f:550.f;}
 inline bool active(){int minimum=0,maximum=0;return Console && Console->GetInteger("r__bodycam",minimum,maximum)==1;}
 inline int& hud_only(){static int value=0;return value;}
-inline bool hud_active(){return hud_only()!=0 || active();}
+// The HUD profile is independent from the Bodycam camera effect.  Bodycam can
+// keep its visual motion while the regular HUD remains selected.
+inline bool hud_active(){return hud_only()!=0;}
 inline bool god_vitals(){return hud_active() && IsGameTypeSingle() && psActorFlags.test(AF_GODMODE);}
 extern std::atomic<u32> god_vitals_activation;
 inline float param(pcstr section,pcstr key,float fallback,float minimum,float maximum)

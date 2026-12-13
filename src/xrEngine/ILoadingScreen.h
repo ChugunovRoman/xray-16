@@ -8,6 +8,9 @@
 ////////////////////////////////////////////////////////////////////////////
 #pragma once
 
+// Rendering 100% is not evidence that the world can receive control.
+ENGINE_API bool LoadingScreenWorldReady();
+
 class XR_NOVTABLE ILoadingScreen
 {
 public:

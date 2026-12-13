@@ -269,6 +269,7 @@ void CUIWindow::script_register(lua_State* luaState)
             .def("IsEnabled", &CUIWindow::IsEnabled)
 
             .def("Show", &CUIWindow::Show)
+            .def("Draw", +[](CUIWindow* self) { self->Draw(); })
             .def("IsShown", &CUIWindow::IsShown)
 
             .def("SetFont", &CUIWindow::SetFont)
@@ -461,6 +462,20 @@ void CUIScrollView::script_register(lua_State* luaState)
             .def("GetCurrentScrollPos", &CUIScrollView::GetCurrentScrollPos)
             .def("SetFixedScrollBar", &CUIScrollView::SetFixedScrollBar)
             .def("SetScrollPos", &CUIScrollView::SetScrollPos)
+            .def("ForceUpdate", &CUIScrollView::ForceUpdate)
+            .def("SetScrollBarWidth", +[](CUIScrollView* self, float width)
+            {
+                if (auto* bar = self->ScrollBar())
+                {
+                    bar->SetWidth(_max(width, 1.f));
+                    bar->SetWndPos({ self->GetWidth() - bar->GetWidth(), 0.f });
+                    bar->SetHeight(self->GetHeight());
+                    bar->SetStepSize(_max(1, iFloor(self->GetHeight() / 10)));
+                    bar->SetPageSize(iFloor(self->GetHeight()));
+                    bar->Refresh();
+                    self->ForceUpdate();
+                }
+            })
     ];
 }
 
@@ -712,6 +727,7 @@ void CUIButton::script_register(lua_State* luaState)
     module(luaState)
     [
         class_<CUIButton, CUIStatic>("CUIButton")
+            .def("IsPushed", +[](CUIButton* self) { return self->GetButtonState() == CUIButton::BUTTON_PUSHED; })
             .def("Init", +[](CUIButton* self, float x, float y, float width, float height)
             {
                 self->SetWndRect({ x, y, width, height });

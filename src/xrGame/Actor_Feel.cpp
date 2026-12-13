@@ -1,5 +1,6 @@
 #include "StdAfx.h"
 #include "Actor.h"
+#include "CommandMode.h"
 #include "Weapon.h"
 #include "MercuryBall.h"
 #include "Inventory.h"
@@ -121,6 +122,8 @@ BOOL CActor::CanPickItem(const CFrustum& frustum, const Fvector& from, IGameObje
 
 void CActor::PickupModeUpdate()
 {
+    if (command_mode::anchor(*this))
+        return;
     if (!m_bPickupMode)
         return; // kUSE key pressed
     if (!IsGameTypeSingle())
@@ -153,6 +156,8 @@ void CActor::PickupModeUpdate()
 BOOL g_b_COD_PickUpMode = TRUE;
 void CActor::PickupModeUpdate_COD()
 {
+    if (command_mode::anchor(*this))
+        return;
     if (Level().CurrentViewEntity() != this)
         return;
 

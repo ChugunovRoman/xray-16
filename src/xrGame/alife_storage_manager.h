@@ -31,7 +31,7 @@ public:
     IC CALifeStorageManager(IPureServer* server, LPCSTR section);
     virtual ~CALifeStorageManager();
     bool load(LPCSTR save_name = 0);
-    void save(LPCSTR save_name = 0, bool update_name = true);
+    void save(LPCSTR save_name = 0, bool update_name = true, bool evolution_travel = false);
     void save(NET_Packet& net_packet);
 };
 

@@ -4,6 +4,7 @@ extern ENGINE_API int ps_r__Supersample;
 
 namespace xray::render::RENDER_NAMESPACE
 {
+extern float ps_r__load_dossier_blur; // Transient modal backdrop strength.
 extern int ps_r__bodycam; // Session-owned, never saved to user.ltx.
 
 // Common

@@ -8,6 +8,8 @@ struct XRUICORE_API CFontManager : public CUIResetNotifier
     typedef xr_vector<CGameFont**> FONTS_VEC;
     typedef FONTS_VEC::iterator FONTS_VEC_IT;
     FONTS_VEC m_all_fonts;
+    xr_map<shared_str, CGameFont*> m_customFonts;
+    CGameFont* GetCustomFont(pcstr section);
     void Render();
 
     // hud font

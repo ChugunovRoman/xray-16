@@ -16,6 +16,7 @@
 #include "file_transfer.h"
 #include "Message_Filter.h"
 #include "xrPhysics/IPHWorld.h"
+#include "xrEngine/Render.h"
 
 extern LPCSTR map_ver_string;
 pstr remove_version_option(LPCSTR opt_str, pstr new_opt_str, u32 new_opt_str_size)
@@ -312,6 +313,17 @@ void CLevel::ClientReceive()
 #ifdef DEBUG
             Msg("--- Changing level message received...");
 #endif // #ifdef DEBUG
+            if (m_type == M_CHANGE_LEVEL && ai().get_alife() && bReady &&
+                !GEnv.isDedicatedServer && Device.b_is_Ready && !Device.dwPrecacheFrame)
+            {
+                // The server's level-change autosave has no console save command.
+                // Capture its last complete game frame on the client's main-frame
+                // receive path, before MakeReconnect destroys the old render targets.
+                string_path preview_name, preview_path;
+                strconcat(sizeof(preview_name), preview_name, Core.UserName, " - autosave.dds");
+                FS.update_path(preview_path, "$game_saves$", preview_name);
+                GEnv.Render->Screenshot(IRender::SM_FOR_GAMESAVE, preview_path);
+            }
             if (m_type == M_LOAD_GAME)
             {
                 string256 saved_name;

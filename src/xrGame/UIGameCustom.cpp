@@ -17,6 +17,8 @@
 #include "bodycam_motion.h"
 #include "xrScriptEngine/script_engine.hpp"
 #include "Inventory.h"
+#include "MutantEvolution.h"
+#include "CommandMode.h"
 #include "game_cl_base.h"
 
 #include "ui/UICellItem.h" //Alundaio
@@ -103,6 +105,13 @@ void CUIGameCustom::OnFrame()
         luabind::functor<void> update;
         if(GEnv.ScriptEngine->functor("gw_bodycam_hud.frame_update",update))update();
     }
+    // HUD animations use the render-frame clock, independently of scheduled actor updates.
+    if (aurelius_hud_active() && g_pGameLevel && g_pGameLevel->bReady
+        && !load_screen_renderer.IsActive() && g_loading_events.empty())
+    {
+        luabind::functor<void> update;
+        if (GEnv.ScriptEngine->functor("gw_aurelius_hud.frame_update", update)) update();
+    }
     // update windows
     if (GameIndicatorsShown() && psHUD_Flags.is(HUD_DRAW | HUD_DRAW_RT))
     {
@@ -110,6 +119,8 @@ void CUIGameCustom::OnFrame()
         PERF_SCOPE(hud_ui_main_wnd);
         UIMainIngameWnd->Update();
     }
+    else if (command_mode::active())
+        UIMainIngameWnd->UpdateZoneMap();
     {
         ZoneScopedN("hud/ui/messages");
         PERF_SCOPE(hud_ui_messages);
@@ -119,6 +130,14 @@ void CUIGameCustom::OnFrame()
 
 void CUIGameCustom::Render()
 {
+    // The challenge owns its HUD from the moment it starts loading a level.
+    // Its HUD and the level-change confirmation both render as dialogs.
+    if (mutant_evolution::prepared())
+    {
+        DoRenderDialogs();
+        return;
+    }
+
     CActor* bodycamActor=smart_cast<CActor*>(Level().CurrentViewEntity());
     const bool bodycam=gw_bodycam_motion::hud_active();
     const bool bodycamDead=bodycam && bodycamActor && !bodycamActor->g_Alive();
@@ -126,7 +145,8 @@ void CUIGameCustom::Render()
     for (StaticDrawableWrapper* item : CustomStatics)
     {
         const char* name=item->m_name.c_str();
-        const bool own=0==xr_strcmp(name,"gw_bodycam_vitals") || 0==strncmp(name,"cs_smart_capture_",17);
+        const bool smartCapture = 0 == strncmp(name, "cs_smart_capture_", sizeof("cs_smart_capture_") - 1);
+        const bool own=0==xr_strcmp(name,"gw_bodycam_vitals") || smartCapture;
         if(!bodycamDead && !(bodycamHide && own))item->Draw();
     }
     Window->Draw();
@@ -177,6 +197,8 @@ void CUIGameCustom::Render()
         }
         if (!bodycamHide && GameIndicatorsShown() && psHUD_Flags.is(HUD_DRAW | HUD_DRAW_RT))
             UIMainIngameWnd->Draw();
+        else if (command_mode::active())
+            UIMainIngameWnd->DrawZoneMap();
     }
     m_pMessagesWnd->Draw();
     DoRenderDialogs();
@@ -235,6 +257,8 @@ extern CUISequencer* g_tutorial2;
 
 bool CUIGameCustom::ShowActorMenu()
 {
+    if (command_mode::active())
+        return false;
     if (ActorMenu->IsShown())
     {
         ActorMenu->HideDialog();

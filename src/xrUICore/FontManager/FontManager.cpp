@@ -60,6 +60,7 @@ void CFontManager::InitializeFont(CGameFont*& F, LPCSTR section, u32 flags)
 
 CFontManager::~CFontManager()
 {
+    for (auto& entry : m_customFonts) xr_delete(entry.second);
     FONTS_VEC_IT it = m_all_fonts.begin();
     FONTS_VEC_IT it_e = m_all_fonts.end();
     for (; it != it_e; ++it)
@@ -68,6 +69,7 @@ CFontManager::~CFontManager()
 
 void CFontManager::Render()
 {
+    for (auto& entry : m_customFonts) entry.second->OnRender();
     FONTS_VEC_IT it = m_all_fonts.begin();
     FONTS_VEC_IT it_e = m_all_fonts.end();
     for (; it != it_e; ++it)
@@ -77,4 +79,12 @@ void CFontManager::Render()
 void CFontManager::OnUIReset()
 {
     InitializeFonts();
+    for (auto& entry : m_customFonts) InitializeFont(entry.second, entry.first.c_str());
+}
+
+CGameFont* CFontManager::GetCustomFont(pcstr section)
+{
+    auto& font = m_customFonts[section];
+    if (!font) InitializeFont(font, section);
+    return font;
 }

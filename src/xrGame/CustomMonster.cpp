@@ -7,6 +7,7 @@
 #include "xrCDB/ISpatial.h"
 #include "ai_debug.h"
 #include "CustomMonster.h"
+#include "MutantEvolution.h"
 #include "ai_space.h"
 #include "ai/monsters/basemonster/base_monster.h"
 #include "xrServer_Objects_ALife_Monsters.h"
@@ -477,17 +478,18 @@ void CCustomMonster::shedule_Update(u32 DT)
     {
         ZoneScopedN("sh_cm_alive_ai_apply");
         // here is monster AI call
+        const bool possessed = mutant_evolution::possessed(*this) || mutant_evolution::controlled_stalker(*this);
         m_fTimeUpdateDelta = dt;
         Level().AIStats.Think.Begin();
         START_PROFILE("CustomMonster/schedule_update/apply")
-        if (GetScriptControl())
+        if (!possessed && GetScriptControl())
         {
             ZoneScopedN("sh_cm_ProcessScripts");
             START_PROFILE("CustomMonster/schedule_update/script_control")
             ProcessScripts();
             STOP_PROFILE
         }
-        else
+        else if (!possessed)
         {
             if (Device.dwFrame > spawn_time() + g_AI_inactive_time)
             {
@@ -509,7 +511,8 @@ void CCustomMonster::shedule_Update(u32 DT)
         if (temp > 0)
         {
             ZoneScopedN("sh_cm_Exec_Action");
-            Exec_Action(dt);
+            if (!possessed)
+                Exec_Action(dt);
             VERIFY(_valid(Position()));
             // Exec_Visibility		();
             VERIFY(_valid(Position()));
@@ -613,6 +616,12 @@ void CCustomMonster::UpdateCL()
 
     if (!g_Alive())
         return;
+
+    if (mutant_evolution::possessed(*this) || mutant_evolution::controlled_stalker(*this))
+    {
+        mutant_evolution::update_body(*this);
+        return;
+    }
 
     // The sound callbacks (plans/optimization_mt/06-framemove-offload.md, B5) run on the game logic thread, not here
     // (CScriptEntity::ProcessQueuedSoundCallbacks), at the rate of this UpdateCL
@@ -1556,6 +1565,13 @@ bool CCustomMonster::update_critical_wounded(const u16& bone_id, const float& po
     }
 
     return (false);
+}
+
+void CCustomMonster::renderable_Render(u32 context_id, IRenderable* root)
+{
+    // Rendering only: the player's first-person body remains a physical, visible-to-AI target.
+    if (!mutant_evolution::hide_body(*this))
+        inherited::renderable_Render(context_id, root);
 }
 
 #ifdef DEBUG

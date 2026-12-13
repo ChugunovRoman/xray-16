@@ -820,6 +820,10 @@ target_sources(xrGame PRIVATE
     LevelGraphDebugRender.cpp
     LevelGraphDebugRender.hpp
     Level.h
+    CommandMode.cpp
+    CommandMode.h
+    MutantEvolution.cpp
+    MutantEvolution.h
     Level_input.cpp
     Level_load.cpp
     level_location_selector.h

@@ -1,7 +1,10 @@
 #include "StdAfx.h"
 #include "bodycam_motion.h"
 #include "UIZoneMap.h"
+#include "CommandMode.h"
 #include "UIGameCustom.h"
+#include "map_spot.h"
+#include "map_location.h"
 
 #include "InfoPortion.h"
 #include "PDA.h"
@@ -131,7 +134,7 @@ void CUIZoneMap::Init(bool motionIconAttached)
 void CUIZoneMap::Render()
 {
     ApplyBodycamStyle();
-    if(gw_bodycam_motion::hud_active())
+    if(gw_bodycam_motion::hud_active() && !command_mode::active())
     {
         auto* actor=smart_cast<CActor*>(Level().CurrentViewEntity());
         if(!actor || !actor->g_Alive() || CurrentGameUI()->TopInputReceiver() || Device.Paused())return;
@@ -140,7 +143,12 @@ void CUIZoneMap::Render()
         return;
 
     m_clipFrame.Draw();
-    m_background.Draw();
+    if (m_commandStyle && !m_commandRound)
+    {
+        for (auto &edge : m_commandEdges)
+            edge.Draw();
+    }
+    else if (!m_commandStyle && !m_aureliusStyle) m_background.Draw();
 }
 
 void CUIZoneMap::Update()
@@ -149,6 +157,14 @@ void CUIZoneMap::Update()
     const auto* pActor = smart_cast<CActor*>(Level().CurrentViewEntity());
     if (!pActor)
         return;
+    if (command_mode::active())
+    {
+        UpdateRadar(command_mode::camera_position());
+        float heading, pitch;
+        command_mode::camera_direction().getHP(heading, pitch);
+        SetHeading(-heading);
+        return;
+    }
 
     if ((m_bodycamStyle || !(Device.dwFrame % 20)) && IsGameTypeSingle())
     {
@@ -219,6 +235,49 @@ void CUIZoneMap::UpdateRadar(Fvector pos)
 bool CUIZoneMap::ZoomIn() { return true; }
 bool CUIZoneMap::ZoomOut() { return true; }
 
+bool CUIZoneMap::CommandPick(float x, float y, Fvector& position, u16& object_id)
+{
+    object_id=u16(-1);
+    if (!command_mode::active() || !command_mode::expanded() || !m_commandRound || !_valid(x) || !_valid(y))return false;
+    Frect frame;
+    m_clipFrame.GetAbsoluteRect(frame);
+    const Fvector2 cursor{x*1024.f,y*768.f};
+    const float nx=(cursor.x-(frame.x1+frame.x2)*.5f)/(frame.width()*.5f);
+    const float ny=(cursor.y-(frame.y1+frame.y2)*.5f)/(frame.height()*.5f);
+    if(_abs(nx)>1.f || _abs(ny)>1.f)return false;
+    const Fvector camera=command_mode::camera_position();
+    const Fvector2 origin=m_activeMap->ConvertRealToLocal(Fvector2().set(camera.x,camera.z),true);
+    Fvector2 ex=m_activeMap->ConvertRealToLocal(Fvector2().set(camera.x+1.f,camera.z),true);
+    Fvector2 ez=m_activeMap->ConvertRealToLocal(Fvector2().set(camera.x,camera.z+1.f),true);
+    ex.sub(origin);ez.sub(origin);
+    Fvector2 map_pos;
+    m_activeMap->GetAbsolutePos(map_pos);
+    const float dx=cursor.x-map_pos.x-origin.x,dy=cursor.y-map_pos.y-origin.y;
+    const float determinant=ex.x*ez.y-ex.y*ez.x;
+    if(_abs(determinant)<EPS_L)return false;
+    position.set(camera.x+(dx*ez.y-dy*ez.x)/determinant,camera.y,camera.z+(ex.x*dy-ex.y*dx)/determinant);
+    const Fvector down{0.f,-1.f,0.f};
+    Fvector ray=position;ray.y+=512.f;
+    collide::rq_result hit;
+    if(!Level().ObjectSpace.RayPick(ray,down,1024.f,collide::rqtStatic,hit,nullptr))return false;
+    position.y=ray.y-hit.range;
+    // Only already attached, visible radar spots are selectable: no new enemy
+    // discovery or world-wide NPC scan is introduced by clicking the minimap.
+    const float scale=_min(float(Device.dwWidth)/2560.f,float(Device.dwHeight)/1440.f);
+    float best=14.f*scale;
+    for(auto *child:m_activeMap->GetChildWndList())
+    {
+        auto *spot=smart_cast<CMiniMapSpot *>(child);
+        if(!spot || !spot->IsShown())continue;
+        Frect rect;spot->GetAbsoluteRect(rect);
+        const float ax=(cursor.x-(rect.x1+rect.x2)*.5f)*Device.dwWidth/1024.f;
+        const float ay=(cursor.y-(rect.y1+rect.y2)*.5f)*Device.dwHeight/768.f;
+        const float distance=_sqrt(ax*ax+ay*ay);
+        if(distance<best){best=distance;object_id=spot->MapLocation()->ObjectID();}
+    }
+    return true;
+}
+
 void CUIZoneMap::SetupCurrentMap()
 {
     m_activeMap->Initialize(Level().name(), "hud" DELIMITER "default");
@@ -277,6 +336,90 @@ void CUIZoneMap::ApplyBodycamStyle()
 {
     const bool active=gw_bodycam_motion::hud_active();
     const float k=UI().get_current_kx();
+    if (command_mode::active())
+    {
+        const bool expanded=command_mode::expanded();
+        if (expanded!=m_commandExpanded)
+        {
+            m_commandExpanded=expanded;
+            m_commandFrom=m_commandSlide;
+            m_commandAt=Device.dwTimeContinual;
+        }
+        const float t=clampr(float(Device.dwTimeContinual-m_commandAt)/380.f,0.f,1.f);
+        const float remaining=1.f-t;
+        m_commandSlide=m_commandFrom+((expanded?1.f:0.f)-m_commandFrom)*(1.f-remaining*remaining*remaining);
+        const bool round=expanded || m_commandSlide>.001f;
+        const bool reset=!m_commandStyle || round!=m_commandRound || !fsimilar(k,m_bodycamK);
+        if (!m_commandStyle)m_commandVisible=visible;
+        m_commandStyle = true;
+        m_commandRound=round;
+        const float scale=_min(float(Device.dwWidth)/2560.f,float(Device.dwHeight)/1440.f);
+        const float sx=1024.f*scale/Device.dwWidth,sy=768.f*scale/Device.dwHeight;
+        const float x=(round?28.f:48.f)*sx;
+        const float y=round?768.f-(370.f-490.f*(1.f-m_commandSlide))*sy:48.f*sy;
+        const float w=(round?344.f:300.f)*sx,h=(round?344.f:300.f)*sy;
+        m_clipFrame.SetAlignment(waNone);
+        m_clipFrame.SetWndRect(Frect().set(x,y,x+w,y+h));
+        m_activeMap->SetRounded(false);
+        m_center.SetWndPos(Fvector2().set(w*.5f,h*.5f));
+        if (reset && m_activeMap->BoundRect().width()>0)SetupCurrentMap();
+        Frect working;
+        m_clipFrame.GetAbsoluteRect(working);
+        m_activeMap->WorkingArea().set(working);
+        m_activeMap->SetActivePoint(command_mode::camera_position());
+        float heading,pitch;
+        command_mode::camera_direction().getHP(heading,pitch);
+        SetHeading(-heading);
+        if (!round)
+        {
+            const float tx=1.2f*sx,ty=1.2f*sy;
+            const Frect edges[]={Frect().set(x-tx,y-ty,x+w+tx,y),Frect().set(x-tx,y+h,x+w+tx,y+h+ty),
+                Frect().set(x-tx,y,x,y+h),Frect().set(x+w,y,x+w+tx,y+h)};
+            for(u32 i=0;i<4;++i)
+            {
+                m_commandEdges[i].InitTexture("ui\\gw_command\\white");
+                m_commandEdges[i].SetStretchTexture(true);
+                m_commandEdges[i].SetTextureColor(color_rgba(201,175,137,210));
+                m_commandEdges[i].SetWndRect(edges[i]);
+            }
+        }
+        m_bodycamK=k;
+        visible = true;
+        return;
+    }
+    if (m_commandStyle)
+    {
+        visible = m_commandVisible;
+        m_commandStyle = false;
+        m_clipFrame.SetWndRect(m_originalRects[1]);
+        m_clipFrame.SetAlignment(m_originalAlignments[1]);
+        m_aureliusStyle = false;
+        m_bodycamStyle = !active;
+    }
+    const bool aurelius = aurelius_hud_active() && !active;
+    if (aurelius)
+    {
+        if (!m_aureliusStyle || !fsimilar(k,m_bodycamK))
+        {
+            // 2560x1440 reference transformed once into the 1024x768 UI canvas.
+            constexpr float sy=768.f/1440.f;
+            m_clipFrame.SetAlignment(waNone);
+            m_clipFrame.SetWndRect(Frect().set(57.f*sy*k,53.f*sy,337.f*sy*k,333.f*sy));
+            m_activeMap->SetRounded(false);
+            const auto size=m_clipFrame.GetWndSize();
+            m_center.SetWndPos(Fvector2().set(size.x*.5f,size.y*.5f));
+            if(m_activeMap->BoundRect().width()>0)SetupCurrentMap();
+            m_bodycamK=k;
+        }
+        m_aureliusStyle=true;
+        return;
+    }
+    if (m_aureliusStyle)
+    {
+        // Force the existing restoration branch when another HUD is selected.
+        m_aureliusStyle=false;
+        m_bodycamStyle=!active;
+    }
     const int layout=gw_bodycam_motion::sms_visible();
     if(active==m_bodycamStyle && (!active || (layout==m_bodycamLayout && fsimilar(k,m_bodycamK))))return;
     if(active!=m_bodycamStyle){m_lastContacts=~0u;m_blinkUntil=0;}

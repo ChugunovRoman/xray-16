@@ -306,6 +306,13 @@ IC void volume_lerp(float& c, float t, float s, float dt)
 
 bool CSoundRender_Emitter::update_culling(float dt)
 {
+    // The loading track is st_Music. No gameplay/effect voice can leak through
+    // while precache leaves the listener gain available to that track.
+    if (owner_data->s_type == st_Effect && g_loading_screen_music.load(std::memory_order_relaxed))
+    {
+        smooth_volume = 0.f;
+        return FALSE;
+    }
     if (b2D)
     {
         occluder_volume = 1.f;

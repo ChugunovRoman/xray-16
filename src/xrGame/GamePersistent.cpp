@@ -8,6 +8,7 @@
 #include "addon_object_events.h"
 #include "level_pack.h"
 #include "GamePersistent.h"
+#include "MutantEvolution.h"
 #include "xrCore/FMesh.hpp"
 #include "xrEngine/XR_IOConsole.h"
 #include "xrMaterialSystem/GameMtlLib.h"
@@ -64,6 +65,186 @@
 #include "xrEngine/xr_level_controller.h"
 
 extern Checker g_checker;
+extern ENGINE_API bool bShowPauseString;
+
+namespace
+{
+// Keep the input gate separate from tutorial sequencers: the loading view owns
+// every visible element, and readiness must not expire on a tutorial timer.
+class LoadingContinueInput final : public IInputReceiver
+{
+    Lock eventLock;
+    std::array<bool, XR_CONTROLLER_BUTTON_MAX> held{};
+    std::array<bool, XR_CONTROLLER_BUTTON_MAX> fresh{};
+    bool active{};
+    bool armed{};
+    bool accepted{};
+    bool ownsPause{};
+    bool pauseSound{};
+    bool savedPauseString{};
+
+    static int MouseKey(Uint8 button)
+    {
+        switch (button)
+        {
+        case SDL_BUTTON_LEFT: return MOUSE_1;
+        case SDL_BUTTON_RIGHT: return MOUSE_2;
+        case SDL_BUTTON_MIDDLE: return MOUSE_3;
+        case SDL_BUTTON_X1: return MOUSE_4;
+        case SDL_BUTTON_X2: return MOUSE_5;
+        default: return -1;
+        }
+    }
+
+    static bool IsModifier(int key)
+    {
+        return key >= SDL_SCANCODE_LCTRL && key <= SDL_SCANCODE_RGUI;
+    }
+
+    static int SDLCALL ObserveEvent(void* data, SDL_Event* event)
+    {
+        auto& self = *static_cast<LoadingContinueInput*>(data);
+        int key = -1;
+        bool down = false;
+        bool allowed = true;
+        switch (event->type)
+        {
+        case SDL_KEYDOWN:
+        case SDL_KEYUP:
+            key = event->key.keysym.scancode;
+            down = event->type == SDL_KEYDOWN;
+            allowed = !event->key.repeat && !IsModifier(key) &&
+                !(event->key.keysym.mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI));
+            break;
+        case SDL_MOUSEBUTTONDOWN:
+        case SDL_MOUSEBUTTONUP:
+            key = MouseKey(event->button.button);
+            down = event->type == SDL_MOUSEBUTTONDOWN;
+            allowed = !(SDL_GetModState() & (KMOD_CTRL | KMOD_ALT | KMOD_GUI));
+            break;
+        case SDL_CONTROLLERBUTTONDOWN:
+        case SDL_CONTROLLERBUTTONUP:
+            key = XR_CONTROLLER_BUTTON_INVALID + 1 + event->cbutton.button;
+            down = event->type == SDL_CONTROLLERBUTTONDOWN;
+            break;
+        default:
+            return 0;
+        }
+        if (key < 0 || size_t(key) >= self.held.size())
+            return 0;
+        ScopeLock lock(&self.eventLock);
+        if (!down)
+            self.held[key] = false;
+        else if (allowed && !self.held[key])
+            self.fresh[key] = true;
+        return 0; // Event watches observe; system and application events stay queued.
+    }
+
+    void Press(int key)
+    {
+        ScopeLock lock(&eventLock);
+        if (active && !accepted && key >= 0 && size_t(key) < fresh.size() &&
+            fresh[key] && pInput->CurrentIR() == this &&
+            SDL_GetKeyboardFocus() == Device.m_sdlWnd && LoadingScreenWorldReady())
+            accepted = true;
+        if (key >= 0 && size_t(key) < fresh.size())
+            fresh[key] = false;
+    }
+
+public:
+    bool IsActive() const { return active; }
+    bool IsArmed() const { return armed; }
+    bool Accepted() const { return accepted; }
+
+    void Begin()
+    {
+        if (active)
+            return;
+        active = true;
+        accepted = false;
+        IR_Capture();
+    }
+
+    void Arm()
+    {
+        if (armed)
+            return;
+        // Events already queued during loading must never count as a new press.
+        // Capture started before precache ended, so the first input frame is safe too.
+        SDL_PumpEvents();
+        IR_OnActivate();
+        armed = true;
+        SDL_AddEventWatch(&ObserveEvent, this);
+        ownsPause = !Device.Paused();
+        pauseSound = !g_loading_screen_music.load(std::memory_order_relaxed);
+        savedPauseString = bShowPauseString;
+        if (ownsPause)
+            Device.Pause(true, true, pauseSound, "loading_screen_ready");
+        bShowPauseString = false;
+    }
+
+    void End()
+    {
+        if (!active)
+            return;
+        if (armed)
+            SDL_DelEventWatch(&ObserveEvent, this);
+        active = false;
+        IR_Release();
+        if (armed)
+        {
+            if (ownsPause)
+                Device.Pause(false, true, pauseSound, "loading_screen_continue");
+            bShowPauseString = savedPauseString;
+        }
+        armed = false;
+        ownsPause = false;
+        accepted = false;
+    }
+
+    void IR_OnActivate() override
+    {
+        ScopeLock lock(&eventLock);
+        fresh.fill(false);
+        held.fill(false);
+        int count = 0;
+        const Uint8* keys = SDL_GetKeyboardState(&count);
+        for (int i = 0; i < count && i < CInput::COUNT_KB_BUTTONS; ++i)
+            held[i] = keys[i] != 0;
+        const Uint32 buttons = SDL_GetMouseState(nullptr, nullptr);
+        for (Uint8 button = SDL_BUTTON_LEFT; button <= SDL_BUTTON_X2; ++button)
+            held[MouseKey(button)] = (buttons & SDL_BUTTON(button)) != 0;
+        // Input capture resets CInput's controller cache, so snapshot the devices.
+        for (int i = 0; i < SDL_NumJoysticks(); ++i)
+        {
+            SDL_GameController* controller = SDL_GameControllerFromInstanceID(SDL_JoystickGetDeviceInstanceID(i));
+            if (!controller)
+                continue;
+            for (int button = 0; button < SDL_CONTROLLER_BUTTON_MAX; ++button)
+            {
+                const int key = XR_CONTROLLER_BUTTON_INVALID + 1 + button;
+                if (size_t(key) < held.size())
+                    held[key] = held[key] || SDL_GameControllerGetButton(controller, SDL_GameControllerButton(button));
+            }
+        }
+    }
+
+    void IR_OnDeactivate() override
+    {
+        ScopeLock lock(&eventLock);
+        fresh.fill(false);
+    }
+    void IR_OnKeyboardPress(int key) override { Press(key); }
+    void IR_OnMousePress(int key) override { Press(key); }
+    void IR_OnControllerPress(int key, const ControllerAxisState&) override
+    {
+        if (key > XR_CONTROLLER_BUTTON_INVALID && key < XR_CONTROLLER_BUTTON_MAX)
+            Press(key);
+    }
+};
+
+LoadingContinueInput loadingContinueInput;
+}
 
 CGamePersistent::CGamePersistent()
 {
@@ -229,6 +410,7 @@ void CGamePersistent::OnAppStart()
 
 void CGamePersistent::OnAppEnd()
 {
+    loadingContinueInput.End();
     // 13-extension-model.md 4.2: the last state of the addons for the launcher - the patches of the configs read in
     // this run (the levels too). Before anything goes: the host, the slots and the file system are all still here
     gw::addons::WriteAddonsReport("exit");
@@ -259,6 +441,15 @@ void CGamePersistent::Disconnect()
 {
     ZoneScoped;
 
+    if (loadingContinueInput.IsActive() || load_screen_renderer.IsActive())
+    {
+        loadingContinueInput.End();
+        m_intro_event = nullptr;
+        load_screen_renderer.Stop();
+    }
+    // Failed/cancelled loads can end before the precache renderer was registered.
+    ShowLoadingScreen(false);
+
     // destroy ambient particles
     CParticlesObject::Destroy(ambient_particles);
 
@@ -270,7 +461,12 @@ void CGamePersistent::Disconnect()
 
 void CGamePersistent::OnGameStart()
 {
-    inherited::OnGameStart();
+    // Evolution loads its bodies on demand. Avoid warming the full weapon
+    // catalogue before starting the challenge.
+    if (mutant_evolution::prepared())
+        LoadTitle();
+    else
+        inherited::OnGameStart();
     weapon_inv_icon::LoadSettings();
     UpdateGameType();
 }
@@ -521,21 +717,33 @@ void CGamePersistent::update_logo_intro()
     m_pMainMenu->Activate(true);
 }
 
-extern int g_keypress_on_start;
 void CGamePersistent::game_loaded()
 {
-    if (Device.dwPrecacheFrame <= 2)
+    if (!load_screen_renderer.IsActive() || !load_screen_renderer.NeedsUserInput() ||
+        m_game_params.m_e_game_type != eGameIDSingle || !g_pGameLevel || !g_pGameLevel->bReady)
     {
+        loadingContinueInput.End();
         m_intro_event = nullptr;
-        if (g_pGameLevel && g_pGameLevel->bReady && g_keypress_on_start &&
-            load_screen_renderer.NeedsUserInput() && m_game_params.m_e_game_type == eGameIDSingle)
-        {
-            VERIFY(NULL == m_intro);
-            m_intro = xr_new<CUISequencer>();
-            m_intro->m_on_destroy_event.bind(this, &CGamePersistent::update_game_loaded);
-            if (!m_intro->Start("game_loaded"))
-                m_intro->Destroy();
-        }
+        return;
+    }
+    // Let the console release its own input before the loading gate takes over.
+    // Its frame callback otherwise recaptures above the gate while retaining
+    // the older stack entry below it.
+    if (!loadingContinueInput.IsActive() && Console->bVisible)
+        return;
+    if (!loadingContinueInput.IsActive())
+        loadingContinueInput.Begin();
+    if (!LoadingScreenWorldReady())
+        return;
+    if (!loadingContinueInput.IsArmed())
+    {
+        loadingContinueInput.Arm();
+    }
+    if (loadingContinueInput.Accepted())
+    {
+        loadingContinueInput.End();
+        m_intro_event = nullptr;
+        update_game_loaded();
     }
 }
 
@@ -716,12 +924,6 @@ void CGamePersistent::OnFrame()
     // 10-location-packs.md: a switch of the location pack asked for (Lua level_pack.switch, the start of the game)
     gw::OnFrameLevelPacks();
 
-    if (Device.dwPrecacheFrame == 5 && m_intro_event.empty())
-    {
-        LoadTitle();
-        m_intro_event.bind(this, &CGamePersistent::game_loaded);
-    }
-
     if (g_tutorial2)
     {
         g_tutorial2->Destroy();
@@ -743,7 +945,11 @@ void CGamePersistent::OnFrame()
 #endif
     if (!GEnv.isDedicatedServer)
     {
-        if (!m_intro_event.empty())
+        // Enter the input gate even when precache skips the frame numbered 5.
+        if (load_screen_renderer.NeedsUserInput() && m_game_params.m_e_game_type == eGameIDSingle &&
+            Device.dwPrecacheFrame <= 5 && g_pGameLevel && g_pGameLevel->bReady && !m_intro)
+            game_loaded();
+        else if (!m_intro_event.empty())
             m_intro_event();
         else if (!m_intro)
         {

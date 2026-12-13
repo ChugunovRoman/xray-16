@@ -75,6 +75,7 @@ CGameFont::CGameFont(pcstr section, u8 flags) : LineSpacing(1.f), LetterSpacing(
         Data.Name = xr_strdup(section);
 
     Data.TextureName = xr_strdup(section);
+    Data.UseUITextScale = pSettings->read_if_exists<bool>(section, "use_ui_text_scale", true);
 
     // Set font shader and style
     Data.Shader = xr_strdup(pSettings->r_string(section, "shader"));
@@ -518,7 +519,12 @@ void CGameFont::Initialize2(pcstr name, pcstr shader, pcstr style, u32 size)
         ppi_scale = float(ppi) / 92.0f;
 #endif
 
-    auto fHeight = float(size * res_scale * ppi_scale);
+    // HUD layouts may need fractional design sizes while legacy Size stays u16.
+    const float section_scale = pSettings->read_if_exists<float>(Data.TextureName, "size_scale", 1.f);
+    const float fit_aspect = pSettings->read_if_exists<float>(Data.TextureName, "fit_aspect", 0.f);
+    const float aspect_scale = fit_aspect > 0.f && Device.dwHeight > 0
+        ? _min(1.f, float(Device.dwWidth) / float(Device.dwHeight) / fit_aspect) : 1.f;
+    auto fHeight = float(size * res_scale * ppi_scale * section_scale * aspect_scale);
     if (fHeight < 1.0f)
         fHeight = float(size);
 
@@ -868,7 +874,9 @@ float CGameFont::SizeOf_(pcstr s)
     return WidthOf(s);
 }
 
-float CGameFont::CurrentHeight_() { return fCurrentHeight * vInterval.y * g_text_scale; }
+float CGameFont::TextScale() const { return Data.UseUITextScale ? g_text_scale : 1.f; }
+
+float CGameFont::CurrentHeight_() { return fCurrentHeight * vInterval.y * TextScale(); }
 
 void CGameFont::SetHeight(float S) { fCurrentHeight = S; }
 
@@ -895,7 +903,7 @@ float CGameFont::WidthOf(int ch)
         // Apply the global text scale here (terminal width helper): WidthOf(pcstr)
         // sums per-codepoint widths through this method, so scaling once here
         // keeps both single-char and whole-string measurements consistent.
-        return float(glyphInfo->Abc.abcA + glyphInfo->Abc.abcB + glyphInfo->Abc.abcC) * g_text_scale;
+        return float(glyphInfo->Abc.abcA + glyphInfo->Abc.abcB + glyphInfo->Abc.abcC) * TextScale();
 
     return 0.f;
 }
@@ -1063,7 +1071,7 @@ void CGameFont::MasterOut(bool bCheckDevice, bool bUseCoords, bool bScaleCoords,
     rs.y = (bUseCoords ? (bScaleCoords ? (DI2PY(_y)) : _y) : fCurrentY);
     rs.c = dwCurrentColor;
     rs.gradientColor = dwGradientColor;
-    rs.height = fCurrentHeight * g_text_scale;
+    rs.height = fCurrentHeight * TextScale();
     rs.align = eCurrentAlignment;
     rs.gradient = fGradientEnabled;
     rs.gradientMode = fGradientMode;

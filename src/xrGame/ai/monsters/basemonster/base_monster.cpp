@@ -1,5 +1,6 @@
 #include "StdAfx.h"
 #include "base_monster.h"
+#include "MutantEvolution.h"
 #include "xrPhysics/PhysicsShell.h"
 #include "Hit.h"
 #include "PHDestroyable.h"
@@ -334,6 +335,24 @@ void CBaseMonster::UpdateCL()
 
     inherited::UpdateCL();
 
+    if (g_Alive() && mutant_evolution::possessed(*this))
+    {
+        path().disable_path();
+        switch (mutant_evolution::motion())
+        {
+        case mutant_evolution::Motion::Walk: set_action(ACT_WALK_FWD); break;
+        case mutant_evolution::Motion::Run: set_action(ACT_RUN); break;
+        case mutant_evolution::Motion::Attack: set_action(ACT_ATTACK); break;
+        case mutant_evolution::Motion::Feed: set_action(ACT_EAT); break;
+        default: set_action(ACT_STAND_IDLE); break;
+        }
+        anim().update_frame();
+        SelectAnimation(XFORM().k, XFORM().k, 0.f);
+        CStepManager::update(false);
+        m_pPhysics_support->in_UpdateCL();
+        return;
+    }
+
     if (g_Alive())
     {
         update_enemy_accessible_and_at_home_info();
@@ -370,6 +389,12 @@ void CBaseMonster::shedule_Update(u32 dt)
 #endif
 
     inherited::shedule_Update(dt);
+
+    if (g_Alive() && mutant_evolution::possessed(*this))
+    {
+        m_pPhysics_support->in_shedule_Update(dt);
+        return;
+    }
 
     update_eyes_visibility();
 
@@ -435,6 +460,12 @@ void CBaseMonster::Die(IGameObject* who)
 
 void CBaseMonster::Hit(SHit* pHDS)
 {
+    if (mutant_evolution::shielded(*this))
+    {
+        pHDS->power *= .2f;
+        pHDS->powerMonster *= .2f;
+        pHDS->impulse *= .2f;
+    }
     if (ignore_collision_hit && (pHDS->hit_type == ALife::eHitTypeStrike))
         return;
 

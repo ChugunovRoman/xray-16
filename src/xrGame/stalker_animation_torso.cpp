@@ -11,6 +11,8 @@
 #include "ai/stalker/ai_stalker.h"
 #include "Inventory.h"
 #include "Weapon.h"
+#include "Actor.h"
+#include "MutantEvolution.h"
 #include "Missile.h"
 #include "object_handler_space.h"
 #include "object_handler_planner.h"
@@ -357,6 +359,15 @@ MotionID CStalkerAnimationManager::missile_animation(u32 slot, const EBodyState&
 MotionID CStalkerAnimationManager::assign_torso_animation()
 {
     EBodyState body_state = this->body_state();
+
+    if (g_actor && mutant_evolution::weapon_body(*g_actor) == &object())
+    {
+        m_weapon = smart_cast<CWeapon*>(g_actor->inventory().ActiveItem());
+        m_missile = nullptr;
+        if (m_weapon && m_weapon->H_Parent() == g_actor)
+            return weapon_animation(m_weapon->animation_slot(), body_state);
+        return no_object_animation(body_state);
+    }
 
     if (!object().inventory().ActiveItem())
         return (no_object_animation(body_state));

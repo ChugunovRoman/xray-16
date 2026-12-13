@@ -583,6 +583,9 @@ public:
     /// True only inside the extra CRender::Render() pass that targets rt_secondVP (dedicated 3D scope).
     virtual bool IsSecondViewportRenderPass() const { return false; }
     virtual void RenderMenu() = 0;
+    // Captures the completed game/HUD backbuffer before the pause UI is drawn.
+    virtual bool CapturePauseFrame();
+    virtual void ReleasePauseFrame();
 
     virtual void BeforeWorldRender() = 0; //--#SM+#-- Перед рендерингом мира
     virtual void AfterWorldRender() = 0; //--#SM+#-- После рендеринга мира (до UI)

@@ -847,6 +847,7 @@ ENGINE_API int ps_r__gl_sync_point_poll = 1;
 ENGINE_API int ps_r__svp_smap_pages = 8;        // max packing batches per frame in the SVP atlas
 ENGINE_API int ps_r__hud_overlay_debug = 0;
 ENGINE_API int ps_r__hud_overlay_crossfade = 0; // 1 = crossfade alpha on ADS entry/exit, 0 = instant
+ENGINE_API float gw_pause_blend = 1.f; // real-time pause UI transition, 0 = live frame, 1 = blurred/dimmed
 ENGINE_API float ps_r__hud_overlay_brightness = 1.0f; // overlay HUD light multiplier: 1.0 = neutral, <1 darker (match shadowed world HUD), >1 brighter
 ENGINE_API float ps_r__hud_overlay_fov_scale = 0.4f; // overlay HUD FOV scale after ADS lerp: 1.0 = g_fov size, <1 larger
 ENGINE_API int ps_r__WallmarksOnSkeleton = 0;
@@ -946,6 +947,7 @@ void CCC_Register()
     CMD4(CCC_Integer, "r__svp_smap_pages", &ps_r__svp_smap_pages, 1, 8);
     CMD4(CCC_Integer, "r__hud_overlay_debug", &ps_r__hud_overlay_debug, 0, 6);
     CMD4(CCC_Integer, "r__hud_overlay_crossfade", &ps_r__hud_overlay_crossfade, 0, 1);
+    CMD4(CCC_Float, "gw_pause_blend", &gw_pause_blend, 0.f, 1.f);
     CMD4(CCC_Float, "r__hud_overlay_brightness", &ps_r__hud_overlay_brightness, 0.5f, 5.0f);
     CMD4(CCC_Float, "r__hud_overlay_fov_scale", &ps_r__hud_overlay_fov_scale, 0.3f, 1.5f);
     CMD4(CCC_Integer, "r__wallmarks_on_skeleton", &ps_r__WallmarksOnSkeleton, 0, 1);

@@ -34,6 +34,8 @@
 #include "xrEngine/xr_input.h"
 //
 #include "Actor.h"
+#include "MutantEvolution.h"
+#include "CommandMode.h"
 #include "bodycam_motion.h"
 #include "ActorAnimation.h"
 #include "actor_anim_defs.h"
@@ -500,6 +502,9 @@ struct playing_pred
 
 void CActor::Hit(SHit* pHDS)
 {
+    if (mutant_evolution::anchor(*this))
+        return;
+
     bool b_initiated = pHDS->aim_bullet; // physics strike by poltergeist
 
     pHDS->aim_bullet = false;
@@ -1140,12 +1145,14 @@ void CActor::UpdateCL()
     if (g_Alive())
     {
         PERF_STAGE("actor_ucl/pickup", actor_ucl_pickup);
-        PickupModeUpdate();
+        if (!command_mode::anchor(*this))
+            PickupModeUpdate();
     }
 
     {
         PERF_STAGE("actor_ucl/pickup_cod", actor_ucl_pickup_cod);
-        PickupModeUpdate_COD();
+        if (!command_mode::anchor(*this))
+            PickupModeUpdate_COD();
     }
 
     SetZoomAimingMode(false);
@@ -1259,7 +1266,7 @@ void CActor::UpdateCL()
         UpdateDefferedMessages();
     }
 
-    if (g_Alive())
+    if (g_Alive() && !mutant_evolution::anchor(*this))
     {
         PERF_STAGE("actor_ucl/steps", actor_ucl_steps);
         CStepManager::update(this == Level().CurrentViewEntity());
@@ -1593,7 +1600,7 @@ void CActor::shedule_Update(u32 DT)
     PERF_STAGE("actor_shed/look_at", actor_shed_look_at);
     //если в режиме HUD, то сама модель актера не рисуется
     if (!character_physics_support()->IsRemoved())
-        setVisible(!HUDview());
+        setVisible(!mutant_evolution::anchor(*this) && !HUDview());
 
     //что актер видит перед собой
     collide::rq_result& RQ = HUD().GetCurrentRayQuery();

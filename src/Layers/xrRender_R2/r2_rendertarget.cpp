@@ -697,6 +697,7 @@ CRenderTarget::CRenderTarget()
 
     // Menu
     s_menu.create("distort");
+    s_dossier_blur.create("gw_load_dossier_blur");
     g_menu.create(FVF::F_TL, RImplementation.Vertex.Buffer(), RImplementation.QuadIB);
 
 #if 0 // OpenGL: kept for historical reasons

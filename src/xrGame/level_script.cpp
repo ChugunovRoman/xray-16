@@ -7,8 +7,11 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "MutantEvolution.h"
+#include "CommandMode.h"
 #include "Level.h"
 #include "Actor.h"
+#include "ActorCondition.h"
 #include "script_game_object.h"
 #include "script_game_object_impl.h"
 #include "xrAICore/Navigation/PatrolPath/patrol_path_storage.h"
@@ -48,8 +51,74 @@
 #include "UIZoneMap.h"
 #include "xrCDB/xr_collide_defs.h"
 #include "xrNetServer/NET_Messages.h"
+#include "bodycam_motion.h"
+#include "WeaponKnife.h"
+#include "WeaponAmmo.h"
+#include "PDA.h"
+#include "xrEngine/StringTable/StringTable.h"
+
+// Read-only view of the actual active weapon. No inferred reload duration or ammunition deltas.
+static luabind::object aurelius_hud_state(lua_State* L)
+{
+    luabind::object result = luabind::newtable(L);
+    result["visible"] = false;
+    result["weapon_id"] = -1;
+    result["capacity"] = 0;
+    result["contacts"] = 0;
+    result["enemies"] = 0;
+    // The UI can still tick while a level change is retiring the old actor/inventory.
+    if (!g_pGameLevel || !g_pGameLevel->bReady || load_screen_renderer.IsActive() || !g_loading_events.empty())
+        return result;
+    auto* actor = smart_cast<CActor*>(Level().CurrentViewEntity());
+    if (!actor || actor->getDestroy() || !actor->g_Alive()) return result;
+    result["visible"] = aurelius_hud_active() && !gw_bodycam_motion::hud_active()
+        && CurrentGameUI() && CurrentGameUI()->GameIndicatorsShown();
+    u32 contacts = 0, enemies = 0;
+    if (auto* pda = actor->GetPDA()) pda->AureliusContacts(actor, contacts, enemies);
+    result["contacts"] = contacts;
+    result["enemies"] = enemies;
+    auto* weapon = smart_cast<CWeapon*>(actor->inventory().ActiveItem());
+    if (!weapon || smart_cast<CWeaponKnife*>(weapon) || weapon->GetAmmoMagSize() <= 0 || weapon->m_ammoType >= weapon->m_ammoTypes.size()) return result;
+    shared_str section = weapon->m_ammoTypes[weapon->m_ammoType];
+    if (!weapon->m_magazine.empty() && weapon->m_magazine.back().m_ammoSect.size()) section = weapon->m_magazine.back().m_ammoSect;
+    if (!section.size() || !pSettings->section_exist(section)) return result;
+    u32 reserve = 0;
+    for (auto* item : actor->inventory().m_all)
+        if (auto* ammo = smart_cast<CWeaponAmmo*>(item); ammo && ammo->cNameSect() == section) reserve += ammo->m_boxCurr;
+    pcstr name = pSettings->read_if_exists<pcstr>(section.c_str(), "inv_name_short", "");
+    if (!name[0]) name = pSettings->read_if_exists<pcstr>(section.c_str(), "inv_name", section.c_str());
+    result["weapon_id"] = weapon->ID();
+    result["clip"] = weapon->GetAmmoElapsed();
+    result["capacity"] = weapon->GetAmmoMagSize();
+    result["reserve"] = reserve;
+    result["ammo_section"] = section.c_str();
+    result["caliber"] = CStringTable().translate(name).c_str();
+    result["fire_mode"] = weapon->GetCurrentFireMode();
+    const bool reload = weapon->GetState() == CWeapon::eReload;
+    const u32 start = reload ? weapon->CurrentHudMotionStartTime() : 0;
+    const u32 end = reload ? weapon->CurrentHudMotionEndTime() : 0;
+    result["reloading"] = reload;
+    result["reload_start_ms"] = start;
+    result["reload_end_ms"] = end;
+    result["reload_progress"] = end > start ? clampr(float(Device.dwTimeGlobal - start) / float(end - start), 0.f, 1.f) : 0.f;
+    result["shot_sequence"] = weapon->m_aureliusShotSequence;
+    return result;
+}
 
 LPCSTR command_line() { return Core.Params; }
+// Private gameplay bridges, separate from the public Plugin API.
+static luabind::object survival_traits_state(lua_State* L)
+{
+    luabind::object result = luabind::newtable(L);
+    if (g_actor && !g_actor->getDestroy()) result["alcohol"] = g_actor->conditions().GetAlcohol();
+    return result;
+}
+static void survival_traits_set(float sprint_cost, float restore, bool pistol_only, bool panic)
+{
+    CActorCondition::SetSurvivalDefaults(sprint_cost, restore, pistol_only, panic);
+    if (g_actor && !g_actor->getDestroy())
+        g_actor->conditions().SetSurvivalTraits(sprint_cost, restore, pistol_only, panic);
+}
 bool IsDynamicMusic() { return !!psActorFlags.test(AF_DYNAMIC_MUSIC); }
 bool IsImportantSave() { return !!psActorFlags.test(AF_IMPORTANT_SAVE); }
 #ifdef DEBUG
@@ -1240,6 +1309,62 @@ void CLevel::script_register(lua_State* luaState)
 
     module(luaState, "level")
     [
+        def("aurelius_hud_state", &aurelius_hud_state),
+        def("survival_traits_state", &survival_traits_state),
+        def("survival_traits_set", &survival_traits_set),
+        def("command_prepare", &command_mode::prepare),
+        def("command_begin", &command_mode::begin),
+        def("command_end", &command_mode::end),
+        def("command_active", &command_mode::active),
+        def("command_expanded", &command_mode::expanded),
+        def("command_set_expanded", &command_mode::set_expanded),
+        def("command_camera_position", &command_mode::camera_position),
+        def("command_camera_direction", &command_mode::camera_direction),
+        def("command_set_camera", &command_mode::set_camera),
+        def("command_poll", &command_mode::poll),
+        def("command_cursor", &command_mode::cursor),
+        def("command_pick", &command_mode::pick),
+        def("command_minimap_pick", &command_mode::minimap_pick),
+        def("command_project", &command_mode::project),
+        def("command_input_blocked", &command_mode::input_blocked),
+        def("command_select_visuals", &command_mode::select_visuals),
+        def("command_pulse", &command_mode::pulse),
+        def("command_wake", &command_mode::wake),
+        def("command_npc_marker", &command_mode::npc_marker),
+        def("command_npc_selection", &command_mode::npc_selection),
+        def("command_npc_portrait", &command_mode::npc_portrait),
+        def("command_anchor_npc", &command_mode::anchor_npc),
+        def("command_anchor_remove", &command_mode::anchor_remove),
+        def("evolution_supported", &mutant_evolution::supported),
+        def("evolution_prepare", &mutant_evolution::prepare),
+        def("evolution_prepared", &mutant_evolution::prepared),
+        def("evolution_host_remaining", &mutant_evolution::host_remaining),
+        def("evolution_selected_host", &mutant_evolution::selected_host),
+        def("evolution_ready", &mutant_evolution::ready),
+        def("evolution_level_changing", &mutant_evolution::level_changing),
+        def("evolution_begin", &mutant_evolution::begin),
+        def("evolution_transfer", &mutant_evolution::transfer),
+        def("evolution_end", &mutant_evolution::end),
+        def("evolution_body", &mutant_evolution::body),
+        def("evolution_can_place", &mutant_evolution::can_place),
+        def("evolution_busy", &mutant_evolution::busy),
+        def("evolution_feed", &mutant_evolution::feed),
+        def("evolution_ability_cooldown", &mutant_evolution::ability_cooldown),
+        def("evolution_awaken", &mutant_evolution::awaken),
+        def("evolution_owns_attack", &mutant_evolution::owns_attack),
+        def("evolution_action", &mutant_evolution::action),
+        def("evolution_take_hitmark", +[](lua_State* L) -> luabind::object
+        {
+            const auto hit = mutant_evolution::take_hitmark();
+            if (hit.kind == mutant_evolution::HitmarkKind::None)
+                return {};
+            auto result = luabind::newtable(L);
+            result["kind"] = hit.kind == mutant_evolution::HitmarkKind::Kill ? "kill" : "normal";
+            if (hit.point)
+                result["point"] = *hit.point;
+            return result;
+        }),
+        def("evolution_take_attack_sound", &mutant_evolution::take_attack_sound),
         // X-Ray Extensions:
         def("get_target_obj", &g_get_target_obj),
         def("get_target_dist", &g_get_target_dist),

@@ -236,6 +236,17 @@ IC bool try_actual_fast(const CStalkerPlanner& planner, bool& planner_actual)
 
 CStalkerPlanner::CStalkerPlanner() { m_affect_cover = false; }
 CStalkerPlanner::~CStalkerPlanner() {}
+void CStalkerPlanner::command_wake()
+{
+    // A user order invalidates the plan immediately without clearing its
+    // combat/danger/anomaly evaluators or resetting the NPC's AI manager.
+    m_actuality = false;
+    m_command_wake_pending = true;
+    m_next_solve_update_time = 0;
+    m_solve_update_interval = get_stalker_planner_solve_interval(object());
+    m_next_actuality_check_time = 0;
+    m_actuality_check_interval = get_stalker_planner_actuality_interval(object());
+}
 #ifdef LOG_ACTION
 LPCSTR CStalkerPlanner::action2string(const _action_id_type& action_id)
 {
@@ -275,6 +286,7 @@ void CStalkerPlanner::setup(CAI_Stalker* object)
     m_solve_update_interval = 0;
     m_next_actuality_check_time = 0;
     m_actuality_check_interval = 0;
+    m_command_wake_pending = false;
 }
 
 void CStalkerPlanner::update(u32 time_delta)
@@ -299,7 +311,12 @@ void CStalkerPlanner::update(u32 time_delta)
 #endif
 
     const u32 now_ms = Device.dwTimeGlobal;
-    bool run_solve = should_run_stalker_planner_solve(object(), m_next_solve_update_time, m_solve_update_interval, now_ms);
+    // An order must not enter the normal staggered combat solve interval when
+    // an enemy is acquired in the same frame as the wake request.
+    const bool command_wake_pending = m_command_wake_pending;
+    m_command_wake_pending = false;
+    bool run_solve = command_wake_pending ||
+        should_run_stalker_planner_solve(object(), m_next_solve_update_time, m_solve_update_interval, now_ms);
     {
         ZoneScopedN("brain_update/solve_gate");
         ZoneTextF("run_solve=%d interval=%u", run_solve ? 1 : 0, m_solve_update_interval);
@@ -367,6 +384,7 @@ void CStalkerPlanner::update(u32 time_delta)
                         max_nodes));
             }
             m_solving = false;
+
         }
     }
 

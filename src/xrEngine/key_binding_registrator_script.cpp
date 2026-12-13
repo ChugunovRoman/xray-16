@@ -54,7 +54,8 @@ void key_binding_registrator::script_register(lua_State* luaState)
                 value("undefined",                  int(EKeyContext::Undefined)),
                 value("ui",                         int(EKeyContext::UI)),
                 value("pda",                        int(EKeyContext::PDA)),
-                value("talk",                       int(EKeyContext::Talk))
+                value("talk",                       int(EKeyContext::Talk)),
+                value("evolution",                  int(EKeyContext::Evolution))
             ],
 
         class_<EnumGameActions>("key_bindings")
@@ -273,7 +274,14 @@ void key_binding_registrator::script_register(lua_State* luaState)
                 value("kTALK_LOG_SCROLL_DOWN",      int(kTALK_LOG_SCROLL_DOWN)),
 
                 // GW:
-                value("kBODYCAM_SMS",               int(kBODYCAM_SMS))
+                value("kBODYCAM_SMS",               int(kBODYCAM_SMS)),
+                value("kEVOLUTION_ATTACK",         int(kEVOLUTION_ATTACK)),
+                value("kEVOLUTION_ABILITY",        int(kEVOLUTION_ABILITY)),
+                value("kEVOLUTION_DEVOUR",         int(kEVOLUTION_DEVOUR)),
+                value("kEVOLUTION_JUMP",           int(kEVOLUTION_JUMP)),
+                value("kEVOLUTION_MENU",           int(kEVOLUTION_MENU)),
+                value("kEVOLUTION_MAP",            int(kEVOLUTION_MAP)),
+                value("kEVOLUTION_CAMERA",         int(kEVOLUTION_CAMERA))
             ],
 
         class_<KeyBindingRegistrator>("DIK_keys")

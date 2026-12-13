@@ -229,6 +229,14 @@ game_action actions[] =
     // GW (appended, see EGameActions):
     { "bodycam_sms",            kBODYCAM_SMS,               _sp },
 
+    { "evolution_attack",      kEVOLUTION_ATTACK,          _sp,    EKeyContext::Evolution },
+    { "evolution_ability",     kEVOLUTION_ABILITY,         _sp,    EKeyContext::Evolution },
+    { "evolution_devour",      kEVOLUTION_DEVOUR,          _sp,    EKeyContext::Evolution },
+    { "evolution_jump",        kEVOLUTION_JUMP,            _sp,    EKeyContext::Evolution },
+    { "evolution_menu",        kEVOLUTION_MENU,            _sp,    EKeyContext::Evolution },
+    { "evolution_map",         kEVOLUTION_MAP,             _sp,    EKeyContext::Evolution },
+    { "evolution_camera",      kEVOLUTION_CAMERA,          _sp,    EKeyContext::Evolution },
+
     { nullptr,                  kLASTACTION,                _both }
 };
 
@@ -1461,6 +1469,14 @@ class CCC_DefControls : public CCC_UnBindAll
 
         // GW:
         { kBODYCAM_SMS,             { SDL_SCANCODE_F11,     SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_INVALID } },
+
+        { kEVOLUTION_ATTACK,       { MOUSE_1,               SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_AXIS_TRIGGER_RIGHT } },
+        { kEVOLUTION_ABILITY,      { MOUSE_2,               SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_AXIS_TRIGGER_LEFT } },
+        { kEVOLUTION_DEVOUR,       { SDL_SCANCODE_F,        SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_Y } },
+        { kEVOLUTION_JUMP,         { SDL_SCANCODE_SPACE,    SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_A } },
+        { kEVOLUTION_MENU,         { SDL_SCANCODE_P,        SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_LEFTSHOULDER } },
+        { kEVOLUTION_MAP,          { SDL_SCANCODE_M,        SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_RIGHTSHOULDER } },
+        { kEVOLUTION_CAMERA,       { SDL_SCANCODE_V,        SDL_SCANCODE_UNKNOWN,       XR_CONTROLLER_BUTTON_INVALID } },
     };
     // clang-format on
 

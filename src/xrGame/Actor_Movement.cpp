@@ -1,6 +1,7 @@
 #include "StdAfx.h"
 
 #include "Actor.h"
+#include "MutantEvolution.h"
 #include "Inventory.h"
 #include "Weapon.h"
 #include "xrEngine/CameraBase.h"
@@ -639,6 +640,14 @@ bool CActor::CanMove()
 
 void CActor::StopAnyMove()
 {
+    if (mutant_evolution::anchor(*this))
+    {
+        // Scheduler controls stop with the hidden anchor. Clear their saved acceleration too.
+        mstate_wishful = mstate_real = 0;
+        NET_SavedAccel.set(0.f, 0.f, 0.f);
+        extern float NET_Jump;
+        NET_Jump = 0.f;
+    }
     mstate_wishful &= ~mcAnyMove;
     mstate_real &= ~mcAnyMove;
 

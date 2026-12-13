@@ -877,6 +877,8 @@
     <ClInclude Include="inventory_upgrade_root_inline.h" />
     <ClInclude Include="item_manager.h" />
     <ClInclude Include="Level.h" />
+    <ClInclude Include="CommandMode.h" />
+    <ClInclude Include="MutantEvolution.h" />
     <ClInclude Include="lua_spike_probe.h" />
     <ClInclude Include="lua_udata_profile.h" />
     <ClInclude Include="LevelGraphDebugRender.hpp" />
@@ -2487,6 +2489,14 @@
       <PrecompiledHeaderOutputFile>$(IntDir)$(ProjectName)_script.pch</PrecompiledHeaderOutputFile>
     </ClCompile>
     <ClCompile Include="Level_Bullet_Manager.cpp" />
+    <ClCompile Include="CommandMode.cpp">
+      <PrecompiledHeaderFile>pch_script.h</PrecompiledHeaderFile>
+      <PrecompiledHeaderOutputFile>$(IntDir)$(ProjectName)_script.pch</PrecompiledHeaderOutputFile>
+    </ClCompile>
+    <ClCompile Include="MutantEvolution.cpp">
+      <PrecompiledHeaderFile>pch_script.h</PrecompiledHeaderFile>
+      <PrecompiledHeaderOutputFile>$(IntDir)$(ProjectName)_script.pch</PrecompiledHeaderOutputFile>
+    </ClCompile>
     <ClCompile Include="Level_bullet_manager_firetrace.cpp" />
     <ClCompile Include="level_changer.cpp" />
     <ClCompile Include="level_debug.cpp" />

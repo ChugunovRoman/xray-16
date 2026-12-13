@@ -11,6 +11,9 @@
 #include "xrEngine/ILoadingScreen.h"
 #include "xrUICore/Static/UIStatic.h"
 #include "xrUICore/Windows/UIWindow.h"
+#include "xrSound/Sound.h"
+#include <array>
+#include <chrono>
 
 class CApplication;
 
@@ -28,8 +31,51 @@ class UILoadingScreen final : public ILoadingScreen, public CUIWindow
     CUIStatic* loadingTipNumber;
     CUIStatic* loadingTip;
 
+    bool finalStyle{};
+    bool sessionActive{};
+    bool worldReady{};
+    float progressFraction{};
+    float fitX{1.f}, fitY{1.f};
+    std::chrono::steady_clock::time_point animationStart;
+    std::chrono::steady_clock::time_point readyStart;
+    CUIStatic* backdrop{};
+    CUIStatic* letters{};
+    CUIStatic* readyVignette{};
+    CUIStatic* label{};
+    CUIStatic* hint{};
+    CUIStatic* barFill{};
+    CUIStatic* barGlow{};
+    CUIStatic* barMarker{};
+    CUIStatic* barMarkerGlow{};
+    std::array<CUIStatic*, 4> dots{};
+    Frect barBounds{};
+    Frect glowBounds{};
+    Frect markerBounds{};
+    Frect markerGlowBounds{};
+    shared_str destination;
+    shared_str loadingCaption;
+    shared_str readyCaption;
+    shared_str continueCaption;
+    std::array<shared_str, 6> phaseCaptions{};
+    struct StageCaption
+    {
+        shared_str text;
+        unsigned phase;
+    };
+    xr_vector<StageCaption> stageCaptions;
+    unsigned phase{1};
+    ref_sound loadingMusic;
+
+    void FitControl(CUIWindow* window, bool root);
+    void Animate(float elapsed);
+    void RefreshLevelName();
+    void RefreshCaptions();
+    void SetPhase(unsigned value);
+    void UpdateProgress(float fraction);
+
 public:
     UILoadingScreen();
+    ~UILoadingScreen() override;
 
     void Initialize() override;
 

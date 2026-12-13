@@ -13,6 +13,7 @@
 #include "UIActorMenu.h"
 #include "UIPdaWnd.h"
 #include "xrScriptEngine/Functor.hpp"
+#include "xrSound/Sound.h"
 
 extern ENGINE_API bool bShowPauseString;
 
@@ -120,6 +121,10 @@ bool CUISequencer::Start(LPCSTR tutor_name)
     Device.seqFrame.Add(this, REG_PRIORITY_LOW - 10000);
 
     m_name = tutor_name;
+    // The loading input gate pauses gameplay, but its own music must continue.
+    // Store this decision so Stop matches the exact sound pause taken by Start.
+    m_flags.set(etsPauseSound, xr_strcmp(tutor_name, "game_loaded") != 0 ||
+        !g_loading_screen_music.load(std::memory_order_relaxed));
     m_UIWindow = xr_new<CUIWindow>("Window");
 
     m_flags.set(etsPlayEachItem, !!uiXml.ReadInt("play_each_item", 0, 0));
@@ -183,7 +188,7 @@ bool CUISequencer::Start(LPCSTR tutor_name)
 
     if (m_flags.test(etsNeedPauseOn) && !m_flags.test(etsStoredPauseState))
     {
-        Device.Pause(TRUE, TRUE, TRUE, "tutorial_start");
+        Device.Pause(TRUE, TRUE, m_flags.test(etsPauseSound), "tutorial_start");
         bShowPauseString = FALSE;
     }
 
@@ -283,7 +288,7 @@ void CUISequencer::Stop()
     }
     {
         if (m_flags.test(etsNeedPauseOn) && !m_flags.test(etsStoredPauseState))
-            Device.Pause(FALSE, TRUE, TRUE, "tutorial_stop");
+            Device.Pause(FALSE, TRUE, m_flags.test(etsPauseSound), "tutorial_stop");
 
         if (m_flags.test(etsNeedPauseOff) && m_flags.test(etsStoredPauseState))
             Device.Pause(TRUE, TRUE, FALSE, "tutorial_stop");

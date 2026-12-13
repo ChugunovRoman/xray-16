@@ -913,6 +913,8 @@ public:
     void filter_light_package_for_svp(const light_Package& src, light_Package& dst);
     void BindBackbufferForUI() override;
     void RenderMenu() override;
+    bool CapturePauseFrame() override;
+    void ReleasePauseFrame() override;
 
     bool IsSecondViewportRenderPass() const override { return m_SecondViewportPass; }
     bool IsSecondViewportOutputRT() const { return m_SecondViewportOutputToRT; }

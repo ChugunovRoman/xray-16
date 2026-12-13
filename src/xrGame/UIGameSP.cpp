@@ -1,5 +1,7 @@
 #include "pch_script.h"
 #include "UIGameSP.h"
+#include "MutantEvolution.h"
+#include "CommandMode.h"
 #include "Actor.h"
 #include "Level.h"
 #include "xrEngine/xr_input.h"
@@ -113,6 +115,8 @@ bool CUIGameSP::IR_UIOnKeyboardPress(int dik)
     CActor* pActor = smart_cast<CActor*>(pInvOwner);
     if (!pActor)
         return false;
+    if (mutant_evolution::anchor(*pActor))
+        return false;
 
     if (!pActor->g_Alive())
         return false;
@@ -197,6 +201,8 @@ void CUIGameSP::Render()
 
 void CUIGameSP::StartTrade(CInventoryOwner* pActorInv, CInventoryOwner* pOtherOwner)
 {
+    if (command_mode::active())
+        return;
     //.	if( MainInputReceiver() )	return;
 
     ActorMenu->SetActor(pActorInv);
@@ -208,6 +214,8 @@ void CUIGameSP::StartTrade(CInventoryOwner* pActorInv, CInventoryOwner* pOtherOw
 
 void CUIGameSP::StartUpgrade(CInventoryOwner* pActorInv, CInventoryOwner* pMech)
 {
+    if (command_mode::active())
+        return;
     //.	if( MainInputReceiver() )	return;
 
     ActorMenu->SetActor(pActorInv);
@@ -219,6 +227,8 @@ void CUIGameSP::StartUpgrade(CInventoryOwner* pActorInv, CInventoryOwner* pMech)
 
 void CUIGameSP::StartTalk(bool disable_break)
 {
+    if (command_mode::active())
+        return;
     RemoveCustomStatic("main_task");
     RemoveCustomStatic("secondary_task");
 
@@ -228,6 +238,8 @@ void CUIGameSP::StartTalk(bool disable_break)
 
 void CUIGameSP::StartCarBody(CInventoryOwner* pActorInv, CInventoryOwner* pOtherOwner) // Deadbody search
 {
+    if (command_mode::active())
+        return;
     if (TopInputReceiver())
         return;
 
@@ -240,6 +252,8 @@ void CUIGameSP::StartCarBody(CInventoryOwner* pActorInv, CInventoryOwner* pOther
 
 void CUIGameSP::StartCarBody(CInventoryOwner* pActorInv, CInventoryBox* pBox) // Deadbody search
 {
+    if (command_mode::active())
+        return;
     if (TopInputReceiver())
         return;
 

@@ -10,6 +10,7 @@
 
 class CInventoryOwner;
 class CPda;
+class CEntityAlive;
 
 using PDA_LIST = xr_vector<CPda*>;
 
@@ -46,6 +47,7 @@ public:
     void ActivePDAContacts(xr_vector<CPda*>& res);
     CPda* GetPdaFromOwner(IGameObject* owner);
     u32 ActiveContactsNum() { return m_active_contacts.size(); }
+    void AureliusContacts(const CEntityAlive* actor, u32& alive, u32& enemies) const;
     void PlayScriptFunction();
     bool CanPlayScriptFunction()
     {

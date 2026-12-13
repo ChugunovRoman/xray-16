@@ -30,8 +30,141 @@ bool SvpWorkerCtxWaitFence();
 }
 #endif
 
+extern ENGINE_API float gw_pause_blend;
+
 namespace xray::render::RENDER_NAMESPACE
 {
+
+namespace
+{
+void DrawPauseQuad(u32 w, u32 h, u32 stride)
+{
+    const float fw = float(w), fh = float(h);
+    u32 offset;
+    auto* pv = static_cast<FVF::TL*>(RImplementation.Vertex.Lock(4, stride, offset));
+    const u32 white = color_rgba(255, 255, 255, 255);
+#if defined(USE_DX11)
+    pv[0].set(EPS, fh + EPS, EPS_S, 1.f, white, 0.f, 1.f);
+    pv[1].set(EPS, EPS, EPS_S, 1.f, white, 0.f, 0.f);
+    pv[2].set(fw + EPS, fh + EPS, EPS_S, 1.f, white, 1.f, 1.f);
+    pv[3].set(fw + EPS, EPS, EPS_S, 1.f, white, 1.f, 0.f);
+#elif defined(USE_OGL)
+    pv[0].set(EPS, EPS, EPS_S, 1.f, white, 0.f, 0.f);
+    pv[1].set(EPS, fh + EPS, EPS_S, 1.f, white, 0.f, 1.f);
+    pv[2].set(fw + EPS, EPS, EPS_S, 1.f, white, 1.f, 0.f);
+    pv[3].set(fw + EPS, fh + EPS, EPS_S, 1.f, white, 1.f, 1.f);
+#endif
+    RImplementation.Vertex.Unlock(4, stride);
+    RCache.Render(D3DPT_TRIANGLELIST, offset, 0, 4, 0, 2);
+}
+}
+
+bool CRender::CapturePauseFrame()
+{
+    if (!Target || !Device.dwWidth || !Device.dwHeight)
+        return false;
+
+    ReleasePauseFrame();
+    u32 w = Device.dwWidth, h = Device.dwHeight;
+#if defined(USE_DX11)
+    ID3D11Resource* source = nullptr;
+    Target->get_base_rt()->GetResource(&source);
+    if (!source)
+        return false;
+    ID3D11Texture2D* source_texture = nullptr;
+    if (FAILED(source->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&source_texture))))
+    {
+        source->Release();
+        return false;
+    }
+    D3D11_TEXTURE2D_DESC source_desc{};
+    source_texture->GetDesc(&source_desc);
+    source_texture->Release();
+    w = source_desc.Width;
+    h = source_desc.Height;
+#elif defined(USE_OGL)
+    GLint source_w = 0, source_h = 0;
+    CHK_GL(glBindTexture(GL_TEXTURE_2D, Target->get_base_rt()));
+    CHK_GL(glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &source_w));
+    CHK_GL(glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &source_h));
+    if (source_w <= 0 || source_h <= 0)
+        return false;
+    w = u32(source_w);
+    h = u32(source_h);
+#endif
+    const u32 hw = _max(1u, w / 2), hh = _max(1u, h / 2);
+    Target->rt_pause_frame.create("$user$gw_pause_frame", w, h, D3DFMT_A8R8G8B8, 1);
+    Target->rt_pause_work.create("$user$gw_pause_work", hw, hh, D3DFMT_A8R8G8B8, 1);
+    Target->rt_pause_blur.create("$user$gw_pause_blur", hw, hh, D3DFMT_A8R8G8B8, 1);
+    if (!Target->rt_pause_frame || !Target->rt_pause_work || !Target->rt_pause_blur)
+    {
+#if defined(USE_DX11)
+        source->Release();
+#endif
+        ReleasePauseFrame();
+        return false;
+    }
+
+#if defined(USE_DX11)
+    HW.get_context(CHW::IMM_CTX_ID)->CopyResource(Target->rt_pause_frame->pSurface, source);
+    source->Release();
+#elif defined(USE_OGL)
+    GLuint read_fbo = 0, draw_fbo = 0;
+    GLint old_read = 0, old_draw = 0;
+    CHK_GL(glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &old_read));
+    CHK_GL(glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &old_draw));
+    CHK_GL(glGenFramebuffers(1, &read_fbo));
+    CHK_GL(glGenFramebuffers(1, &draw_fbo));
+    CHK_GL(glBindFramebuffer(GL_READ_FRAMEBUFFER, read_fbo));
+    CHK_GL(glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, Target->get_base_rt(), 0));
+    CHK_GL(glReadBuffer(GL_COLOR_ATTACHMENT0));
+    CHK_GL(glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw_fbo));
+    CHK_GL(glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, Target->rt_pause_frame->pRT, 0));
+    CHK_GL(glDrawBuffer(GL_COLOR_ATTACHMENT0));
+    CHK_GL(glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST));
+    CHK_GL(glBindFramebuffer(GL_READ_FRAMEBUFFER, old_read));
+    CHK_GL(glBindFramebuffer(GL_DRAW_FRAMEBUFFER, old_draw));
+    CHK_GL(glDeleteFramebuffers(1, &read_fbo));
+    CHK_GL(glDeleteFramebuffers(1, &draw_fbo));
+#endif
+
+    Target->s_pause_blur_h.create("gw_pause_blur_h");
+    Target->s_pause_blur_v.create("gw_pause_blur_v");
+    Target->s_pause_background.create("gw_pause_background");
+    RCache.set_CullMode(CULL_CCW);
+    RCache.set_Stencil(FALSE);
+    RCache.set_ColorWriteEnable();
+    RCache.set_Geometry(Target->g_menu);
+
+    Target->u_setrt(RCache, hw, hh, Target->rt_pause_work->pRT, 0, 0, 0);
+    RCache.SetViewport({ 0.f, 0.f, float(hw), float(hh), 0.f, 1.f });
+    RCache.set_Shader(Target->s_pause_blur_h);
+    RCache.set_c("gw_pause_axis", 2.f / float(w), 0.f, 0.f, 0.f);
+    // The screen-space menu vertex shader uses Device dimensions for POSITIONT.
+    // Keep a full-device quad while the viewport maps it into the half-size blur RT.
+    DrawPauseQuad(Device.dwWidth, Device.dwHeight, Target->g_menu->vb_stride);
+
+    Target->u_setrt(RCache, hw, hh, Target->rt_pause_blur->pRT, 0, 0, 0);
+    RCache.set_Shader(Target->s_pause_blur_v);
+    RCache.set_c("gw_pause_axis", 0.f, 1.f / float(hh), 0.f, 0.f);
+    DrawPauseQuad(Device.dwWidth, Device.dwHeight, Target->g_menu->vb_stride);
+
+    BindBackbufferForUI();
+    return true;
+}
+
+void CRender::ReleasePauseFrame()
+{
+    if (!Target)
+        return;
+    Target->s_pause_blur_h.destroy();
+    Target->s_pause_blur_v.destroy();
+    Target->s_pause_background.destroy();
+    Target->rt_pause_frame.destroy();
+    Target->rt_pause_work.destroy();
+    Target->rt_pause_blur.destroy();
+}
+
 void CRender::RenderMenu()
 {
 #if defined(USE_DX11)
@@ -46,6 +179,14 @@ void CRender::RenderMenu()
     // Main Render
     {
         Target->u_setrt(RCache, Target->rt_Generic_0, nullptr, nullptr, Target->rt_Base_Depth); // LDR RT
+        if (Target->rt_pause_frame && Target->rt_pause_blur && Target->s_pause_background)
+        {
+            RCache.SetViewport({ 0.f, 0.f, float(Device.dwWidth), float(Device.dwHeight), 0.f, 1.f });
+            RCache.set_Shader(Target->s_pause_background);
+            RCache.set_Geometry(Target->g_menu);
+            RCache.set_c("gw_pause_blend", clampr(gw_pause_blend, 0.f, 1.f), 0.f, 0.f, 0.f);
+            DrawPauseQuad(Device.dwWidth, Device.dwHeight, Target->g_menu->vb_stride);
+        }
         g_pGamePersistent->OnRenderPPUI_main(); // PP-UI
     }
     // Distort
@@ -57,7 +198,14 @@ void CRender::RenderMenu()
 
     // Actual Display
     Target->u_setrt(RCache, Device.dwWidth, Device.dwHeight, Target->get_base_rt(), 0, 0, Target->get_base_zb());
-    RCache.set_Shader(Target->s_menu);
+    const bool dossier_blur = ps_r__load_dossier_blur > 0.f;
+    RCache.set_Shader(dossier_blur ? Target->s_dossier_blur : Target->s_menu);
+    if (dossier_blur)
+    {
+        // Four reference pixels, scaled with the 1440-high Dossier canvas.
+        const float radius = 4.f * float(Device.dwHeight) / 1440.f * ps_r__load_dossier_blur;
+        RCache.set_c("gw_load_blur", radius / float(Device.dwWidth), radius / float(Device.dwHeight), 0.f, 0.f);
+    }
     RCache.set_Geometry(Target->g_menu);
 
     Fvector2 p0, p1;
