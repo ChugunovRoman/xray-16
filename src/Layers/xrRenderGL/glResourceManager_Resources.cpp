@@ -141,6 +141,7 @@ bool CResourceManager::_LinkPP(SPass& pass)
 
 void CResourceManager::_DeletePP(const SPP* pp)
 {
+    SvpWorkerObjectsForgetPass(pp->pp);
     if (0 == (pp->dwFlags & xr_resource_flagged::RF_REGISTERED))
         return;
 

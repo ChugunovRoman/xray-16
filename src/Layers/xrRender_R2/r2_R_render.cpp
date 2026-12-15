@@ -778,31 +778,19 @@ void CRender::Render()
             // immediate, so record_second_vp_geometry_into records AND executes inline.
             // Legacy: capture the scope transforms at record time (Begin is active here);
             // the parallel path captured them in BeginSecondVPCalculateParallel.
-            if (svp_worker_gbuffer)
+            if (svp_worker_gbuffer || !svp_cmd_deferred || svp_geom_on_main)
             {
-                // R16 stage 2d: the scope G-buffer was recorded into the twins by the worker (kicked in the previous
-                // frame's Present). The GPU was already ordered behind it above, where the decision to skip the clear was
-                // made - re-recording here would double the geometry and race on the same surfaces.
-                PERF_SCOPE(rsvp_pass_submit0);
-            }
-            else if (!svp_cmd_deferred || svp_geom_on_main)
-            {
+                // On GL the worker leaves unsafe or unprepared groups in this same graph.
+                // Draw them after the join, preserving the G-buffer already produced by the worker.
                 svp_seed_view = Device.mView;
                 svp_seed_project = Device.mProject;
                 capture_svp_seed_targets();
                 record_second_vp_geometry_into(dsgraph);
                 release_svp_seed_targets();
             }
-            // R16 stage 2d: with the GL scope worker these two draw into the very twins the worker overwrites in the next
-            // Present, so on the main thread they would only cost time and leave nothing behind. They stay in the scope
-            // image only once the worker records them itself (lods share the DVB fill, Details flip shared state - see the
-            // exclusions in record_second_vp_geometry_into), i.e. this is a known visual gap of the worker path.
-            if (!svp_worker_gbuffer)
-            {
-                dsgraph.render_lods(true, true);
-                if (Details && !ps_r__svp_skip_details)
-                    Details->Render(dsgraph.cmd_list);
-            }
+            dsgraph.render_lods(true, true);
+            if (Details && !ps_r__svp_skip_details)
+                Details->Render(dsgraph.cmd_list);
             {
                 // the list the SVP worker recorded (render_graph(0)) + lods/details: Finish/ExecuteCommandList on main
                 PERF_SCOPE(rsvp_pass_submit0);
@@ -1357,7 +1345,7 @@ void CRender::Render()
     // this main pass - and BEFORE D3DXRenderBase::End() -> cleanup_contexts() resets the pool under it. No-op on
     // DX11 (the deferred path has its own wait), in modes 0/1 and whenever no job is outstanding.
     if (!svp_pass)
-        SvpWorkerCtxWaitJob(/*timeout_ms=*/50);
+        SvpWorkerCtxWaitJob(/*timeout_ms=*/-1);
 #endif
 
     {

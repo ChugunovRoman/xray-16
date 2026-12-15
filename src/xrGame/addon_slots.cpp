@@ -753,8 +753,9 @@ void ApplyContentSet(const LevelPackInfo* world, xr_vector<size_t> target, bool 
         }
         for (size_t i = 0; i < g_slot_list.size(); ++i)
         {
-            const xr_string& provider = g_slot_list[i].providers[target[i]].id;
-            if (g_slot_list[i].id == kWorldSlot || target[i] == 0 || !SlotAddonFailed(provider))
+            const ProviderInfo& selected = g_slot_list[i].providers[target[i]];
+            const xr_string& provider = selected.id;
+            if (g_slot_list[i].id == kWorldSlot || selected.builtin || !SlotAddonFailed(provider))
                 continue;
             Msg("! [slots] %s: the required plugin of '%s' did not load in this run, %s is active",
                 g_slot_list[i].id.c_str(), provider.c_str(), kCoreProvider);

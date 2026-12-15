@@ -24,7 +24,10 @@ constexpr u32 svp_poc_target_size = 64;
 // r__svp_gl_worker_ctx 2). Runtime on purpose - this path is still being brought up (with the local target state it
 // produced GL_INVALID_OPERATION err_rec=0x502 on every job and the pooled dsgraph then crashed inside build_subspace,
 // _purecall at r__dsgraph_build.cpp:2194), so it must be flippable without a rebuild of the render.
-inline bool svp_worker_geometry_enabled() { return ps_r__svp_gl_worker_geometry != 0; }
+inline bool svp_worker_geometry_enabled()
+{
+    return ps_r__svp_gl_worker_ctx >= 2 && ps_r__svp_gl_worker_geometry != 0;
+}
 
 
 struct SvpWorkerCtx
@@ -45,10 +48,11 @@ struct SvpWorkerCtx
     bool job_in_flight{};
     bool sync_ready{};
     bool exit_requested{};
+    bool worker_exited{};
     u32 job_index{};
     GLsync job_sync{};
-    // Stage 2c ownership of the scope pass's dsgraph: allocated by the MAIN thread at arm time (see
-    // SvpWorkerCtxFrameBegin) and released by it at the join point; the worker only borrows the pointer.
+    GLsync start_sync{};
+    // Borrowed from CRender: the same graph is drained by the scope pass after the CPU join.
     R_dsgraph_structure* job_ds{};
     u32 job_ctx_id{};
     u32 jobs_finished{};
@@ -97,6 +101,12 @@ void SvpWorkerBody()
     if (SDL_GL_MakeCurrent(g_svp.window, g_svp.context) != 0)
     {
         Msg("! SVP GL worker ctx: could not make the worker context current: %s", SDL_GetError());
+        {
+            std::lock_guard<std::mutex> lock(g_svp.mtx);
+            g_svp.worker_exited = true;
+            g_svp.jobs_finished = g_svp.jobs;
+        }
+        g_svp.done_cv.notify_all();
         return;
     }
 #ifdef _WIN32
@@ -114,6 +124,7 @@ void SvpWorkerBody()
         u32 index = 0;
         // The dsgraph armed by the main thread for THIS job (borrowed, see SvpWorkerCtxFrameBegin).
         R_dsgraph_structure* job_ds = nullptr;
+        GLsync start_sync = nullptr;
         {
             std::unique_lock<std::mutex> lock(g_svp.mtx);
             g_svp.job_cv.wait(lock, [] { return g_svp.exit_requested || g_svp.job_pending; });
@@ -122,6 +133,14 @@ void SvpWorkerBody()
             g_svp.job_pending = false;
             index = g_svp.job_index;
             job_ds = g_svp.job_ds;
+            start_sync = g_svp.start_sync;
+            g_svp.start_sync = nullptr;
+        }
+
+        if (start_sync)
+        {
+            glWaitSync(start_sync, 0, GL_TIMEOUT_IGNORED);
+            glDeleteSync(start_sync);
         }
 
         // Publishes this thread's id for the duration of ONE job: the game-side render callbacks compare it with
@@ -145,17 +164,8 @@ void SvpWorkerBody()
             if (g_svp_scope.EnsureCreated())
             {
                 g_svp_scope.Bind();
-                // Stage 2a/2b: the scope visibility build AND the geometry recording run here, in the worker
-                // context, into the worker's own FBO. Lighting/combine stay on the main thread (stage 2b).
-                // The dsgraph is BORROWED: armed by the main thread in SvpWorkerCtxFrameBegin and released by it
-                // after SvpWorkerCtxWaitJob. The job itself never allocates or releases a pool context - the pool
-                // is main-thread state reset by cleanup_contexts() at every frame end, and a reset under a running
-                // job is exactly the _purecall crash (r__dsgraph_build.cpp:2194) seen when this path was switched
-                // on before the ownership was fixed. With the flag off, mode 2 keeps its measured FPS win and
-                // draws the diagnostic marker in the lens.
-                // R16 stage 2d: the per-context object layer can refuse to work (no program binaries on this driver):
-                // from then on the geometry path stays off for the whole session instead of drawing the main view's
-                // objects, and the marker is drawn exactly as with the switch off.
+                // Build and record into CRender's graph. Unsafe or unprepared groups stay in it
+                // for the primary context, together with the later transparent/emissive passes.
                 if (svp_worker_geometry_enabled() && job_ds && !SvpWorkerObjectsStats().dead)
                 {
                     R_dsgraph_structure& ds = *job_ds;
@@ -181,8 +191,8 @@ void SvpWorkerBody()
                     // frame's capture (that null dereference was the crash in record_second_vp_geometry_into).
                     RImplementation.record_second_vp_geometry_into(ds, /*worker_targets=*/true, g_svp_scope.TwinWidth(),
                         g_svp_scope.TwinHeight(), g_svp_scope.Fbo(), g_svp_scope.TwinTextures());
-                    recorded_geometry = true; // the fence published below belongs to a job that wrote the twins
                     const GLenum err_rec = glGetError();
+                    recorded_geometry = err_calc == GL_NO_ERROR && err_rec == GL_NO_ERROR;
                     if ((index % 240) == 0)
                     {
                         const SRVPCalcParams& p = RImplementation.svp_calc_params;
@@ -247,8 +257,10 @@ void SvpWorkerBody()
         // R16 stage 2d: the job is done recording - leave the per-context object layer before the fence is published,
         // so no translation can run outside a job (the drop of a level unload is executed at the next BeginJob).
         SvpWorkerObjectsEndJob();
-        glFlush();
         GLsync sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (!sync)
+            glFinish(); // A failed fence must not leave an unordered partial recording.
+        glFlush(); // Submit the fence itself before the consumer can wait on it.
 
         {
             std::lock_guard<std::mutex> lock(g_svp.mtx);
@@ -273,7 +285,10 @@ void SvpWorkerBody()
 
 bool SvpWorkerCtxEnabled()
 {
-    return g_svp.created;
+    if (!g_svp.created || ps_r__svp_gl_worker_ctx == 0)
+        return false;
+    std::lock_guard<std::mutex> lock(g_svp.mtx);
+    return !g_svp.worker_exited;
 }
 
 bool SvpWorkerCtxCreate()
@@ -331,6 +346,7 @@ bool SvpWorkerCtxCreate()
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glBindTexture(GL_TEXTURE_2D, 0);
 
+    g_svp.worker_exited = false;
     g_svp.thread = std::thread(SvpWorkerBody);
     g_svp.created = true;
     // The first job after this point pays for the worker's copies of every program/pipeline/VAO (see the member).
@@ -363,8 +379,8 @@ void SvpWorkerCtxOnDeviceReset()
         return;
 
     // A job of the previous frame must be over before the primary context starts recreating its objects.
-    if (!SvpWorkerCtxWaitJob(/*timeout_ms=*/200))
-        Msg("! SVP GL worker ctx: device reset while a job is still running - the next arm joins it");
+    SvpWorkerCtxWaitJob(/*timeout_ms=*/-1);
+    SvpWorkerCtxFrameEnd();
     // Every translation the worker holds (primary program -> its own copy, pipeline, VAO) now points at objects that
     // were destroyed or, worse, at names the driver gave to other objects after the reset. The next job drops them in
     // its own context and builds them again.
@@ -399,6 +415,11 @@ void SvpWorkerCtxDestroy()
 
     if (GEnv.Render)
         HW.MakeContextCurrent(IRender::PrimaryContext);
+    if (g_svp.start_sync)
+    {
+        glDeleteSync(g_svp.start_sync);
+        g_svp.start_sync = nullptr;
+    }
 
     if (g_svp.job_sync)
     {
@@ -437,10 +458,10 @@ void SvpWorkerCtxDestroy()
     // WaitJob after a device reset does not wait for a job that will never complete.
     g_svp.jobs_finished = g_svp.jobs;
 }
-void SvpWorkerCtxFrameBegin()
+bool SvpWorkerCtxFrameBegin(R_dsgraph_structure* dsgraph)
 {
-    if (!g_svp.created && !SvpWorkerCtxCreate())
-        return;
+    if (ps_r__svp_gl_worker_ctx == 0 || (!g_svp.created && !SvpWorkerCtxCreate()))
+        return false;
 
     // Say it once whenever the switch changes. Without this a silently inactive geometry path looks exactly like a
     // broken render - that is how the first run of the cvar looked: not a single "* SVP worker scope" line.
@@ -459,25 +480,22 @@ void SvpWorkerCtxFrameBegin()
     // previous job's dsgraph behind - the arm below overwrites the handle and would leak the context.
     // Short timeout on purpose: the primary join (end of CRender::Render) has already done the waiting, this only
     // covers frame paths that never reach it, and a long wait here would hitch Present.
-    SvpWorkerCtxWaitJob(/*timeout_ms=*/5);
+    if (!SvpWorkerCtxWaitJob(/*timeout_ms=*/5))
+        return false;
 
     std::lock_guard<std::mutex> lock(g_svp.mtx);
-    if (g_svp.job_in_flight)
+    if (g_svp.job_in_flight || g_svp.worker_exited)
     {
         // The previous job was not consumed yet: skip this frame instead of overwriting a target the GPU
         // may still be reading. The slot is released by the next FrameEnd.
         ++g_svp.missed;
-        return;
+        return false;
     }
     g_svp.job_index = ++g_svp.jobs;
     g_svp.job_in_flight = true;
     g_svp.sync_ready = false;
 
-    // Stage 2c: the scope pass runs on the worker, so its dsgraph is allocated HERE - on the main thread, right
-    // before the wake - and released by SvpWorkerCtxWaitJob once the job is over. Two reasons for that ownership:
-    // the pool is main-thread state (the worker must never alloc/release into it), and the context has to be
-    // created after this frame's cleanup_contexts() but released before the next one - exactly the window between
-    // this arm and the join at the end of the following frame's Render().
+    // Borrow the scope graph owned by CRender until the scope pass has drained every list.
     g_svp.job_ds = nullptr;
     g_svp.job_ctx_id = 0;
     // R16 stage 2d: hand the scope twin set to the worker while its refs are still alive on this thread. The job runs
@@ -494,6 +512,8 @@ void SvpWorkerCtxFrameBegin()
         // attaching the lens texture that the diagnostic marker draws into.
         g_svp_scope.AttachTwinTargets(0, 0, nullptr);
     }
+    if (ps_r__svp_gl_worker_ctx == 1)
+        g_svp_scope.AttachColorTexture(0, 0, 0);
     // Geometry runs ONLY on a real SVP frame. Outside one (level load, teardown, menu) the job would walk spatial
     // data the main thread is about to free - that is the crash seen at startup: SvpWorkerBody -> calculate_into ->
     // build_subspace -> q_frustum -> walker::walk (ISpatial_q_frustum.cpp:33), with no join point to stop it.
@@ -501,18 +521,8 @@ void SvpWorkerCtxFrameBegin()
     if (svp_worker_geometry_enabled() && g_svp_scope.HasAttachment() && g_svp_scope.HasTwinTargets() &&
         Device.m_SecondViewport.IsSVPFrame())
     {
-        // alloc_cmd_list=true: GL has no deferred command lists (svp_record_available() is false), but the flag ALSO
-        // sets cmd_list.context_id = id instead of IMM_CTX_ID. Without it every per-context table the backend keeps is
-        // the MAIN pass's slot, i.e. the worker writes where the main thread reads - the flicker and the FPS drop seen
-        // with the geometry path on. One id per job, released at the join.
-        const u32 ds_id = RImplementation.alloc_context(/*alloc_cmd_list=*/true);
-        if (ds_id != R_dsgraph_structure::INVALID_CONTEXT_ID)
-        {
-            g_svp.job_ds = &RImplementation.get_context(ds_id);
-            g_svp.job_ctx_id = ds_id;
-        }
-        else if ((g_svp.jobs % 240) == 0)
-            Msg("! SVP GL worker ctx: no free dsgraph context for the scope job");
+        g_svp.job_ds = dsgraph;
+        g_svp.job_ctx_id = dsgraph ? dsgraph->context_id : 0;
     }
     // R16 stage 2b: this arm queued the job that builds the worker's objects - the caller joins it right away
     // (SvpWorkerCtxFirstJobPending was read before this call), so the flag has done its job.
@@ -521,8 +531,14 @@ void SvpWorkerCtxFrameBegin()
         g_svp.first_job_pending = false;
         Msg("* SVP GL worker ctx: first job - the caller joins it before the main pass (worker objects are built here)");
     }
+    // Finish the primary context's previous reads and publish resource uploads before the worker writes.
+    g_svp.start_sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!g_svp.start_sync)
+        glFinish();
+    glFlush();
     g_svp.job_pending = true;
     g_svp.job_cv.notify_one();
+    return true;
 }
 
 void SvpWorkerCtxFrameEnd()
@@ -537,7 +553,7 @@ void SvpWorkerCtxFrameEnd()
         if (!g_svp.job_in_flight)
             return;
         if (!g_svp.sync_ready &&
-            !g_svp.done_cv.wait_for(lock, std::chrono::milliseconds(2), [] { return g_svp.sync_ready; }))
+            !g_svp.done_cv.wait_for(lock, std::chrono::milliseconds(2), [] { return g_svp.sync_ready || g_svp.worker_exited; }))
         {
             // The worker is late: keep the slot, the next FrameEnd consumes this fence. No overwrite risk.
             ++g_svp.missed;
@@ -545,6 +561,11 @@ void SvpWorkerCtxFrameEnd()
         }
         sync = g_svp.job_sync;
         g_svp.job_sync = nullptr;
+        if (g_svp.start_sync) // A failed context never consumed the producer fence.
+        {
+            glDeleteSync(g_svp.start_sync);
+            g_svp.start_sync = nullptr;
+        }
         g_svp.sync_ready = false;
         index = g_svp.job_index;
         g_svp.job_in_flight = false;
@@ -603,8 +624,12 @@ bool SvpWorkerCtxWaitJob(int timeout_ms)
         const u32 armed = g_svp.jobs;
         if (g_svp.jobs_finished < armed)
         {
-            const bool finished = g_svp.done_cv.wait_for(
-                lock, std::chrono::milliseconds(timeout_ms), [armed] { return g_svp.jobs_finished >= armed; });
+            const auto done = [armed] { return g_svp.jobs_finished >= armed || g_svp.worker_exited; };
+            bool finished = true;
+            if (timeout_ms < 0)
+                g_svp.done_cv.wait(lock, done);
+            else
+                finished = g_svp.done_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), done);
             if (!finished)
             {
                 // Never free the dsgraph of a RUNNING job: the pool must not be touched while the worker records
@@ -625,13 +650,11 @@ bool SvpWorkerCtxWaitJob(int timeout_ms)
         {
             g_svp.join_logged = g_svp.jobs;
             Msg("* SVP GL worker ctx: joined job %u/%u, dsgraph %s", armed, g_svp.jobs_finished,
-                g_svp.job_ds ? "released" : "none");
+                g_svp.job_ds ? "joined" : "none");
         }
         if (g_svp.job_ds)
         {
-            // CPU-side the job is over (the GPU fence is separate), so the borrowed pool context can go back
-            // before the frame-end cleanup_contexts() resets the pool under it.
-            RImplementation.release_context(g_svp.job_ctx_id);
+            // The scope pass still owns and drains this graph after the worker has stopped using it.
             g_svp.job_ds = nullptr;
             g_svp.job_ctx_id = 0;
         }
@@ -662,15 +685,18 @@ bool SvpWorkerCtxWaitFence()
     // no-op by then. This is what makes the scope lighting read the G-buffer the worker recorded, and it keeps the CPU
     // free: the wait is a GPU-side dependency, not a block.
     GLsync sync = nullptr;
+    bool has_geometry = false;
     {
         std::lock_guard<std::mutex> lock(g_svp.mtx);
-        if (!g_svp.sync_ready || !g_svp.has_geometry)
+        if (!g_svp.sync_ready)
             return false; // no recording of the twins was published (first frame, or the geometry switch is off)
         sync = g_svp.job_sync;
+        has_geometry = g_svp.has_geometry;
     }
     if (!sync)
         return false;
+    // Even a failed/partial recording must finish before the primary context clears and retries it.
     glWaitSync(sync, 0, GL_TIMEOUT_IGNORED);
-    return true;
+    return has_geometry;
 }
 } // namespace xray::render::RENDER_NAMESPACE

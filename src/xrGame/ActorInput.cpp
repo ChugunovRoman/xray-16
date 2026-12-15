@@ -402,6 +402,9 @@ void CActor::IR_OnKeyboardHold(int cmd)
 
 void CActor::OnAxisMove(float x, float y, float scaleX, float scaleY, bool invertX, bool invertY)
 {
+    if (mutant_evolution::look((invertX ? -1.f : 1.f) * x * scaleX,
+            (invertY ? 1.f : -1.f) * y * scaleY * 3.f / 4.f))
+        return;
     if (!fis_zero(x))
     {
         const float d = (invertX ? -1.f : 1.f) * x * scaleX;
@@ -495,6 +498,8 @@ void CActor::IR_OnControllerPress(int cmd, const ControllerAxisState& state)
 
     case kMOVE_AROUND:
     {
+        if (mutant_evolution::controller_move(state.x, state.y))
+            return;
         if (state.magnitude < 0.5f)
             mstate_wishful |= mcAccel;
 
@@ -612,6 +617,8 @@ void CActor::IR_OnControllerHold(int cmd, const ControllerAxisState& state)
 
     case kMOVE_AROUND:
     {
+        if (mutant_evolution::controller_move(state.x, state.y))
+            return;
         if (state.magnitude < 0.5f)
             mstate_wishful |= mcAccel;
 

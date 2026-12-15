@@ -18,7 +18,10 @@ private:
             it[0].set(A._11, A._21, A._31, A._41);
             it[1].set(A._12, A._22, A._32, A._42);
             if (GLAD_GL_ARB_separate_shader_objects)
-                CHK_GL(glProgramUniformMatrix4x2fv(SvpWorkerObjectsProgram(L.program), L.location, 1, GL_TRUE, (float*)&it));
+            {
+                if (const GLuint program = SvpWorkerObjectsProgram(L.program))
+                    CHK_GL(glProgramUniformMatrix4x2fv(program, L.location, 1, GL_TRUE, (float*)&it));
+            }
             else
                 CHK_GL(glUniformMatrix4x2fv(L.location, 1, GL_TRUE, (float*)&it));
             break;
@@ -28,7 +31,10 @@ private:
             it[1].set(A._12, A._22, A._32, A._42);
             it[2].set(A._13, A._23, A._33, A._43);
             if (GLAD_GL_ARB_separate_shader_objects)
-                CHK_GL(glProgramUniformMatrix4x3fv(SvpWorkerObjectsProgram(L.program), L.location, 1, GL_TRUE, (float*)&it));
+            {
+                if (const GLuint program = SvpWorkerObjectsProgram(L.program))
+                    CHK_GL(glProgramUniformMatrix4x3fv(program, L.location, 1, GL_TRUE, (float*)&it));
+            }
             else
                 CHK_GL(glUniformMatrix4x3fv(L.location, 1, GL_TRUE, (float*)&it));
             break;
@@ -39,7 +45,10 @@ private:
             it[2].set(A._13, A._23, A._33, A._43);
             it[3].set(A._14, A._24, A._34, A._44);
             if (GLAD_GL_ARB_separate_shader_objects)
-                CHK_GL(glProgramUniformMatrix4fv(SvpWorkerObjectsProgram(L.program), L.location, 1, GL_TRUE, (float*)&it));
+            {
+                if (const GLuint program = SvpWorkerObjectsProgram(L.program))
+                    CHK_GL(glProgramUniformMatrix4fv(program, L.location, 1, GL_TRUE, (float*)&it));
+            }
             else
                 CHK_GL(glUniformMatrix4fv(L.location, 1, GL_TRUE, (float*)&it));
             break;
@@ -60,21 +69,30 @@ private:
         {
         case RC_1x2:
             if (GLAD_GL_ARB_separate_shader_objects)
-                CHK_GL(glProgramUniform2fv(SvpWorkerObjectsProgram(L.program), L.location, 1, (float*)&A));
+            {
+                if (const GLuint program = SvpWorkerObjectsProgram(L.program))
+                    CHK_GL(glProgramUniform2fv(program, L.location, 1, (float*)&A));
+            }
             else
                 CHK_GL(glUniform2fv(L.location, 1, (float*)&A));
             break;
 
         case RC_1x3:
             if (GLAD_GL_ARB_separate_shader_objects)
-                CHK_GL(glProgramUniform3fv(SvpWorkerObjectsProgram(L.program), L.location, 1, (float*)&A));
+            {
+                if (const GLuint program = SvpWorkerObjectsProgram(L.program))
+                    CHK_GL(glProgramUniform3fv(program, L.location, 1, (float*)&A));
+            }
             else
                 CHK_GL(glUniform3fv(L.location, 1, (float*)&A));
             break;
 
         case RC_1x4:
             if (GLAD_GL_ARB_separate_shader_objects)
-                CHK_GL(glProgramUniform4fv(SvpWorkerObjectsProgram(L.program), L.location, 1, (float*)&A));
+            {
+                if (const GLuint program = SvpWorkerObjectsProgram(L.program))
+                    CHK_GL(glProgramUniform4fv(program, L.location, 1, (float*)&A));
+            }
             else
                 CHK_GL(glUniform4fv(L.location, 1, (float*)&A));
             break;
@@ -95,21 +113,30 @@ private:
         {
         case RC_1x2:
             if (GLAD_GL_ARB_separate_shader_objects)
-                CHK_GL(glProgramUniform2f(SvpWorkerObjectsProgram(L.program), L.location, x, y));
+            {
+                if (const GLuint program = SvpWorkerObjectsProgram(L.program))
+                    CHK_GL(glProgramUniform2f(program, L.location, x, y));
+            }
             else
                 CHK_GL(glUniform2f(L.location, x, y));
             break;
 
         case RC_1x3:
             if (GLAD_GL_ARB_separate_shader_objects)
-                CHK_GL(glProgramUniform3f(SvpWorkerObjectsProgram(L.program), L.location, x, y, z));
+            {
+                if (const GLuint program = SvpWorkerObjectsProgram(L.program))
+                    CHK_GL(glProgramUniform3f(program, L.location, x, y, z));
+            }
             else
                 CHK_GL(glUniform3f(L.location, x, y, z));
             break;
 
         case RC_1x4:
             if (GLAD_GL_ARB_separate_shader_objects)
-                CHK_GL(glProgramUniform4f(SvpWorkerObjectsProgram(L.program), L.location, x, y, z, w));
+            {
+                if (const GLuint program = SvpWorkerObjectsProgram(L.program))
+                    CHK_GL(glProgramUniform4f(program, L.location, x, y, z, w));
+            }
             else
                 CHK_GL(glUniform4f(L.location, x, y, z, w));
             break;
@@ -129,7 +156,10 @@ private:
         VERIFY(RC_float == C->type);
         VERIFY(RC_1x1 == L.cls);
         if (GLAD_GL_ARB_separate_shader_objects)
-            CHK_GL(glProgramUniform1f(SvpWorkerObjectsProgram(L.program), L.location, A));
+        {
+            if (const GLuint program = SvpWorkerObjectsProgram(L.program))
+                CHK_GL(glProgramUniform1f(program, L.location, A));
+        }
         else
             CHK_GL(glUniform1f(L.location, A));
     }
@@ -139,7 +169,10 @@ private:
         VERIFY(RC_int == C->type);
         VERIFY(RC_1x1 == L.cls);
         if (GLAD_GL_ARB_separate_shader_objects)
-            CHK_GL(glProgramUniform1i(SvpWorkerObjectsProgram(L.program), L.location, A));
+        {
+            if (const GLuint program = SvpWorkerObjectsProgram(L.program))
+                CHK_GL(glProgramUniform1i(program, L.location, A));
+        }
         else
             CHK_GL(glUniform1i(L.location, A));
     }
@@ -233,7 +266,10 @@ public:
         if (C->destination & RC_dest_all) { L = C->pp; }
         VERIFY(RC_1x4 == L.cls);
         if (GLAD_GL_ARB_separate_shader_objects)
-            CHK_GL(glProgramUniform4fv(SvpWorkerObjectsProgram(L.program), L.location + e, count, (const float*)rows));
+        {
+            if (const GLuint program = SvpWorkerObjectsProgram(L.program))
+                CHK_GL(glProgramUniform4fv(program, L.location + e, count, (const float*)rows));
+        }
         else
             CHK_GL(glUniform4fv(L.location + e, count, (const float*)rows));
     }

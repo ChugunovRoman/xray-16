@@ -9,6 +9,7 @@
 #include "xrEngine/FDemoRecord.h"
 #include "Level.h"
 #include "MutantEvolution.h"
+#include "CommandMode.h"
 #include "xrEngine/xr_level_controller.h"
 #include "game_cl_base.h"
 #include "stalker_movement_manager_smart_cover.h"
@@ -132,9 +133,23 @@ extern float g_separate_radius;
 #include "xrScriptEngine/script_engine.hpp"
 #include "ai_space.h"
 
+static bool evolution_input_active()
+{
+    // The shared anchor predicate also covers Command, which owns a separate key context.
+    return g_actor && !command_mode::anchor(*g_actor) && mutant_evolution::anchor(*g_actor);
+}
+
+static int evolution_movement_axis = XR_CONTROLLER_AXIS_INVALID;
+
+static void clear_evolution_controller_movement()
+{
+    mutant_evolution::controller_move(0.f, 0.f);
+    evolution_movement_axis = XR_CONTROLLER_AXIS_INVALID;
+}
+
 static EGameActions evolution_input_action(int key, EGameActions ordinary)
 {
-    if (!g_actor || !mutant_evolution::anchor(*g_actor))
+    if (!evolution_input_active())
         return ordinary;
     const auto action = GetBindedAction(key, EKeyContext::Evolution);
     return action != kNOTBINDED ? action : ordinary;
@@ -172,6 +187,7 @@ void CLevel::IR_OnKeyboardPress(int key)
 #else
             pcstr reason = psActorFlags.test(AF_NO_CLIP) ? "li_pause_key_no_clip" : "li_pause_key";
 #endif
+            clear_evolution_controller_movement();
             Device.Pause(!Device.Paused(), TRUE, TRUE, reason);
         }
         return;
@@ -252,7 +268,7 @@ void CLevel::IR_OnKeyboardPress(int key)
 
     {
         ZoneScopedN("CLevel::IR_OnKeyboardPress/game_cl_OnKeyboardPress");
-        if (game && game->OnKeyboardPress(GetBindedAction(key)))
+        if (game && game->OnKeyboardPress(_curr))
             return;
     }
 
@@ -495,7 +511,7 @@ void CLevel::IR_OnKeyboardPress(int key)
         ZoneScopedN("CLevel::IR_OnKeyboardPress/CurrentEntity_IR_OnKeyboardPress");
         IInputReceiver* IR = smart_cast<IInputReceiver*>(smart_cast<CGameObject*>(CURRENT_ENTITY()));
         if (IR)
-            IR->IR_OnKeyboardPress(GetBindedAction(key));
+            IR->IR_OnKeyboardPress(_curr);
     }
 
 #ifdef _DEBUG
@@ -511,7 +527,8 @@ void CLevel::IR_OnKeyboardPress(int key)
 
 void CLevel::IR_OnKeyboardRelease(int key)
 {
-    const bool evolution_input = mutant_evolution::key_release(evolution_input_action(key, GetBindedAction(key)));
+    const bool evolution_input = mutant_evolution::key_release(
+        evolution_input_action(key, GetBindedAction(key)), bReady && !g_bDisableAllInput && !Device.Paused());
     if (!bReady || g_bDisableAllInput)
         return;
 
@@ -625,6 +642,9 @@ void CLevel::IR_OnTextInput(pcstr text)
 
 void CLevel::IR_OnControllerPress(int key, const ControllerAxisState& state)
 {
+    // Cancel the previous sample before gates or a changed binding can consume this axis.
+    if (key == evolution_movement_axis)
+        clear_evolution_controller_movement();
     if (g_bDisableAllInput)
         return;
 
@@ -659,21 +679,34 @@ void CLevel::IR_OnControllerPress(int key, const ControllerAxisState& state)
     {
         IInputReceiver* IR = smart_cast<IInputReceiver*>(smart_cast<CGameObject*>(CURRENT_ENTITY()));
         if (IR)
-            IR->IR_OnControllerPress(GetBindedAction(key), state);
+        {
+            const auto ordinary = GetBindedAction(key);
+            if (evolution_input_active() && ordinary == kMOVE_AROUND)
+                evolution_movement_axis = key;
+            IR->IR_OnControllerPress(ordinary, state);
+        }
     }
 
 }
 
 void CLevel::IR_OnControllerRelease(int key, const ControllerAxisState& state)
 {
-    if (g_bDisableAllInput)
-        return;
-
+    // Release by physical axis, even if its binding or mode changed since the last sample.
+    if (key == evolution_movement_axis)
+        clear_evolution_controller_movement();
     if (key > XR_CONTROLLER_BUTTON_INVALID && key < XR_CONTROLLER_BUTTON_MAX)
     {
         IR_OnKeyboardRelease(key);
         return;
     }
+
+    // Release held Evolution input even if the UI, pause or an input gate consumes the event.
+    const auto action = evolution_input_action(key, GetBindedAction(key));
+    const bool evolution_input = mutant_evolution::key_release(action, bReady && !g_bDisableAllInput && !Device.Paused());
+    if (evolution_input && action == kMOVE_AROUND)
+        mutant_evolution::controller_move(0.f, 0.f);
+    if (!bReady || g_bDisableAllInput)
+        return;
 
     /* avo: script callback */
     if (g_actor)
@@ -682,6 +715,8 @@ void CLevel::IR_OnControllerRelease(int key, const ControllerAxisState& state)
     }
 
     if (CurrentGameUI() && CurrentGameUI()->IR_UIOnControllerRelease(key, state))
+        return;
+    if (evolution_input)
         return;
 
 #ifndef MASTER_GOLD
@@ -702,6 +737,9 @@ void CLevel::IR_OnControllerRelease(int key, const ControllerAxisState& state)
 
 void CLevel::IR_OnControllerHold(int key, const ControllerAxisState& state)
 {
+    // Cancel the previous sample before gates or a changed binding can consume this axis.
+    if (key == evolution_movement_axis)
+        clear_evolution_controller_movement();
     if (g_bDisableAllInput)
         return;
 
@@ -728,11 +766,20 @@ void CLevel::IR_OnControllerHold(int key, const ControllerAxisState& state)
             return;
     }
 
+    const auto action = evolution_input_action(key, kNOTBINDED);
+    if (action != kNOTBINDED && mutant_evolution::key_hold(action))
+        return;
+
     if (CURRENT_ENTITY())
     {
         IInputReceiver* IR = smart_cast<IInputReceiver*>(smart_cast<CGameObject*>(CURRENT_ENTITY()));
         if (IR)
-            IR->IR_OnControllerHold(GetBindedAction(key), state);
+        {
+            const auto ordinary = GetBindedAction(key);
+            if (evolution_input_active() && ordinary == kMOVE_AROUND)
+                evolution_movement_axis = key;
+            IR->IR_OnControllerHold(ordinary, state);
+        }
     }
 }
 
@@ -799,6 +846,7 @@ void CLevel::IR_OnActivate()
 
 void CLevel::IR_OnDeactivate()
 {
+    clear_evolution_controller_movement();
     if (CUIGameCustom* ui = CurrentGameUI())
         ui->MarkForemost(false);
 }

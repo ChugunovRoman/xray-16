@@ -51,6 +51,8 @@ bool SvpWorkerObjectsActive();
 // build its own pipeline for it. No-op when the driver has no separate shader objects (the pass is one program and
 // the worker copies that program instead).
 void SvpWorkerObjectsRegisterPass(GLuint pass_program, GLuint vs, GLuint ps, GLuint gs);
+// PRIMARY thread: invalidate copies when a primary pass is destroyed, before its name can be reused.
+void SvpWorkerObjectsForgetPass(GLuint pass_program);
 
 // Worker thread (identity elsewhere): the worker-context object that stands for a primary-context one.
 GLuint SvpWorkerObjectsProgram(GLuint primary_program);

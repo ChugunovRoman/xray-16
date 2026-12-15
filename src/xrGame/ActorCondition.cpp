@@ -1,5 +1,5 @@
 #include "pch_script.h"
-#include "CommandMode.h"
+#include "MutantEvolution.h"
 #include "ActorCondition.h"
 #include "Actor.h"
 #include "ActorEffector.h"
@@ -187,7 +187,8 @@ float CActorCondition::GetZoneMaxPower(ALife::EHitType hit_type) const
 
 void CActorCondition::UpdateCondition()
 {
-    if (g_actor && command_mode::anchor(*g_actor)) return;
+    if (mutant_evolution::anchor(object()))
+        return;
     if (psActorFlags.test(AF_GODMODE_RT))
     {
         UpdateSatiety();

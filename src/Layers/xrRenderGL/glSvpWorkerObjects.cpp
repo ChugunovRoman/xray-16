@@ -79,8 +79,7 @@ void drop_worker_objects()
             continue;
         if (GLAD_GL_ARB_separate_shader_objects)
             glDeleteProgramPipelines(1, &object);
-        else
-            glDeleteProgram(object);
+        // Monolithic passes alias g_wprograms; that map owns their deletion.
     }
     for (const auto& entry : g_wprograms)
     {
@@ -343,6 +342,13 @@ void SvpWorkerObjectsRegisterPass(GLuint pass_program, GLuint vs, GLuint ps, GLu
     g_recipes[pass_program] = { vs, ps, gs };
 }
 
+void SvpWorkerObjectsForgetPass(GLuint pass_program)
+{
+    std::lock_guard<std::mutex> lock(g_recipe_mtx);
+    g_recipes.erase(pass_program);
+    g_drop_pending.store(true, std::memory_order_relaxed);
+}
+
 GLuint SvpWorkerObjectsProgram(GLuint primary_program)
 {
     if (!t_active || !primary_program)
@@ -355,7 +361,7 @@ GLuint SvpWorkerObjectsProgram(GLuint primary_program)
 
     const GLuint worker = worker_program(primary_program);
     if (!worker)
-        return primary_program; // never fall back to a shared object: the main view would be the one corrupted
+        return 0; // Never write uniforms into the main view's shared program.
 
     t_last_primary = primary_program;
     t_last_worker = worker;
@@ -403,9 +409,12 @@ GLuint SvpWorkerObjectsVertexArray(SDeclaration* decl)
     // The attribute formats are VAO state, so they have to be replayed into this context's own VAO. Without
     // GL_ARB_vertex_attrib_binding they live in the pointer calls of set_Vertices instead, which run on the worker
     // anyway, and the VAO stays empty on purpose.
+    GLint previous_vao = 0;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previous_vao);
     glBindVertexArray(vao);
     if (GLAD_GL_ARB_vertex_attrib_binding)
         ApplyVertexDeclarationFormat(decl->dcl_code.data());
+    glBindVertexArray(GLuint(previous_vao));
 
     ++t_created_this_job;
     g_vaos.fetch_add(1, std::memory_order_relaxed);
@@ -439,10 +448,7 @@ void SvpWorkerObjectsDropOnNextJob()
 {
     g_drop_pending.store(true, std::memory_order_relaxed);
 
-    // The pass programs of the dropped set belong to a resource manager that is being reset: the recipes would only
-    // point at names that no longer exist. The worker takes the lock for its lookups, so this is safe mid-job.
-    std::lock_guard<std::mutex> lock(g_recipe_mtx);
-    g_recipes.clear();
+    // Device reset keeps material programs alive. Their recipes are removed only with the primary pass.
 }
 
 void SvpWorkerObjectsDestroy()

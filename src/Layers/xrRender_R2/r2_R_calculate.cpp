@@ -10,14 +10,7 @@
 #include "xrCore/Platform/HwProfile.h"
 
 #ifdef USE_OGL
-// R16 stage 2a/2b: the GL shared-context worker (glSvpWorkerContext.cpp is compiled into the same library on the GL
-// build, xrRender_GL). Local declarations keep this layer free of GL headers - the same contract r2_R_render.cpp uses.
-namespace xray::render::RENDER_NAMESPACE
-{
-void SvpWorkerCtxFrameBegin();
-bool SvpWorkerCtxFirstJobPending();
-bool SvpWorkerCtxWaitJob(int timeout_ms);
-}
+#include "Layers/xrRenderGL/glSvpWorkerContext.hpp"
 #endif
 
 namespace xray::render::RENDER_NAMESPACE
@@ -35,13 +28,7 @@ extern float r_ssaHZBvsTEX;
 extern float r_ssaGLOD_start, r_ssaGLOD_end;
 
 
-#if defined(USE_OGL)
-// R16 stage 2b (crash fix): the GL scope job is now ARMED here - at the same point where the DX11 path wakes its build
-// thread - instead of in HW.Present(). See the call site for why: a job armed in Present() overlapped the NEXT frame's
-// game logic, i.e. it walked spatial data while the game destroyed renderables, which is the _purecall in build_subspace
-// (r__dsgraph_build.cpp:2194) seen after ~30-40 s of aiming.
-void SvpWorkerCtxFrameBegin();
-#endif
+
 extern int ps_r2_mt_calculate;
 extern int ps_r2_mt_render;
 
@@ -776,7 +763,7 @@ bool CRender::BeginSecondVPCalculateParallel(float second_vp_fov, const Fmatrix&
     // what GL does: alloc_cmd_list=false gives an isolated CPU-side state with the immediate cmd_list.
     svp_cmd_deferred = svp_record_available();
     svp_geom_on_main = !svp_cmd_deferred;
-    svp_context_id = alloc_context(svp_cmd_deferred);
+    svp_context_id = alloc_context(svp_cmd_deferred || (gl_worker_ctx >= 2 && ps_r__svp_gl_worker_geometry != 0));
     svp_dsgraph = svp_context_id != R_dsgraph_structure::INVALID_CONTEXT_ID
         ? &get_context(svp_context_id)
         : nullptr;
@@ -874,7 +861,14 @@ bool CRender::BeginSecondVPCalculateParallel(float second_vp_fov, const Fmatrix&
 #if defined(USE_OGL)
     // GL only: the cvars exist on every build (they are plain console vars in xr_ioc_cmd.cpp), so without this guard a
     // DX11 user who set them would skip the deferred path below and lose the scope geometry entirely.
-    svp_gl_worker_render = (ps_r__svp_gl_worker_ctx >= 2);
+    svp_gl_worker_render = gl_worker_ctx >= 2 && ps_r__svp_gl_worker_geometry != 0;
+    if (svp_gl_worker_render)
+    {
+        const bool first_job = SvpWorkerCtxFirstJobPending();
+        svp_gl_worker_render = SvpWorkerCtxFrameBegin(svp_dsgraph);
+        if (svp_gl_worker_render && first_job)
+            SvpWorkerCtxWaitJob(/*timeout_ms=*/-1);
+    }
 #else
     svp_gl_worker_render = false;
 #endif
@@ -886,31 +880,7 @@ bool CRender::BeginSecondVPCalculateParallel(float second_vp_fov, const Fmatrix&
         svp_worker_done.Reset(); // drop a stale release (a job aborted by teardown), auto-reset event
         svp_worker_wake.Set();
     }
-#if defined(USE_OGL)
-    // R16 stage 2b (crash fix): arm the GL scope job HERE, i.e. at the same point where the DX11 path wakes its build
-    // thread, and not in HW.Present().
-    //
-    // Why: the job walks the scene (visibility build -> build_subspace -> q_frustum -> walker) and dereferences
-    // ISpatial*/IRenderable*, which the MAIN thread owns. Armed in Present(), the job overlapped the next frame's game
-    // logic - exactly the window in which the game destroys renderables - and after ~30-40 s of aiming that produced
-    // _purecall inside build_subspace (r__dsgraph_build.cpp:2194). Armed here, the job overlaps only the main pass's
-    // render (which does not destroy anything) and is joined by SvpWorkerCtxWaitJob at the end of that Render(), which
-    // is the same overlap the DX11 build thread has been running with.
-    //
-    // The seed targets and transforms it needs were captured a few lines above, so this is the earliest correct point.
-    if (svp_gl_worker_render)
-    {
-        // R16 stage 2b: the FIRST job of a fresh worker context also builds the worker's copies of every program
-        // (glProgramBinary -> driver JIT), its pipelines and its VAOs. Overlapped with the main pass it was a ~120 ms
-        // hitch inside the first scope frame and the frame around it came out half drawn (the whole scene flashed once).
-        // Joining it right here pays that cost once, before the main pass issues a single command, so nothing the
-        // worker creates can race with it. Every later job keeps the normal overlap - the flag clears itself at the arm.
-        const bool first_job = SvpWorkerCtxFirstJobPending();
-        SvpWorkerCtxFrameBegin();
-        if (first_job)
-            SvpWorkerCtxWaitJob(/*timeout_ms=*/5000);
-    }
-#endif
+
     svp_parallel = true;
     return true;
 }
@@ -926,13 +896,24 @@ void CRender::EndSecondVPCalculateParallel()
     if (!svp_parallel)
         return;
 
-    // R16: on GL the geometry pass belongs to the shared-context worker, which signals no svp_worker_done - it is
-    // joined by SvpWorkerCtxWaitJob at the end of CRender::Render() (before the frame-end pool reset), so nothing
-    // is waited for here.
     if (!svp_gl_worker_render)
         svp_worker_done.Wait(); // blocking; the worker signals after every job, incl. aborts
-    if (svp_cmd_deferred || svp_gl_worker_render) // the recording that used them is over (main thread)
-        release_svp_seed_targets();
+#ifdef USE_OGL
+    else
+    {
+        SvpWorkerCtxWaitJob(/*timeout_ms=*/-1);
+        if (!SvpWorkerCtxWaitFence())
+        {
+            // A failed worker may have consumed only part of the graph. Rebuild the complete scope on main.
+            svp_dsgraph->reset_maps(/*frame_reset=*/true);
+            r_main.calculate_into(*svp_dsgraph, &svp_calc_params);
+        }
+    }
+    // The same graph now runs on the primary context; no worker-local binding cache may survive.
+    if (svp_dsgraph)
+        svp_dsgraph->cmd_list.Invalidate();
+#endif
+    release_svp_seed_targets(); // All recording has stopped, including the GL fallback.
 
     // Publish the worker's per-pass LOD thresholds before the scope pass drains (main render is
     // already finished at this point, so the globals are exclusive again).
@@ -941,6 +922,10 @@ void CRender::EndSecondVPCalculateParallel()
 
 void CRender::JoinSecondVPBuildThread()
 {
+#ifdef USE_OGL
+    SvpWorkerCtxWaitJob(/*timeout_ms=*/-1);
+    SvpWorkerCtxFrameEnd();
+#endif
     // Full teardown (reset/level unload/dtor only): ask the persistent worker to exit, wake it
     // (the abort flag breaks an in-flight stage-C wait; the wake release also covers a worker
     // that is still busy - it consumes it at the next park), and join. Per-frame code NEVER
@@ -972,6 +957,10 @@ void CRender::AbortSecondVPCalculate()
     // CRender::Render(), i.e. before the frame-end cleanup_contexts() and long before this point.
     if (!svp_gl_worker_render)
         svp_worker_done.Wait();
+#ifdef USE_OGL
+    else
+        SvpWorkerCtxWaitJob(/*timeout_ms=*/-1);
+#endif
     if (svp_cmd_deferred || svp_gl_worker_render) // the aborted job is over (main thread)
         release_svp_seed_targets();
     svp_shadow_stage = 0;

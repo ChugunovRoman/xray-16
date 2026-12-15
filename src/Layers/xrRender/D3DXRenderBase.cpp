@@ -6,6 +6,9 @@
 #include "dxUIRender.h"
 #include "xrEngine/GameFont.h"
 #include "xrEngine/PerformanceAlert.hpp"
+#ifdef USE_OGL
+#include "Layers/xrRenderGL/glSvpWorkerContext.hpp"
+#endif
 
 #if defined(XR_PLATFORM_WINDOWS) || defined(XR_PLATFORM_LINUX) || defined(XR_PLATFORM_APPLE)
 #   ifndef MASTER_GOLD
@@ -424,6 +427,10 @@ void D3DXRenderBase::Clear()
 
 void D3DXRenderBase::End()
 {
+#ifdef USE_OGL
+    // Also covers frame paths that never reached CRender::Render().
+    SvpWorkerCtxWaitJob(/*timeout_ms=*/-1);
+#endif
     if (HW.Caps.SceneMode)
         overdrawEnd();
  #if RENDER == R_R4

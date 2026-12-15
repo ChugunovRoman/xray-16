@@ -2,15 +2,9 @@
 
 namespace xray::render::RENDER_NAMESPACE
 {
-// R16 stage 1 (PoC): a THIRD GL context that shares the object namespace with the primary one, owned by
-// a persistent worker thread - the GL counterpart of the DX11 deferred context. Nothing of the scene is
-// rendered on it yet: the worker clears a small shared texture in its OWN FBO, publishes a GLsync, and
-// the main thread does a GPU-side glWaitSync on it and reads one pixel back. That proves the whole
-// ownership chain (context per thread, shared objects, context-local FBO/VAO, fence hand-over) before
-// any real pass is moved there.
-//
-// Enabled by r__svp_gl_worker_ctx 1 (default 0). Every entry point below must be called from the main
-// thread with the PRIMARY context current, except the worker body itself.
+// Persistent shared GL context for the diagnostic job (mode 1) and scope geometry (mode 2).
+// Entry points run on the main thread with the primary context current; only the worker body
+// owns the worker context. The renderer owns the scope graph and every shared render target.
 
 // True when the cvar is on and the context was created successfully.
 bool SvpWorkerCtxEnabled();
@@ -23,11 +17,8 @@ bool SvpWorkerCtxCreate();
 // scope frame (see the comment on the definition). Idempotent.
 bool SvpWorkerCtxEnsureStarted();
 
-// R16 stage 2b: vid_restart (Device.Reset) recreates every render target and every shader program in the SAME GL
-// context, so every object the worker translated (primary program -> its own copy, pipeline, VAO) is stale - the
-// primary names now belong to other objects. The first scope frame after the restart then drew with pipeline 0
-// (probe: pipe=0 pipe_local=0, GL_INVALID_VALUE 0x501) and the lens showed a stale/garbage image.
-// Waits for an outstanding job, drops the worker's caches and makes the next job run without overlap (it rebuilds them).
+// Joins outstanding work, orders the GPU queues and invalidates worker copies for device reset.
+// Live primary shader programs keep their pass recipes. The next job rebuilds copies without overlap.
 void SvpWorkerCtxOnDeviceReset();
 
 // True while the first job of a fresh context is still ahead: that job builds the worker's copies of programs,
@@ -37,23 +28,21 @@ bool SvpWorkerCtxFirstJobPending();
 // Stops the worker, deletes every GL object it owned and the context itself.
 void SvpWorkerCtxDestroy();
 
-// One job: hands the worker a frame index, does not block. No-op when disabled.
-void SvpWorkerCtxFrameBegin();
+// Arms one job. The optional scope graph remains owned by CRender until the scope pass finishes.
+// Returns false when disabled, unavailable, or still busy.
+struct R_dsgraph_structure;
+bool SvpWorkerCtxFrameBegin(R_dsgraph_structure* dsgraph = nullptr);
 
-// R16 stage 2d: the GPU side of the hand-over. The worker's recording of THIS frame's scope G-buffer was kicked in the
-// PREVIOUS frame's Present(), so the main thread only has to order its own commands behind it - no CPU wait.
-// Returns true only when a fence really was published, i.e. when the twins hold a recording this frame can light. The
-// caller uses that to fall back to its own recording (and to its own clear) on the first scope frame or right after the
-// worker was switched on - otherwise the pass would light whatever the twins happened to hold.
+// Orders the primary GPU queue after the current job, including a partial/failed recording.
+// Call after WaitJob. Returns true only when the job produced usable scope geometry.
 bool SvpWorkerCtxWaitFence();
 // Main side of the hand-over: GPU-side wait for the worker's fence, one-pixel verification, release of
-// the job slot. No-op when disabled.
+// the job slot. Also consumes outstanding work after the cvar is switched off.
 void SvpWorkerCtxFrameEnd();
 
-// Main side of the job join (stage 2c): waits (CPU-side, not the GPU fence) until every armed job has finished,
-// then releases the dsgraph the job borrowed. Must be called from the main thread inside the frame body, BEFORE
-// D3DXRenderBase::End() -> cleanup_contexts() resets the pool under a still-running job. Returns false when the
-// worker did not finish within timeout_ms - the dsgraph is then KEPT and the next call retries.
+// Joins all armed CPU work without releasing the borrowed scope graph. A negative timeout waits
+// until completion and is required before resetting graphs, snapshots, targets, or scene objects.
+// A timed-out caller must retain every resource the job can touch.
 bool SvpWorkerCtxWaitJob(int timeout_ms);
 
 

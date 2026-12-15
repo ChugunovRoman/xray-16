@@ -4,6 +4,7 @@
 #include "xrCore/Threading/Lock.hpp"
 #include "xrCore/Threading/ScopeLock.hpp"
 #include "xrEngine/Render.h"
+#include <SDL_video.h>
 
 namespace xray::render::RENDER_NAMESPACE
 {
@@ -16,7 +17,8 @@ Lock& OglGpuUploadLock();
  */
 class OglUploadContext final : Noncopyable
 {
-    IRender::RenderContext prev{ IRender::NoContext };
+    SDL_Window* previousWindow{};
+    SDL_GLContext previousContext{};
     bool mustRestore{ false };
 
 public:

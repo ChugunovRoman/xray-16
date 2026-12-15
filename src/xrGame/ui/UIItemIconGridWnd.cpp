@@ -19,6 +19,9 @@ constexpr float kMinIconCellSize = 8.0f;
 // would cost gigabytes (GetEquipmentIconShader keeps every shader it made for good), the grid keeps only the ones
 // around the view.
 constexpr u32 kMaxLiveIcons = 512;
+// CUIScrollBar clamps to max - page + 1, but sizes the thumb as page / (max - min).
+// Two logical ticks per row keep the thumb movable even with just one extra row.
+constexpr int kIconRowScrollStep = 2;
 // How many icons a frame may finish reading itself (a slow disk reads a file of an icon in the background, and asking its
 // size finishes that read on the spot - a few ms per file, so the whole visible screen at once would be a freeze). The
 // icons under the cursor and the selected one are not counted. 0 - never wait, only draw what is ready already.
@@ -149,6 +152,7 @@ void CUIItemIconGridWnd::SetSections(const TSectionList& sections)
     m_hovered = -1;
     m_selected = -1;
     RebuildLayout();
+    TrimIcons();
     UpdateScrollBar();
 }
 
@@ -410,20 +414,23 @@ void CUIItemIconGridWnd::TrimIcons()
     if (m_icons.size() <= limit)
         return;
 
-    // the icons of the objects in the view stay, the least recently used of the others are dropped down to the half
+    // Protect a section if any of its items is visible, including duplicates.
+    xr_set<shared_str> visible;
+    for (u32 i = 0; i < m_sections.size(); ++i)
+        if (ItemInRows(i))
+            visible.insert(m_sections[i]);
+
+    // Include old categories as well: they are no longer in m_sections, but
+    // their cached shaders still own texture references.
     xr_vector<shared_str> candidates;
     candidates.reserve(m_icons.size());
-    for (u32 i = 0; i < m_sections.size(); ++i)
-    {
-        if (ItemInRows(i))
-            continue;
-        if (m_icons.find(m_sections[i]) != m_icons.end())
-            candidates.push_back(m_sections[i]);
-    }
+    for (const auto& entry : m_icons)
+        if (visible.find(entry.first) == visible.end())
+            candidates.push_back(entry.first);
 
     std::sort(candidates.begin(), candidates.end(), [this](const shared_str& left, const shared_str& right)
     {
-        return m_icons[left].used < m_icons[right].used;
+        return m_icons.find(left)->second.used < m_icons.find(right)->second.used;
     });
 
     const u32 keep = kMaxLiveIcons / 2;
@@ -565,6 +572,7 @@ void CUIItemIconGridWnd::RecalcGrid()
         : std::max(1u, static_cast<u32>(std::floor((height + m_cell_spacing.y) / step_y)));
 
     RebuildLayout();
+    TrimIcons();
 }
 
 int CUIItemIconGridWnd::CellAt(u32 row, u32 col) const
@@ -657,11 +665,9 @@ void CUIItemIconGridWnd::UpdateScrollBar()
     if (!m_vScrollBar || !m_scrollbar_inited)
         return;
 
-    const float step = m_cell_size.y + m_cell_spacing.y;
     const u32 rows = GetTotalRows();
-    const float content = rows ? (static_cast<float>(rows) * step - m_cell_spacing.y) : 0.0f;
-    const float viewport = GetGridRect().height();
-    const bool need = content > viewport + 0.5f;
+    const u32 visible = std::max(1u, m_rows);
+    const bool need = rows > visible;
 
     m_vScrollBar->Show(need);
     m_vScrollBar->Enable(need);
@@ -672,11 +678,13 @@ void CUIItemIconGridWnd::UpdateScrollBar()
         return;
     }
 
-    m_vScrollBar->SetStepSize(std::max(1, iFloor(step)));
-    m_vScrollBar->SetRange(0, std::max(1, iFloor(content + 0.5f)));
-    m_vScrollBar->SetPageSize(std::max(1, iFloor(viewport + 0.5f)));
+    // Use logical rows for the range, page and position, independent of the
+    // unused pixels below the last full row. The range maximum is inclusive.
+    m_vScrollBar->SetStepSize(kIconRowScrollStep);
+    m_vScrollBar->SetRange(0, static_cast<int>(rows) * kIconRowScrollStep - 1);
+    m_vScrollBar->SetPageSize(static_cast<int>(visible) * kIconRowScrollStep);
 
-    const int pos = std::max(0, iFloor(static_cast<float>(m_row_offset) * step));
+    const int pos = static_cast<int>(m_row_offset) * kIconRowScrollStep;
     if (m_vScrollBar->GetScrollPos() != pos)
         m_vScrollBar->SetScrollPos(pos);
 }
@@ -754,8 +762,7 @@ void CUIItemIconGridWnd::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
 {
     if (pWnd == m_vScrollBar && msg == SCROLLBAR_VSCROLL)
     {
-        const float step = m_cell_size.y + m_cell_spacing.y;
-        const u32 row = step > 0.0f ? static_cast<u32>(std::max(0, m_vScrollBar->GetScrollPos()) / step) : 0u;
+        const u32 row = static_cast<u32>(std::max(0, m_vScrollBar->GetScrollPos()) / kIconRowScrollStep);
         if (row != m_row_offset)
             ScrollToRow(row);
         return;

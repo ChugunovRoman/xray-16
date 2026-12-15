@@ -1,4 +1,7 @@
 #include "stdafx.h"
+#ifdef USE_OGL
+#include "Layers/xrRenderGL/glSvpWorkerObjects.hpp"
+#endif
 
 #include "Layers/xrRender/ResourceManager.h"
 #include "Layers/xrRender/FBasicVisual.h"
@@ -118,6 +121,12 @@ void CRender::level_Unload()
         return;
     if (!b_loaded)
         return;
+
+    // Stop both scope workers before releasing scene data or their borrowed graphs.
+    JoinSecondVPBuildThread();
+#ifdef USE_OGL
+    SvpWorkerObjectsDropOnNextJob();
+#endif
 
     // HOM
     HOM.Unload();

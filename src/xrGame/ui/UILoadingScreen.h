@@ -35,7 +35,21 @@ class UILoadingScreen final : public ILoadingScreen, public CUIWindow
     bool sessionActive{};
     bool worldReady{};
     float progressFraction{};
-    float fitX{1.f}, fitY{1.f};
+    u32 layoutWidth{}, layoutHeight{};
+    struct ControlLayout
+    {
+        CUIWindow* window;
+        Fvector2 position;
+        Fvector2 size;
+        bool root;
+    };
+    struct TextSpacing
+    {
+        CUIStatic* control;
+        float spacing;
+    };
+    xr_vector<ControlLayout> originalLayout;
+    xr_vector<TextSpacing> textSpacing;
     std::chrono::steady_clock::time_point animationStart;
     std::chrono::steady_clock::time_point readyStart;
     CUIStatic* backdrop{};
@@ -66,7 +80,8 @@ class UILoadingScreen final : public ILoadingScreen, public CUIWindow
     unsigned phase{1};
     ref_sound loadingMusic;
 
-    void FitControl(CUIWindow* window, bool root);
+    void CaptureLayout(CUIWindow* window, bool root);
+    void RefreshLayout();
     void Animate(float elapsed);
     void RefreshLevelName();
     void RefreshCaptions();

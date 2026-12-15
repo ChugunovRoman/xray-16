@@ -7,13 +7,19 @@
 #include "SkeletonCustom.h"
 #include "FLOD.h"
 #include "ParticleEffect.h"
+#if defined(USE_DX11) || defined(USE_OGL)
+#include "FSkinned.h"
+#endif
+#ifdef USE_OGL
+#include "FTreeVisual.h"
+#include "Layers/xrRenderGL/glSvpWorkerObjects.hpp"
+#endif
 
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #ifdef USE_DX11
 #include <atomic>
 #include <thread>
 
-#include "FSkinned.h"
 #include "LightTrack.h"
 #include "xrCore/Threading/TaskManager.hpp"
 #include "xrCore/Platform/HwProfile.h"
@@ -74,30 +80,86 @@ bool cmp_pass(const T& left, const T& right)
     return left->second.ssa > right->second.ssa;
 }
 
-// main_par_textures_ok (and the parallel main-view submit it guards) is USE_DX11-only - GL never runs a second
-// writer thread against the scope's deferred context in the first place (BeginSecondVPCalculateParallel always
-// stays sequential there), so render_graph_static_passes/render_graph (SVP_DEVICE_REMOVED_ANALYSIS_2026-09-10.md
-// §4m) only need the real check on DX11; the GL stub below keeps their call sites backend-agnostic.
-#if defined(USE_DX11)
-// Defined below, next to render_graph_main_parallel(), in the same (anonymous-namespace) translation unit scope
-// - re-opening `namespace { }` here just forward-declares it, it does not give it external linkage. True if every
-// texture of this pass is already past its first bind (apply_load), i.e. safe to touch from a thread other than
-// the one that is loading it.
+#if defined(USE_DX11) || defined(USE_OGL)
 namespace
 {
-bool main_par_textures_ok(SPass* pass);
-// True if this visual's Render() only records into the backend it is given, i.e. touches no shared mutable state
-// off its owning thread. False for particles/fluid volumes/LODs (RImplementation.Vertex - a single shared dynamic
-// vertex buffer, locked and filled right before the draw) and for software-skinned skeletons, which skin into that
-// very same shared buffer (FSkinned.cpp CSkeletonX_ext::_Load_hw, RM_SKINNING_SOFT: V.rm_geom.create(...,
-// RImplementation.Vertex.Buffer(), ...)) instead of their own per-object geometry.
-bool main_par_visual_ok(dxRender_Visual* V);
+// A visual whose Render() only records into the backend it is given.
+bool main_par_visual_ok(dxRender_Visual* V)
+{
+    switch (V->Type)
+    {
+    case MT_NORMAL:
+    case MT_PROGRESSIVE:
+    case MT_TREE_ST:
+    case MT_TREE_PM:
+        return true;
+    case MT_SKELETON_GEOMDEF_PM:
+        return !static_cast<CSkeletonX_PM*>(V)->IsSoftwareSkinned();
+    case MT_SKELETON_GEOMDEF_ST:
+        return !static_cast<CSkeletonX_ST*>(V)->IsSoftwareSkinned();
+    default:
+        return false; // particles, LODs (Vertex.Lock), fluid volumes, anything new
+    }
+}
+
+// The pass's textures can be bound off the main thread: no video upload through the immediate context, and the
+// texture is past its first bind (apply_load loads it or switches the bind delegate - not for concurrent callers).
+bool main_par_textures_ok(SPass* pass)
+{
+    const STextureList* list = pass->T._get();
+    if (!list)
+        return true;
+    for (const auto& stage_texture : *list)
+    {
+        CTexture* texture = stage_texture.second._get();
+        if (!texture)
+            continue;
+        if (texture->pAVI || texture->pTheora)
+            return false;
+        if (texture->bind == fastdelegate::FastDelegate2<CBackend&, u32>(texture, &CTexture::apply_load))
+            return false;
+    }
+    return true;
+}
+
 }
 ICF bool svp_worker_pass_textures_ok(SPass* pass) { return main_par_textures_ok(pass); }
-ICF bool svp_worker_visual_ok(dxRender_Visual* V) { return main_par_visual_ok(V); }
+ICF bool svp_worker_visual_ok(dxRender_Visual* visual) { return main_par_visual_ok(visual); }
 #else
 ICF bool svp_worker_pass_textures_ok(SPass*) { return true; }
 ICF bool svp_worker_visual_ok(dxRender_Visual*) { return true; }
+#endif
+
+#ifdef USE_OGL
+// Prepare context-local objects before set_Pass uploads constants or a visual binds its VAO.
+// A missed budget leaves the entire group for the main thread.
+template <typename Items>
+bool svp_worker_objects_ready(SPass* pass, const Items& items)
+{
+    if (!pass->pp || !SvpWorkerObjectsPass(pass->pp->pp))
+        return false;
+    if (ps_r__instancing && pass->inst &&
+        (!main_par_textures_ok(pass->inst._get()) || !pass->inst->pp ||
+            !SvpWorkerObjectsPass(pass->inst->pp->pp)))
+        return false;
+    for (const auto& item : items)
+    {
+        IRender_Mesh* mesh = nullptr;
+        switch (item.pVisual->Type)
+        {
+        case MT_TREE_ST:
+        case MT_TREE_PM:
+            mesh = static_cast<FTreeVisual*>(item.pVisual);
+            break;
+        default:
+            mesh = static_cast<Fvisual*>(item.pVisual); // Only main_par_visual_ok types reach here.
+            break;
+        }
+        if (!mesh->rm_geom || !SvpWorkerObjectsVertexArray(mesh->rm_geom->dcl._get()))
+            return false;
+    }
+    return true;
+}
 #endif
 
 // The group bodies of render_graph, shared with the parallel main-view submit (render_graph_main_parallel below): a run of
@@ -417,7 +479,11 @@ void R_dsgraph_structure::render_graph_static_passes(u32 _priority, bool use_fas
     // tail). CTexture::Load() has no synchronization on flags.bLoaded/pSurface/m_pSRView, so a group still on its
     // first bind (apply_load) must not be drawn here - the same race render_graph_main_parallel already dodges
     // via main_par_textures_ok. Skipped groups just wait for the scope's next frame.
-    const bool svp_worker_race_guard = o.second_vp_pass;
+    const bool svp_worker_race_guard = o.second_vp_pass
+#ifdef USE_OGL
+        && SvpWorkerObjectsActive()
+#endif
+        ;
 
     for (u32 iPass = 0; iPass < SHADER_PASSES_MAX; ++iPass)
     {
@@ -438,12 +504,22 @@ void R_dsgraph_structure::render_graph_static_passes(u32 _priority, bool use_fas
                 for (size_t gi = 0; gi < items.size() && draw_ok; ++gi)
                     draw_ok = svp_worker_visual_ok(items[gi].pVisual);
             }
+#ifdef USE_OGL
+            if (svp_worker_race_guard)
+            {
+                if (!draw_ok || !svp_worker_objects_ready(it->first, items))
+                    continue; // Preserve this group for the primary context after the worker joins.
+            }
+#endif
             if (draw_ok)
                 render_normal_items(cmd_list, it->first, items.data(), items.size(), glod, use_fast_geo, perf_main);
             items.clear();
         }
         nrmPasses.clear();
-        map.clear();
+#ifdef USE_OGL
+        if (!svp_worker_race_guard)
+#endif
+            map.clear();
     }
     PERF_ADD_IF(perf_main, rmain_static_draws, cmd_list.stat.render.calls - perf_draws0);
     PERF_ADD_IF(perf_svp, rsvp_geom_static_draws, cmd_list.stat.render.calls - perf_draws0);
@@ -476,7 +552,11 @@ void R_dsgraph_structure::render_graph(u32 _priority)
     const bool use_fast_geo = o.phase == CRender::PHASE_SMAP;
     // SVP_DEVICE_REMOVED_ANALYSIS_2026-09-10.md §4m: see the same guard in render_graph_static_passes - this
     // build is the SVP worker's, so an unloaded-texture group must not be drawn here either.
-    const bool svp_worker_race_guard = o.second_vp_pass;
+    const bool svp_worker_race_guard = o.second_vp_pass
+#ifdef USE_OGL
+        && SvpWorkerObjectsActive()
+#endif
+        ;
 #if defined(USE_DX11) && XR_PERF_METRICS
     // P19 step 2: backend redundancy counters of this graph (static + dynamic), see CBackend::_stats.
     const u32 perf_layout_skip0 = cmd_list.stat.layout_skip;
@@ -537,6 +617,13 @@ void R_dsgraph_structure::render_graph(u32 _priority)
                         for (size_t gi = 0; gi < items.size() && draw_ok; ++gi)
                             draw_ok = svp_worker_visual_ok(items[gi].pVisual);
                     }
+#ifdef USE_OGL
+                    if (svp_worker_race_guard)
+                    {
+                        if (!draw_ok || !svp_worker_objects_ready(it->first, items))
+                            continue;
+                    }
+#endif
                     if (draw_ok)
                     {
                         RImplementation.BasicStats.CorpseRegularSubmissions +=
@@ -546,7 +633,10 @@ void R_dsgraph_structure::render_graph(u32 _priority)
                     items.clear();
                 }
                 matPasses.clear();
-                map.clear();
+#ifdef USE_OGL
+                if (!svp_worker_race_guard)
+#endif
+                    map.clear();
             }
         };
 
@@ -723,45 +813,6 @@ xr_vector<main_par_piece> s_main_par_groups;
 xr_vector<main_par_piece> s_main_par_pieces;
 xr_vector<main_par_unit> s_main_par_units;
 main_par_slot s_main_par_slots[MAIN_PAR_MAX_SLOTS];
-
-// A visual whose Render() only records into the backend it is given.
-bool main_par_visual_ok(dxRender_Visual* V)
-{
-    switch (V->Type)
-    {
-    case MT_NORMAL:
-    case MT_PROGRESSIVE:
-    case MT_TREE_ST:
-    case MT_TREE_PM:
-        return true;
-    case MT_SKELETON_GEOMDEF_PM:
-        return !static_cast<CSkeletonX_PM*>(V)->IsSoftwareSkinned();
-    case MT_SKELETON_GEOMDEF_ST:
-        return !static_cast<CSkeletonX_ST*>(V)->IsSoftwareSkinned();
-    default:
-        return false; // particles, LODs (Vertex.Lock), fluid volumes, anything new
-    }
-}
-
-// The pass's textures can be bound off the main thread: no video upload through the immediate context, and the
-// texture is past its first bind (apply_load loads it or switches the bind delegate - not for concurrent callers).
-bool main_par_textures_ok(SPass* pass)
-{
-    const STextureList* list = pass->T._get();
-    if (!list)
-        return true;
-    for (const auto& stage_texture : *list)
-    {
-        CTexture* texture = stage_texture.second._get();
-        if (!texture)
-            continue;
-        if (texture->pAVI || texture->pTheora)
-            return false;
-        if (texture->bind == fastdelegate::FastDelegate2<CBackend&, u32>(texture, &CTexture::apply_load))
-            return false;
-    }
-    return true;
-}
 
 // Records units' pieces into cmd with the render/main/* counters of render_graph (sums over the units).
 void main_par_record(CBackend& cmd, const main_par_unit& unit, u32& corpses)

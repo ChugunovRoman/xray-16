@@ -721,7 +721,7 @@ ESaveContent ReadSaveContent(pcstr save_name, SaveContent& out)
         if (!SaveValueString(find((xr_string(slots::kSaveSlotKeyPrefix) + slot.id).c_str()), provider))
             continue; // a save made before the slot or the key existed: as it is
         const slots::ProviderInfo* found = slot.find(provider.c_str());
-        if (!found || slots::AddonFailed(found->id.c_str()))
+        if (!found || (!found->builtin && slots::AddonFailed(found->id.c_str())))
         {
             Msg("! Cannot load saved game %s: the provider '%s' of its slot %s is not installed or does not work",
                 save_name, provider.c_str(), slot.id.c_str());

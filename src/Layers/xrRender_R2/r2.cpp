@@ -34,6 +34,7 @@ namespace xray::render::RENDER_NAMESPACE
 // WaitJob: the level is going away - a job still in flight must be joined before the world it walks is freed.
 // DropOnNextJob: the passes and declarations of this level are destroyed now, so the worker must delete its copies.
 bool SvpWorkerCtxWaitJob(int timeout_ms);
+void SvpWorkerCtxFrameEnd();
 void SvpWorkerObjectsDropOnNextJob();
 }
 #endif
@@ -1011,7 +1012,8 @@ void CRender::reset_begin()
     // when the level is unloaded right after the player lowers the scope - the crash in build_subspace that has no
     // join point on the load/teardown paths. Join it here, then let the worker delete the per-context copies of the
     // passes and declarations that are about to be destroyed.
-    SvpWorkerCtxWaitJob(/*timeout_ms=*/200);
+    SvpWorkerCtxWaitJob(/*timeout_ms=*/-1);
+    SvpWorkerCtxFrameEnd();
     SvpWorkerObjectsDropOnNextJob();
 #endif
     r_sun_old.sync();

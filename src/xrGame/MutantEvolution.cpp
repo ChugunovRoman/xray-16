@@ -150,6 +150,7 @@ struct Possession
     u32 awakening_start = 0;
     bool dash_jump = false;
     bool movement[5]{};
+    Fvector2 controller_movement{};
     const char* queued_action = nullptr;
     Motion current_motion = Motion::Idle;
 };
@@ -193,12 +194,20 @@ bool ground_under_feet(CCustomMonster& monster, CPHMovementControl& control, Fve
     if (_abs(velocity.y) > .8f)
         return false;
     position.y += .2f;
-    collide::rq_result floor;
-    if (!run.level->ObjectSpace.RayPick(position, Fvector().set(0.f, -1.f, 0.f), .39f,
-            collide::rqtStatic, floor, &monster))
+    // Only physical, detached objects can support the body; ignore the invisible actor.
+    const auto support = [](const collide::ray_defs&, IGameObject* object, LPVOID) -> bool
+    {
+        auto* holder = smart_cast<CPhysicsShellHolder*>(object);
+        return holder && holder != run.actor && !holder->getDestroy() && !holder->H_Parent() &&
+            holder->PPhysicsShell() && holder->PPhysicsShell()->isActive();
+    };
+    collide::rq_results hits;
+    const collide::ray_defs ray(position, Fvector().set(0.f, -1.f, 0.f), .39f,
+        CDB::OPT_ONLYNEAREST, collide::rqtBoth);
+    if (!run.level->ObjectSpace.RayQuery(hits, ray, nullptr, nullptr, support, &monster))
         return false;
     ground = position;
-    ground.y -= floor.range;
+    ground.y -= hits.r_begin()->range;
     return true;
 }
 
@@ -252,6 +261,7 @@ void clear_input()
     run.selected_host = u16(-1);
     for (auto& key : run.movement)
         key = false;
+    run.controller_movement.set(0.f, 0.f);
     run.jump_request = 0;
     run.camera_key_down = false;
     if (run.host_fire || run.host_fire_request || run.host_weapon_driven)
@@ -1233,7 +1243,7 @@ bool key_hold(EGameActions key)
     return true;
 }
 
-bool key_release(EGameActions key)
+bool key_release(EGameActions key, bool allow_action)
 {
     if (!run.actor)
         return run.preparing;
@@ -1246,7 +1256,7 @@ bool key_release(EGameActions key)
     {
         const bool held = Device.dwTimeGlobal - run.selection_started >= 300;
         run.selecting_host = false;
-        if (auto* monster = resolve(); monster && monster->g_Alive() && !run.blocked && !dialog_shown())
+        if (auto* monster = resolve(); allow_action && monster && monster->g_Alive() && !run.blocked && !dialog_shown())
         {
             if (held)
             {
@@ -1269,25 +1279,42 @@ bool key_release(EGameActions key)
     if (run.host && key == kEVOLUTION_ATTACK)
     {
         run.host_fire = false;
+        if (!allow_action)
+            run.host_fire_request = false;
         run.host_weapon_changed = true;
+    }
+    return true;
+}
+
+bool controller_move(float x, float y)
+{
+    if (!run.actor)
+        return run.preparing;
+    run.controller_movement.set(0.f, 0.f);
+    if (!run.blocked && !dialog_shown())
+        run.controller_movement.set(x, y);
+    return true;
+}
+
+bool look(float yaw_delta, float pitch_delta)
+{
+    if (!run.actor)
+        return run.preparing;
+    if (!dialog_shown())
+    {
+        run.yaw = angle_normalize_signed(run.yaw + yaw_delta);
+        run.pitch = std::clamp(run.pitch + pitch_delta,
+            camera_first_person() ? -1.35f : -1.05f, camera_first_person() ? 1.35f : .65f);
+        run.aiming = true;
     }
     return true;
 }
 
 bool mouse(int dx, int dy)
 {
-    if (!run.actor)
-        return run.preparing;
-    if (!dialog_shown())
-    {
-        const float sensitivity = psMouseSens * psMouseSensScale * .0075f;
-        run.yaw = angle_normalize_signed(run.yaw + dx * sensitivity);
-        const float pitch_sign = psMouseInvert.test(1) ? -1.f : 1.f;
-        run.pitch = std::clamp(run.pitch - dy * sensitivity * pitch_sign,
-            camera_first_person() ? -1.35f : -1.05f, camera_first_person() ? 1.35f : .65f);
-        run.aiming = true;
-    }
-    return true;
+    const float sensitivity = psMouseSens * psMouseSensScale * .0075f;
+    const float pitch_sign = psMouseInvert.test(1) ? -1.f : 1.f;
+    return look(dx * sensitivity, -dy * sensitivity * pitch_sign);
 }
 
 bool camera(CActor& actor, float fov)
@@ -1369,11 +1396,12 @@ void update_body(CCustomMonster& monster)
         direction.set(0.f, 0.f, 0.f);
         if (!dialog_shown())
         {
-            direction.mad(forward, float(run.movement[0]) - float(run.movement[1]));
-            direction.mad(right, float(run.movement[3]) - float(run.movement[2]));
+            direction.mad(forward, float(run.movement[0]) - float(run.movement[1]) - run.controller_movement.y);
+            direction.mad(right, float(run.movement[3]) - float(run.movement[2]) + run.controller_movement.x);
         }
         const bool moving = direction.square_magnitude() > EPS_S;
-        const float speed = moving ? run.movement[4] ? 4.3f : 2.f : 0.f;
+        const bool running = run.movement[4] || run.controller_movement.y < -.95f;
+        const float speed = moving ? (running ? 4.3f : 2.f) * std::min(direction.magnitude(), 1.f) : 0.f;
         direction.normalize_safe();
         control->GetCharacterVelocity(velocity);
         control->SetVelocity(direction.x * speed, velocity.y, direction.z * speed);
@@ -1408,13 +1436,14 @@ void update_body(CCustomMonster& monster)
     direction.set(0.f, 0.f, 0.f);
     if (can_move && !attacking)
     {
-        direction.mad(forward, static_cast<float>(run.movement[0]) - static_cast<float>(run.movement[1]));
-        direction.mad(right, static_cast<float>(run.movement[3]) - static_cast<float>(run.movement[2]));
+        direction.mad(forward, float(run.movement[0]) - float(run.movement[1]) - run.controller_movement.y);
+        direction.mad(right, float(run.movement[3]) - float(run.movement[2]) + run.controller_movement.x);
     }
     if (dashing)
         direction.setHP(-run.dash_yaw, 0.f);
     const bool moving = direction.square_magnitude() > EPS_S;
-    const bool running = moving && run.movement[4];
+    const bool running = moving && (run.movement[4] || run.controller_movement.y < -.95f);
+    const float movement_scale = std::min(direction.magnitude(), 1.f);
     float heading = 0.f, pitch = 0.f, bank = 0.f;
     monster.XFORM().getHPB(heading, pitch, bank);
     float target_heading = heading;
@@ -1444,6 +1473,7 @@ void update_body(CCustomMonster& monster)
     control->GetCharacterVelocity(velocity);
     if (run.profile.ability == Ability::Stomp)
         speed = std::min(speed, running ? 2.6f : 1.4f);
+    speed *= movement_scale;
     run.movement_speed = std::clamp(velocity.dotproduct(direction), 0.f, speed);
     direction.mul(speed);
     direction.y = velocity.y;
@@ -1507,7 +1537,7 @@ void frame(CLevel& level)
             leave_host();
         else if (!before(run.host_until))
         {
-            host->Die(monster);
+            host->KillEntity(monster->ID());
             leave_host();
         }
         else if (run.host_weapon_changed)

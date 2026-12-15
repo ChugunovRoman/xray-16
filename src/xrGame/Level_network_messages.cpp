@@ -2,6 +2,7 @@
 #include "Entity.h"
 #include "xrServer_Objects.h"
 #include "Level.h"
+#include "MutantEvolution.h"
 #include "xrMessages.h"
 #include "game_cl_base.h"
 #include "NET_Queue.h"
@@ -313,9 +314,10 @@ void CLevel::ClientReceive()
 #ifdef DEBUG
             Msg("--- Changing level message received...");
 #endif // #ifdef DEBUG
-            if (m_type == M_CHANGE_LEVEL && ai().get_alife() && bReady &&
+            if (m_type == M_CHANGE_LEVEL && ai().get_alife() && bReady && !mutant_evolution::level_changing() &&
                 !GEnv.isDedicatedServer && Device.b_is_Ready && !Device.dwPrecacheFrame)
             {
+                // Evolution travel uses a temporary save and must preserve the regular autosave preview.
                 // The server's level-change autosave has no console save command.
                 // Capture its last complete game frame on the client's main-frame
                 // receive path, before MakeReconnect destroys the old render targets.

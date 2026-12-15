@@ -127,8 +127,7 @@ void UILoadingScreen::Initialize()
     finalStyle = loaded && xml.NavigateToNode("gw_v6_background");
     if (finalStyle)
     {
-        const float compositionScale = _min(float(Device.dwWidth) / 2560.f, float(Device.dwHeight) / 1440.f);
-        auto createText = [this, &xml, compositionScale](pcstr node, float spacing)
+        auto createText = [this, &xml](pcstr node, float spacing)
         {
             CUIStatic* text = UIHelper::CreateStatic(xml, node, this);
             // XML first uses a universally supported stock font. The loading
@@ -138,8 +137,7 @@ void UILoadingScreen::Initialize()
             pcstr customFont = xml.ReadAttrib(textNode.c_str(), 0, "loading_font", "");
             if (customFont[0])
                 text->SetFont(UI().Font().GetCustomFont(customFont));
-            if (text->GetFont())
-                text->GetFont()->SetLetterSpacing(spacing * compositionScale);
+            textSpacing.push_back({text, spacing});
             return text;
         };
         CUIXmlInit::InitWindow(xml, backgroundNode, 0, this);
@@ -166,18 +164,10 @@ void UILoadingScreen::Initialize()
             xr_sprintf(name, "gw_v6_dot%u", unsigned(i));
             dots[i] = UIHelper::CreateStatic(xml, name, this);
         }
-        const float aspect = Device.dwHeight ? float(Device.dwWidth) / Device.dwHeight : 16.f / 9.f;
-        fitX = _min(1.f, (16.f / 9.f) / aspect);
-        fitY = _min(1.f, aspect / (16.f / 9.f));
         for (CUIWindow* child : GetChildWndList())
             if (child != backdrop)
-                FitControl(child, true);
-        barBounds = barFill->GetWndRect();
-        glowBounds = barGlow->GetWndRect();
-        markerBounds = barMarker->GetWndRect();
-        markerGlowBounds = barMarkerGlow->GetWndRect();
-
-        UpdateProgress(0.f);
+                CaptureLayout(child, true);
+        RefreshLayout();
         letters->Show(false);
         readyVignette->Show(false);
         return;
@@ -233,6 +223,7 @@ void UILoadingScreen::Draw()
     ScopeLock scope(&loadingLock);
     if (finalStyle)
     {
+        RefreshLayout();
         GetUICursor().Hide();
         const auto now = std::chrono::steady_clock::now();
         if (sessionActive && !worldReady && LoadingScreenWorldReady())
@@ -356,15 +347,44 @@ bool UILoadingScreen::IsShown() const
     return CUIWindow::IsShown();
 }
 
-void UILoadingScreen::FitControl(CUIWindow* window, bool root)
+void UILoadingScreen::CaptureLayout(CUIWindow* window, bool root)
 {
-    const Fvector2 pos = window->GetWndPos();
-    const Fvector2 size = window->GetWndSize();
-    window->SetWndPos({pos.x * fitX + (root ? 512.f * (1.f - fitX) : 0.f),
-        pos.y * fitY + (root ? 384.f * (1.f - fitY) : 0.f)});
-    window->SetWndSize({size.x * fitX, size.y * fitY});
+    originalLayout.push_back({window, window->GetWndPos(), window->GetWndSize(), root});
     for (auto* child : window->GetChildWndList())
-        FitControl(child, false);
+        CaptureLayout(child, false);
+}
+
+void UILoadingScreen::RefreshLayout()
+{
+    if (!Device.dwWidth || !Device.dwHeight ||
+        (layoutWidth == Device.dwWidth && layoutHeight == Device.dwHeight))
+        return;
+
+    layoutWidth = Device.dwWidth;
+    layoutHeight = Device.dwHeight;
+    const float aspect = float(layoutWidth) / layoutHeight;
+    const float fitX = _min(1.f, (16.f / 9.f) / aspect);
+    const float fitY = _min(1.f, aspect / (16.f / 9.f));
+    // Always start from XML geometry, including the full progress bar and its
+    // markers: their current rectangles have also been changed by progress.
+    for (const auto& layout : originalLayout)
+    {
+        layout.window->SetWndPos({layout.position.x * fitX + (layout.root ? 512.f * (1.f - fitX) : 0.f),
+            layout.position.y * fitY + (layout.root ? 384.f * (1.f - fitY) : 0.f)});
+        layout.window->SetWndSize({layout.size.x * fitX, layout.size.y * fitY});
+    }
+    // FontManager rebuilds the fonts on resolution changes; spacing is in
+    // physical pixels and must follow the same composition scale as at startup.
+    const float compositionScale = _min(float(layoutWidth) / 2560.f, float(layoutHeight) / 1440.f);
+    for (const auto& text : textSpacing)
+        if (text.control->GetFont())
+            text.control->GetFont()->SetLetterSpacing(text.spacing * compositionScale);
+
+    barBounds = barFill->GetWndRect();
+    glowBounds = barGlow->GetWndRect();
+    markerBounds = barMarker->GetWndRect();
+    markerGlowBounds = barMarkerGlow->GetWndRect();
+    UpdateProgress(progressFraction);
 }
 
 void UILoadingScreen::RefreshLevelName()

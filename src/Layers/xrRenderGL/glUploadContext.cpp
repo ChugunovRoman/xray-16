@@ -24,7 +24,9 @@ OglUploadContext::OglUploadContext()
         Msg("! OpenGL: no shared loader context; cannot issue GL from this thread");
         return;
     }
-    prev = GEnv.Render->GetCurrentContext();
+    previousWindow = SDL_GL_GetCurrentWindow();
+    previousContext = SDL_GL_GetCurrentContext();
+    mustRestore = true;
     int err = HW.MakeContextCurrent(IRender::HelperContext);
     if (err != 0)
     {
@@ -41,7 +43,6 @@ OglUploadContext::OglUploadContext()
         Msg("! OpenGL: could not bind shared loader context: %s", SDL_GetError());
         return;
     }
-    mustRestore = true;
 }
 
 bool OglUploadContext::ok() const
@@ -54,8 +55,8 @@ bool OglUploadContext::ok() const
 
 OglUploadContext::~OglUploadContext()
 {
-    if (mustRestore)
-        HW.MakeContextCurrent(prev);
+    if (mustRestore && SDL_GL_MakeCurrent(previousWindow, previousContext) != 0)
+        Msg("! OpenGL: could not restore the previous context: %s", SDL_GetError());
 }
 
 OglGpuScope::OglGpuScope() : m_mux(&OglGpuUploadLock()) {}

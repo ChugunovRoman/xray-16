@@ -335,23 +335,37 @@ class Input final : public IInputReceiver
             Level().IR_OnKeyboardPress(key);
             return;
         }
-        if (GetBindedAction(key) == kACTIVE_JOBS || GetBindedAction(key) == kMAP)
+        const auto command = GetBindedAction(key, EKeyContext::Command);
+        if (command != kNOTBINDED)
         {
+            if (command == kCOMMAND_EXPAND)
+            {
+                set_expanded(!session.expanded);
+                push("middle");
+            }
+            // Movement and modifiers are polled. They still own this key,
+            // including overlaps with gameplay bindings and numeric hotkeys.
+            return;
+        }
+        switch (GetBindedAction(key))
+        {
+        case kACTIVE_JOBS:
+        case kMAP:
             // Lua handles the strategic window on the game thread, rather
             // than entering the script VM from the input/render thread.
             push("pda");
             return;
-        }
-        if (key == SDL_SCANCODE_ESCAPE || key == SDL_SCANCODE_GRAVE || key == SDL_SCANCODE_F5 || key == SDL_SCANCODE_F9)
-        {
+        case kPAUSE:
+        case kSCREENSHOT:
+        case kCONSOLE:
+        case kQUIT:
+        case kQUICK_SAVE:
+        case kQUICK_LOAD:
+            // Let Level apply its normal guards and callbacks to the bound action.
             Level().IR_OnKeyboardPress(key);
             return;
-        }
-        if (GetBindedAction(key, EKeyContext::Command) == kCOMMAND_EXPAND)
-        {
-            set_expanded(!session.expanded);
-            push("middle");
-            return;
+        default:
+            break;
         }
         if (session.expanded && key >= SDL_SCANCODE_1 && key <= SDL_SCANCODE_0)
             push("hotkey", key == SDL_SCANCODE_0 ? 10 : key - SDL_SCANCODE_1 + 1);
@@ -1094,7 +1108,9 @@ void render()
     for (const auto &[id, ring] : rings)
     {
         Fvector4 projected;
-        Device.mFullTransform.transform(projected, ring.position);
+        // Keep x/y and w in homogeneous clip space, as in project_point().
+        const Fvector4 world{ring.position.x, ring.position.y, ring.position.z, 1.f};
+        Device.mFullTransform.transform(projected, world);
         if (projected.w <= EPS_L || _abs(projected.x) > projected.w * 1.05f ||
             _abs(projected.y) > projected.w * 1.1f || !ring.sampled_at)
             continue;
