@@ -74,6 +74,7 @@ protected:
     CALifeSmartTerrainRegistry& smart_terrains();
     CALifeGroupRegistry& groups();
     void can_register_objects(bool value);
+    void finish_object_registration(bool pumpLoadingScreen);
     const bool& can_register_objects() const { return m_can_register_objects; }
 
 public:
@@ -145,7 +146,7 @@ public:
     void create(CSE_ALifeObject* object);
     CSE_Abstract* create(CSE_ALifeGroupAbstract* object, CSE_ALifeDynamicObject* j);
     CSE_Abstract* spawn_item(LPCSTR section, const Fvector& position, u32 level_vertex_id,
-        GameGraph::_GRAPH_ID game_vertex_id, u16 parent_id, bool registration = true);
+        GameGraph::_GRAPH_ID game_vertex_id, u16 parent_id, bool registration = true, pcstr stable_name = nullptr);
     void append_item_vector(ALife::OBJECT_VECTOR& tObjectVector, ALife::ITEM_P_VECTOR& tItemList);
     shared_str level_name() const;
     void on_death(CSE_Abstract* killed, CSE_Abstract* killer);

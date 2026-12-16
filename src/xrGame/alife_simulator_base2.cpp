@@ -21,8 +21,32 @@
 #include "addon_binders.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "npc_cpp_profile.h"
+#include "xrEngine/device.h"
 
 using namespace ALife;
+
+void CALifeSimulatorBase::finish_object_registration(bool pumpLoadingScreen)
+{
+    // Actor registration can spawn smarts and squads. They register immediately and must not be
+    // visited again by the deferred pass, even when their IDs sort after the current object.
+    const auto& registry = objects().objects();
+    xr_vector<std::pair<ALife::_OBJECT_ID, CSE_ALifeDynamicObject*>> pending;
+    pending.reserve(registry.size());
+    for (const auto& entry : registry)
+        pending.emplace_back(entry.first, entry.second);
+
+    can_register_objects(true);
+    for (const auto& [id, object] : pending)
+    {
+        if (objects().object(id, true) != object)
+            continue;
+        object->on_register();
+        if (objects().object(id, true) == object)
+            gw::addons::alife_ext::OnServerObjectRegistered(object);
+        if (pumpLoadingScreen)
+            LoadingScreenPump(); // Never yield inside a Lua/addon callback.
+    }
+}
 
 void CALifeSimulatorBase::register_object(CSE_ALifeDynamicObject* object, bool add_object)
 {

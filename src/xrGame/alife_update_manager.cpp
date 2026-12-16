@@ -11,7 +11,6 @@
 #include "alife_update_manager.h"
 #include "MutantEvolution.h"
 #include "addon_event_bus.h"
-#include "addon_api_alife_ext.h"
 #include "alife_simulator_header.h"
 #include "alife_time_manager.h"
 #include "alife_time_skip.h"
@@ -582,15 +581,7 @@ void CALifeUpdateManager::new_game(LPCSTR save_name)
 
     can_register_objects(false);
     spawn_new_objects();
-    can_register_objects(true);
-
-    CALifeObjectRegistry::OBJECT_REGISTRY::iterator I = objects().objects().begin();
-    CALifeObjectRegistry::OBJECT_REGISTRY::iterator E = objects().objects().end();
-    for (; I != E; ++I)
-    {
-        (*I).second->on_register();
-        gw::addons::alife_ext::OnServerObjectRegistered((*I).second); // server_object_on_register
-    }
+    finish_object_registration(false);
 
 #ifdef DEBUG
     save(save_name);
@@ -742,6 +733,17 @@ void CALifeUpdateManager::teleport_object(
         return;
     }
 
+    // A smart zone is a space restrictor. It belongs to the level registry, but unlike
+    // mobile objects has no graph bucket and cannot be passed to graph().change().
+    const bool staticSmart = !object->used_ai_locations() && smart_cast<CSE_ALifeSmartZone*>(object);
+    if (staticSmart && (!_valid(position) || level_vertex_id == u32(-1) ||
+        !ai().game_graph().valid_vertex_id(game_vertex_id) || !ai().game_graph().valid_vertex_id(object->m_tGraphID) ||
+        ai().game_graph().vertex(game_vertex_id)->level_id() != ai().game_graph().vertex(object->m_tGraphID)->level_id()))
+    {
+        Msg("! [ALife] Cannot move smart %u to an invalid position or another level", u32(id));
+        return;
+    }
+
 #ifdef DEBUG
     if (psAI_Flags.test(aiALife))
     {
@@ -764,7 +766,10 @@ void CALifeUpdateManager::teleport_object(
         switch_offline(object);
         PERF_ADD(alife_switch_offline_teleport, m_offline_client_objects.load(std::memory_order_relaxed) - offline_before);
     }
-    graph().change(object, object->m_tGraphID, game_vertex_id);
+    if (staticSmart)
+        object->m_tGraphID = game_vertex_id;
+    else
+        graph().change(object, object->m_tGraphID, game_vertex_id);
     object->m_tNodeID = level_vertex_id;
     object->o_Position = position;
     CSE_ALifeMonsterAbstract* monster_abstract = smart_cast<CSE_ALifeMonsterAbstract*>(object);

@@ -41,8 +41,18 @@ public:
     void RequestData() override; // 50z3: a shown map - a deferred loading starts now
     bool SetSmartType(u32 logical_id, pcstr type);
     bool SetPointHintText(u32 logical_id, pcstr hint_text);
+    void ClearExternalSmarts();
+    u32 AddExternalSmart(pcstr name, pcstr level, const Fvector& position, pcstr type, pcstr owner, pcstr title);
+    const SMapPointDesc* ExternalSmart(u32 logical_id) const;
 
 private:
+    // Per-window additions never enter the shared all.spawn cache of another location pack or menu.
+    // Spawn vertex ids are 16-bit. Keep the high range separate, including during async map loading.
+    static constexpr u32 externalBase = 0x40000000u;
+    xr_vector<SMapPointDesc> m_external;
+    xr_map<shared_str, std::pair<shared_str, u32>> m_emptyIcons;
+    void ApplyExternalIcon(SMapPointDesc& point);
+    u32 m_externalRevision = 0;
     shared_str m_spawn_name;
     shared_str m_gamedata_root; // "" - the game data of the run; a root - the pack of the faction editor (P6)
 };

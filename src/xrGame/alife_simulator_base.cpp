@@ -145,7 +145,7 @@ static GwAlifeCreateProfileStages gw_alife_create_profile_stages(CSE_Abstract* a
 }
 
 CSE_Abstract* CALifeSimulatorBase::spawn_item(LPCSTR section, const Fvector& position, u32 level_vertex_id,
-    GameGraph::_GRAPH_ID game_vertex_id, u16 parent_id, bool registration)
+    GameGraph::_GRAPH_ID game_vertex_id, u16 parent_id, bool registration, pcstr stable_name)
 {
     const bool profile = npc_cpp_profile::enabled();
     const u64 create_start = profile ? CPU::QPC() : 0;
@@ -172,7 +172,7 @@ CSE_Abstract* CALifeSimulatorBase::spawn_item(LPCSTR section, const Fvector& pos
         xr_strcat(s_name_replace, "0");
     string16 S1;
     xr_strcat(s_name_replace, xr_itoa(abstract->ID, S1, 10));
-    abstract->set_name_replace(s_name_replace);
+    abstract->set_name_replace(stable_name ? stable_name : s_name_replace);
 
     CSE_ALifeDynamicObject* dynamic_object = smart_cast<CSE_ALifeDynamicObject*>(abstract);
     VERIFY(dynamic_object);

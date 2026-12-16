@@ -20,6 +20,10 @@
 #include "alife_registry_container.h"
 #include "xrServer.h"
 #include "Level.h"
+#include "xrCore/clsid.h"
+#include "xrAICore/Navigation/game_graph.h"
+#include "xrAICore/Navigation/game_level_cross_table.h"
+#include "xrAICore/Navigation/level_graph.h"
 
 #include "xrNetServer/NET_Messages.h"
 #include "addon_api_alife_ext.h"
@@ -86,7 +90,7 @@ CSE_ALifeDynamicObject* alife_object(const CALifeSimulator* self, pcstr name)
          it != self->objects().objects().end(); ++it)
     {
         CSE_ALifeDynamicObject* obj = it->second;
-        if (xr_strcmp(obj->name_replace(), name) == 0)
+        if (obj->name_replace() && xr_strcmp(obj->name_replace(), name) == 0)
             return (it->second);
     }
 
@@ -188,6 +192,38 @@ CSE_Abstract* CALifeSimulator__spawn_item(CALifeSimulator* self, LPCSTR section,
         return nullptr;
     THROW(self);
     return (self->spawn_item(section, position, level_vertex_id, game_vertex_id, ALife::_OBJECT_ID(-1)));
+}
+
+// Layout smart names must be stable before Lua on_before_register publishes the object in SIMBOARD.
+// This is an additive Lua export; the existing create overloads and serialized object format stay unchanged.
+CSE_Abstract* CALifeSimulator__create_smart(CALifeSimulator* self, pcstr section, const Fvector& position,
+    u32 level_vertex_id, u32 game_vertex, pcstr name)
+{
+    // Reject oversized Lua values before narrowing to the graph's 16-bit vertex type.
+    if (!ai().get_game_graph() || !ai().game_graph().valid_vertex_id(game_vertex))
+        return nullptr;
+    const auto game_vertex_id = static_cast<GameGraph::_GRAPH_ID>(game_vertex);
+    if (alife_registry_locked("create_smart") || !section || !name || !name[0] || xr_strlen(name) > 240 ||
+        !pSettings->section_exist(section) || !pSettings->line_exist(section, "class") ||
+        pSettings->r_clsid(section, "class") != xray::make_clsid("SMRTTRRN") ||
+        !_valid(position) || level_vertex_id == u32(-1) ||
+        !self->server().HasEnoughIDs(1))
+        return nullptr;
+    // The local graph may still be unavailable during initial ALife registration.
+    if (ai().get_level_graph() && ai().get_cross_table() &&
+        ai().level_graph().level_id() == ai().game_graph().vertex(game_vertex_id)->level_id() &&
+        (!ai().level_graph().valid_vertex_id(level_vertex_id) ||
+            level_vertex_id >= ai().cross_table().header().level_vertex_count() ||
+            ai().cross_table().vertex(level_vertex_id).game_vertex_id() != game_vertex_id))
+        return nullptr;
+    for (pcstr c = name; *c; ++c)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '_'))
+            return nullptr;
+    if (alife_object(self, name))
+        return nullptr; // Never adopt or rename an unrelated object with the same name.
+
+    return self->spawn_item(section, position, level_vertex_id, game_vertex_id,
+        ALife::_OBJECT_ID(-1), true, name);
 }
 
 CSE_Abstract* CALifeSimulator__spawn_item2(CALifeSimulator* self, LPCSTR section, const Fvector& position,
@@ -649,6 +685,7 @@ void CALifeSimulator::script_register(lua_State* luaState)
             .def("remove_in_restriction", &remove_in_restriction)
             .def("remove_out_restriction", &remove_out_restriction)
             .def("remove_all_restrictions", &CALifeSimulator::remove_all_restrictions)
+            .def("create_smart", &CALifeSimulator__create_smart)
             .def("create", &CALifeSimulator__create)
             .def("create", &CALifeSimulator__spawn_item2)
             .def("create", &CALifeSimulator__spawn_item)

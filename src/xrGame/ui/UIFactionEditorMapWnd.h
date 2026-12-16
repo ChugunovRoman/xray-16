@@ -43,6 +43,11 @@ public:
     void EnumeratePoints(const luabind::functor<void>& callback) const;
     bool SetSmartType(u32 logical_id, pcstr type);
     bool SetPointHintText(u32 logical_id, pcstr hint_text);
+    void ClearExternalSmarts() { m_spawnSource.ClearExternalSmarts(); }
+    u32 AddExternalSmart(pcstr name, pcstr level, const Fvector& position, pcstr type, pcstr owner, pcstr title)
+    {
+        return m_spawnSource.AddExternalSmart(name, level, position, type, owner, title);
+    }
 
     void Draw() override;
     void Update() override;

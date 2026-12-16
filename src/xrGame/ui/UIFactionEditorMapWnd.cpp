@@ -101,7 +101,9 @@ bool CUIFactionEditorMapWnd::SetPointVisual(u32 logical_id, pcstr owner_faction,
     if (!m_mapWnd)
         return false;
 
-    return m_mapWnd->SetExternalPointVisual(logical_id, owner_faction, icon_texture);
+    // SetExternalPointVisual updates the source even before the first spot has been drawn.
+    return m_mapWnd->SetExternalPointVisual(logical_id, owner_faction, icon_texture) ||
+        m_spawnSource.ExternalSmart(logical_id) != nullptr;
 }
 
 void CUIFactionEditorMapWnd::Reload()
@@ -190,6 +192,11 @@ void CUIFactionEditorMapWnd::Draw()
 
 pcstr CUIFactionEditorMapWnd::GetPointString(u32 logical_id, shared_str SMapPointDesc::*field) const
 {
+    if (const auto* external = m_spawnSource.ExternalSmart(logical_id))
+    {
+        m_cachedPointString = external->*field;
+        return m_cachedPointString.c_str() ? m_cachedPointString.c_str() : "";
+    }
     if (!m_mapWnd)
         return "";
 

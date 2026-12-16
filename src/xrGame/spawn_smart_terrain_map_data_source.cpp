@@ -1147,6 +1147,7 @@ void CSpawnSmartTerrainMapDataSource::SetSpawnName(pcstr spawn_name)
 // chosen in it - its all.spawn and its simulation configs, whatever pack is active now. "" - the game data of the run
 void CSpawnSmartTerrainMapDataSource::SetGamedataRoot(pcstr gamedata_root)
 {
+    ClearExternalSmarts();
     m_gamedata_root = gamedata_root ? gamedata_root : "";
     if (m_gamedata_root.size())
     {
@@ -1174,6 +1175,18 @@ void CSpawnSmartTerrainMapDataSource::Reload()
 
 bool CSpawnSmartTerrainMapDataSource::UpdatePointVisual(u32 logical_id, pcstr owner_faction, pcstr icon_texture)
 {
+    if (ExternalSmart(logical_id))
+    {
+        auto& point = m_external[logical_id - externalBase];
+        std::unique_ptr<CInifile, XrDelete<CInifile>> defaultIni, customIni, optionsIni;
+        load_simulation_override_inis(defaultIni, customIni, optionsIni, m_gamedata_root.c_str());
+        point.owner_faction = owner_faction ? owner_faction : "";
+        point.icon_texture = icon_texture && icon_texture[0] ? shared_str(icon_texture) :
+            resolve_icon_texture(optionsIni.get(), point.owner_faction.c_str(), point.smart_type.c_str());
+        point.icon_color = resolve_icon_color(optionsIni.get(), point.owner_faction.c_str(), point.smart_type.c_str());
+        apply_leader_squad_flag(point, customIni.get(), defaultIni.get());
+        return true;
+    }
     return store_for(m_gamedata_root.c_str()).UpdatePublishedPoint(
         m_spawn_name.c_str(), logical_id, owner_faction, icon_texture);
 }
@@ -1181,11 +1194,12 @@ bool CSpawnSmartTerrainMapDataSource::UpdatePointVisual(u32 logical_id, pcstr ow
 void CSpawnSmartTerrainMapDataSource::EnumeratePoints(xr_vector<SMapPointDesc>& out) const
 {
     store_for(m_gamedata_root.c_str()).Enumerate(m_spawn_name.c_str(), out);
+    out.insert(out.end(), m_external.begin(), m_external.end());
 }
 
 u32 CSpawnSmartTerrainMapDataSource::GetDataRevision() const
 {
-    return store_for(m_gamedata_root.c_str()).GetRevision(m_spawn_name.c_str());
+    return store_for(m_gamedata_root.c_str()).GetRevision(m_spawn_name.c_str()) + m_externalRevision;
 }
 
 bool CSpawnSmartTerrainMapDataSource::GetFocusLevel(shared_str& outLevel) const
@@ -1195,12 +1209,91 @@ bool CSpawnSmartTerrainMapDataSource::GetFocusLevel(shared_str& outLevel) const
 
 bool CSpawnSmartTerrainMapDataSource::SetSmartType(u32 logical_id, pcstr type)
 {
+    if (ExternalSmart(logical_id))
+    {
+        auto& point = m_external[logical_id - externalBase];
+        point.smart_type = type ? type : "territory";
+        if (!point.owner_faction.size())
+            ApplyExternalIcon(point);
+        ++m_externalRevision;
+        return true;
+    }
     return store_for(m_gamedata_root.c_str()).UpdatePublishedPointSmartType(
         m_spawn_name.c_str(), logical_id, type);
 }
 
 bool CSpawnSmartTerrainMapDataSource::SetPointHintText(u32 logical_id, pcstr hint_text)
 {
+    if (ExternalSmart(logical_id))
+    {
+        auto& point = m_external[logical_id - externalBase];
+        point.hint_text = hint_text ? hint_text : "";
+        return true;
+    }
     return store_for(m_gamedata_root.c_str()).UpdatePublishedPointHintText(
         m_spawn_name.c_str(), logical_id, hint_text);
+}
+
+void CSpawnSmartTerrainMapDataSource::ClearExternalSmarts()
+{
+    m_external.clear();
+    m_emptyIcons.clear();
+    ++m_externalRevision;
+}
+
+const SMapPointDesc* CSpawnSmartTerrainMapDataSource::ExternalSmart(u32 logical_id) const
+{
+    const u32 index = logical_id - externalBase;
+    return index < m_external.size() ? &m_external[index] : nullptr;
+}
+
+void CSpawnSmartTerrainMapDataSource::ApplyExternalIcon(SMapPointDesc& point)
+{
+    if (point.owner_faction.size())
+    {
+        point.icon_texture = resolve_icon_texture(nullptr, point.owner_faction.c_str(), point.smart_type.c_str());
+        return;
+    }
+    // Read the current style once per empty point type in a batch, just as for all.spawn points.
+    auto it = m_emptyIcons.find(point.smart_type);
+    if (it == m_emptyIcons.end())
+    {
+        string_path path;
+        FS.update_path(path, "$game_config$", SMART_OPTIONS_FILE);
+        std::unique_ptr<CInifile, XrDelete<CInifile>> options;
+        if (FS.exist(path, FSType::Any))
+            options.reset(xr_new<CInifile>(path, true, true, false));
+        const auto texture = resolve_icon_texture(options.get(), "", point.smart_type.c_str());
+        const auto color = resolve_icon_color(options.get(), "", point.smart_type.c_str());
+        it = m_emptyIcons.emplace(point.smart_type, std::make_pair(texture, color)).first;
+    }
+    point.icon_texture = it->second.first;
+    point.icon_color = it->second.second;
+}
+
+u32 CSpawnSmartTerrainMapDataSource::AddExternalSmart(pcstr name, pcstr level, const Fvector& position,
+    pcstr type, pcstr owner, pcstr title)
+{
+    if (!name || !name[0] || !level || !level[0] || !_valid(position))
+        return u32(-1);
+    if (*store_for(m_gamedata_root.c_str()).FindLevelNameBySmartName(m_spawn_name.c_str(), name))
+        return u32(-1);
+    for (const auto& point : m_external)
+        if (point.smart_name == name)
+            return u32(-1);
+    SMapPointDesc point;
+    point.logical_id = externalBase + static_cast<u32>(m_external.size());
+    point.smart_name = name;
+    point.section_name = "gw_layout_smart";
+    point.level_name = level;
+    point.position = position;
+    point.spot_type = "smart_terrain";
+    point.smart_type = type && type[0] ? type : "territory";
+    point.owner_faction = owner ? owner : "";
+    point.display_name = title && title[0] ? title : name;
+    ApplyExternalIcon(point);
+    point.hint_text = build_hint_text(point);
+    m_external.push_back(point);
+    ++m_externalRevision;
+    return point.logical_id;
 }
