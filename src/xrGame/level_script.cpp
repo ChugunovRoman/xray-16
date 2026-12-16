@@ -84,7 +84,12 @@ static luabind::object aurelius_hud_state(lua_State* L)
     if (!section.size() || !pSettings->section_exist(section)) return result;
     u32 reserve = 0;
     for (auto* item : actor->inventory().m_all)
-        if (auto* ammo = smart_cast<CWeaponAmmo*>(item); ammo && ammo->cNameSect() == section) reserve += ammo->m_boxCurr;
+    {
+        auto* ammo = smart_cast<CWeaponAmmo*>(item);
+        const auto& types = weapon->m_ammoTypes;
+        if (ammo && std::find(types.begin(), types.end(), ammo->cNameSect()) != types.end())
+            reserve += ammo->m_boxCurr;
+    }
     pcstr name = pSettings->read_if_exists<pcstr>(section.c_str(), "inv_name_short", "");
     if (!name[0]) name = pSettings->read_if_exists<pcstr>(section.c_str(), "inv_name", section.c_str());
     result["weapon_id"] = weapon->ID();
