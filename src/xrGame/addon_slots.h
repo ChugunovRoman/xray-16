@@ -48,7 +48,10 @@ constexpr pcstr kSaveSlotKeyPrefix = "gw/slots/"; // + <slot>: the provider id; 
 
 struct ProviderInfo
 {
-    xr_string id; // the addon id; "core" - the base (world: the id of the location pack)
+    xr_string id; // persisted choice: addon id, addon__variant, built-in id or location pack
+    // Variants share the addon's content ownership, Lua state and native plugin.
+    xr_string variant_owner;
+    const xr_string& owner() const { return variant_owner.empty() ? id : variant_owner; }
     xr_string name; // string table id
     xr_string description; // string table id, may be empty
     xr_string preview; // texture, may be empty (core: the key preview of the slot in slots.ltx)

@@ -382,6 +382,7 @@ void CSavedGameWrapper::script_register(lua_State* luaState)
                 {
                     luabind::object entry = luabind::newtable(L);
                     entry["id"] = provider.id.c_str();
+                    entry["owner"] = provider.builtin ? gw::slots::kCoreProvider : provider.owner().c_str();
                     entry["name"] = provider.name.c_str();
                     entry["description"] = provider.description.c_str();
                     entry["preview"] = provider.preview.c_str();

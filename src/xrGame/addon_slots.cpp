@@ -462,15 +462,37 @@ bool SlotSetIsUiOnly(const xr_string& folder, xr_string& offender)
 }
 
 // [slot.<slot>] of a working addon; false - it is not a provider (the reason in the log)
-bool AddProvider(const addons::AddonInfo& addon, u32 order, const addons::AddonInfo::SlotSection& section)
+bool AddProvider(const xr_vector<addons::AddonInfo>& found, u32 order, const addons::AddonInfo::SlotSection& section)
 {
-    if (section.slot == kWorldSlot)
+    const addons::AddonInfo& addon = found[order];
+    ProviderInfo provider;
+    provider.id = addon.id;
+    // Prefer a previously declared literal slot. Otherwise [slot.<slot>.variant.<key>] provides
+    // a separate choice. Keep the existing on-disk id alphabet and the 64-byte limit of [slots].
+    SlotInfo* slot = FindSlotMutable(section.slot);
+    constexpr char marker[] = ".variant.";
+    const size_t split = section.slot.rfind(marker);
+    if (!slot && split != xr_string::npos)
+    {
+        const xr_string key = section.slot.substr(split + sizeof(marker) - 1);
+        provider.id += "__" + key;
+        if (!SlotIdValid(key) || key.find('.') != xr_string::npos || key.front() == '_' ||
+            key.find("__") != xr_string::npos || provider.id.size() > 64 ||
+            std::any_of(found.begin(), found.end(), [&](const addons::AddonInfo& item) { return item.id == provider.id; }))
+        {
+            Msg("~ [addon:%s] [slot.%s]: invalid or reserved variant id '%s', ignored",
+                addon.id.c_str(), section.slot.c_str(), provider.id.c_str());
+            return false;
+        }
+        provider.variant_owner = addon.id;
+        slot = FindSlotMutable(section.slot.substr(0, split));
+    }
+    if (slot && slot->id == kWorldSlot)
     {
         Msg("~ [addon:%s] [slot.%s]: the location packs (type = location, [location]) provide it, ignored",
             addon.id.c_str(), kWorldSlot);
         return false;
     }
-    SlotInfo* slot = FindSlotMutable(section.slot);
     if (!slot)
     {
         Msg("~ [addon:%s] [slot.%s]: no such slot (console slot_list), ignored", addon.id.c_str(),
@@ -478,13 +500,17 @@ bool AddProvider(const addons::AddonInfo& addon, u32 order, const addons::AddonI
         return false;
     }
 
-    ProviderInfo provider;
-    provider.id = addon.id;
+    if (slot->find(provider.id.c_str()))
+    {
+        Msg("~ [addon:%s] [slot.%s]: provider '%s' already exists, ignored",
+            addon.id.c_str(), section.slot.c_str(), provider.id.c_str());
+        return false;
+    }
     provider.version = addon.version;
     provider.order = order;
     provider.private_masks = addon.private_masks;
     const pcstr name = SlotSectionValue(section, "name");
-    provider.name = name && name[0] ? xr_string(name) : addon.id;
+    provider.name = name && name[0] ? xr_string(name) : provider.id;
     if (const pcstr description = SlotSectionValue(section, "description"))
         provider.description = description;
     if (const pcstr preview = SlotSectionValue(section, "preview"))
@@ -510,7 +536,7 @@ bool AddProvider(const addons::AddonInfo& addon, u32 order, const addons::AddonI
 
     const pcstr files_value = SlotSectionValue(section, "files");
     xr_string files = files_value && files_value[0] ? xr_string(files_value) :
-        xr_string(kSlotDefaultFiles) + DELIMITER + slot->id + DELIMITER;
+        xr_string(kSlotDefaultFiles) + DELIMITER + section.slot + DELIMITER;
     if (!SlotFilesValid(files))
     {
         Msg("! [addon:%s] [slot.%s] files = %s: a folder inside the addon is expected, the provider is ignored",
@@ -584,7 +610,7 @@ const ProviderInfo* ChosenProvider(const SlotInfo& slot)
     if (chosen.empty())
         return &slot.providers.front();
     const ProviderInfo* provider = slot.find(chosen.c_str());
-    if (!provider || SlotAddonFailed(provider->id))
+    if (!provider || (!provider->builtin && SlotAddonFailed(provider->owner())))
     {
         Msg("~ [slots] %s: %s chose '%s', it is not installed or does not work - %s", slot.id.c_str(), from,
             chosen.c_str(), kCoreProvider);
@@ -627,10 +653,10 @@ xr_vector<xr_string> ActiveAddons(const LevelPackInfo& world, const xr_vector<si
     for (size_t i = 0; i < g_slot_list.size(); ++i)
     {
         const ProviderInfo& provider = g_slot_list[i].providers[target[i]];
-        if (g_slot_list[i].id == kWorldSlot || provider.builtin || SlotAddonFailed(provider.id))
+        if (g_slot_list[i].id == kWorldSlot || provider.builtin || SlotAddonFailed(provider.owner()))
             continue;
-        if (std::find(ids.begin(), ids.end(), provider.id) == ids.end())
-            ids.push_back(provider.id);
+        if (std::find(ids.begin(), ids.end(), provider.owner()) == ids.end())
+            ids.push_back(provider.owner());
     }
     return ids;
 }
@@ -668,7 +694,7 @@ void BuildContentLayers(const LevelPackInfo& world, const xr_vector<size_t>& tar
         const ProviderInfo& provider = slot.providers[target[i]];
         addons::ContentLayer& layer = out.emplace_back();
         layer.layer_id = SlotLayerId(slot, provider);
-        layer.owner = provider.id;
+        layer.owner = provider.owner();
         layer.folder = provider.folder;
         layer.private_masks = provider.private_masks;
     }
@@ -755,7 +781,7 @@ void ApplyContentSet(const LevelPackInfo* world, xr_vector<size_t> target, bool 
         {
             const ProviderInfo& selected = g_slot_list[i].providers[target[i]];
             const xr_string& provider = selected.id;
-            if (g_slot_list[i].id == kWorldSlot || selected.builtin || !SlotAddonFailed(provider))
+            if (g_slot_list[i].id == kWorldSlot || selected.builtin || !SlotAddonFailed(selected.owner()))
                 continue;
             Msg("! [slots] %s: the required plugin of '%s' did not load in this run, %s is active",
                 g_slot_list[i].id.c_str(), provider.c_str(), kCoreProvider);
@@ -1055,7 +1081,7 @@ void ApplyLive()
             continue;
         const SlotInfo& slot = g_slot_list[index];
         const ProviderInfo* provider = slot.find(request.provider.c_str());
-        if (!provider || SlotAddonFailed(provider->id))
+        if (!provider || (!provider->builtin && SlotAddonFailed(provider->owner())))
             continue;
         if (!slot.live || !provider->live_ok || !slot.active_provider().live_ok)
         {
@@ -1239,7 +1265,7 @@ void Init()
         }
         u32 accepted = 0;
         for (const addons::AddonInfo::SlotSection& section : addon.slots)
-            accepted += AddProvider(addon, order, section) ? 1 : 0;
+            accepted += AddProvider(found, order, section) ? 1 : 0;
         providers += accepted;
         // 13-extension-model.md 11 (00-roadmap.md 5a, decision 37): an addon of type location that did not become a
         // pack (InitLevelPacks: no gamedata\spawns\all.spawn) is mounted as the common content of an addon, its
@@ -1260,7 +1286,7 @@ void Init()
         for (const SlotInfo& slot : g_slot_list)
         {
             for (const ProviderInfo& provider : slot.providers)
-                has_set = has_set || (provider.id == addon.id && !provider.folder.empty());
+                has_set = has_set || (provider.owner() == addon.id && !provider.folder.empty());
         }
         if (!has_content && !has_set && !addon.lua_entry.empty())
             Msg("! [addon:%s] [lua] entry = %s: the addon has no gamedata folder, its Lua part never runs",
@@ -1376,7 +1402,7 @@ bool RequestSelect(pcstr slot_id, pcstr provider_id, pcstr action)
             provider_id ? provider_id : "");
         return false;
     }
-    if (SlotAddonFailed(provider->id))
+    if (!provider->builtin && SlotAddonFailed(provider->owner()))
     {
         Msg("! [slots] select %s = %s: its required plugin did not load in this run", slot->id.c_str(),
             provider->id.c_str());
