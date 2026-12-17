@@ -79,7 +79,7 @@ bool LuaEntryProviderActive(const xr_string& id)
             continue;
         for (const gw::slots::ProviderInfo& provider : slot.providers)
         {
-            if (provider.builtin || provider.id != id)
+            if (provider.builtin || provider.owner() != id)
                 continue;
             provides = true;
             if (&provider == &slot.active_provider())
