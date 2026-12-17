@@ -87,6 +87,7 @@ CALifeMonsterDetailPathManager::CALifeMonsterDetailPathManager(object_type* obje
     m_destination.m_level_vertex_id = this->object().get_object().m_tNodeID;
     m_destination.m_position = this->object().get_object().o_Position;
     m_walked_distance = 0.f;
+    m_speed = 0.f;
     m_cached_draw_position_valid = false;
 }
 
