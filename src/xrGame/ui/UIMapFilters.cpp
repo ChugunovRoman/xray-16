@@ -2,6 +2,7 @@
 
 #include "UIMapFilters.h"
 #include "UIHelper.h"
+#include "UIXmlInit.h"
 #include "xrUICore/Buttons/UICheckButton.h"
 
 CUIMapFilters::CUIMapFilters() : CUIWindow("Map locations filters") {}
@@ -18,6 +19,9 @@ bool CUIMapFilters::Init(CUIXml& xml)
         { QuestNpcs,      "filter_quest_npcs" },
         { SecondaryTasks, "filter_secondary_tasks" },
         { PrimaryObjects, "filter_primary_objects" },
+        { Smarts,         "filter_smarts" },
+        { Squads,         "filter_squads" },
+        { Transitions,    "filter_transitions" },
     };
 
     for (const auto& [filter_id, filter_section] : filters)
@@ -30,6 +34,9 @@ bool CUIMapFilters::Init(CUIXml& xml)
         filter->SetMessageTarget(this);
         filter->SetWindowName(filter_section);
         filter->SetCheck(true);
+        if (filter_id == Transitions)
+            m_transitionPrefix = xml.ReadAttrib(filter_section, 0, "spot_prefix", "");
+        m_hintProviders[filter_id] = xml.ReadAttrib(filter_section, 0, "hint_provider", "");
 
         result = true;
     }
@@ -178,6 +185,20 @@ CUICheckButton* CUIMapFilters::GetSelectedFilter() const
 bool CUIMapFilters::IsFilterEnabled(eSpotsFilter filter) const
 {
     return !m_filters[filter] || m_filters[filter]->GetCheck();
+}
+
+bool CUIMapFilters::AllowsSpot(const shared_str& type, const shared_str& provider) const
+{
+    if (!IsFilterEnabled(Transitions) && m_transitionPrefix.size() && type.size() &&
+        strncmp(type.c_str(), m_transitionPrefix.c_str(), m_transitionPrefix.size()) == 0)
+        return false;
+
+    // One hint provider covers all faction variants of a simulation marker.
+    if (provider.size())
+        for (unsigned i = 0; i < Filter_Count; ++i)
+            if (m_hintProviders[i] == provider)
+                return IsFilterEnabled(static_cast<eSpotsFilter>(i));
+    return true;
 }
 
 void CUIMapFilters::SetFilterEnabled(eSpotsFilter filter, bool enable) const

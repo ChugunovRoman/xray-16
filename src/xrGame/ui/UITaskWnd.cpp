@@ -40,6 +40,19 @@ bool CUITaskWnd::Init()
 
     std::ignore = UIHelper::CreateFrameLine(xml, "task_split", this, false);
 
+    m_pMapWnd = xr_new<CUIMapWnd>(hint_wnd);
+    m_pMapWnd->SetAutoDelete(false);
+    m_pMapWnd->Init(PDA_TASK_XML, "map_wnd");
+    AttachChild(m_pMapWnd);
+
+    if (auto* shade = UIHelper::CreateStatic(xml, "top_shade", this, false))
+    {
+        fullscreenMap = true;
+        shade->Enable(false);
+        UIHelper::CreateStatic(xml, "bottom_shade", this)->Enable(false);
+        UIHelper::CreateStatic(xml, "keys", this)->Enable(false);
+    }
+
     m_filters = xr_new<CUIMapFilters>();
     if (!m_filters->Init(xml))
         xr_delete(m_filters);
@@ -47,12 +60,8 @@ bool CUITaskWnd::Init()
     {
         AttachChild(m_filters);
         m_filters->SetMessageTarget(this);
+        m_pMapWnd->SetSpotFilters(m_filters);
     }
-
-    m_pMapWnd = xr_new<CUIMapWnd>(hint_wnd);
-    m_pMapWnd->SetAutoDelete(false);
-    m_pMapWnd->Init(PDA_TASK_XML, "map_wnd");
-    AttachChild(m_pMapWnd);
 
     m_center_background = UIHelper::CreateStatic(xml, "center_background", this);
     std::ignore = UIHelper::CreateStatic(xml, "line_devider", this, false);
@@ -74,11 +83,13 @@ bool CUITaskWnd::Init()
         AddCallback(m_pSecondaryTaskItem, WINDOW_LBUTTON_DB_CLICK, CUIWndCallback::void_function(this, &CUITaskWnd::OnTask2DbClicked));
     }
 
-    m_btn_focus = UIHelper::Create3tButton(xml, "btn_task_focus", this);
-    Register(m_btn_focus);
-    AddCallback(m_btn_focus, BUTTON_DOWN, CUIWndCallback::void_function(this, &CUITaskWnd::OnTask1DbClicked));
-    // XXX: 3tButtonEx
-    //m_btn_focus->set_hint_wnd(hint_wnd);
+    if (!m_pStoryLineTaskItem->IsMergedList())
+        m_btn_focus = UIHelper::Create3tButton(xml, "btn_task_focus", this, false);
+    if (m_btn_focus)
+    {
+        Register(m_btn_focus);
+        AddCallback(m_btn_focus, BUTTON_DOWN, CUIWndCallback::void_function(this, &CUITaskWnd::OnTask1DbClicked));
+    }
 
     m_btn_focus2 = UIHelper::Create3tButton(xml, "btn_task_focus2", this, false);
     if (m_btn_focus2)
@@ -145,6 +156,35 @@ void CUITaskWnd::DrawHint() { m_pMapWnd->DrawHint(); }
 
 bool CUITaskWnd::OnKeyboardAction(int dik, EUIMessages keyboard_action)
 {
+    if (fullscreenMap && keyboard_action == WINDOW_KEY_PRESSED)
+    {
+        if (dik == SDL_SCANCODE_SPACE)
+        {
+            Switch_ShowMapLegend();
+            return true;
+        }
+        if (dik == SDL_SCANCODE_C)
+        {
+            m_pMapWnd->ViewActor();
+            return true;
+        }
+        if (dik == SDL_SCANCODE_X && m_filters)
+        {
+            unsigned current = 0;
+            for (unsigned i = 0; i < CUIMapFilters::Filter_Count; ++i)
+                if (m_filters->HasFilter(static_cast<CUIMapFilters::eSpotsFilter>(i)) &&
+                    m_filters->IsFilterEnabled(static_cast<CUIMapFilters::eSpotsFilter>(i)))
+                    current |= 1u << i;
+
+            const unsigned all = (1u << CUIMapFilters::Filter_Count) - 1;
+            const unsigned target = current ? 0 : (hiddenFilters ? hiddenFilters : all);
+            hiddenFilters = current;
+            for (unsigned i = 0; i < CUIMapFilters::Filter_Count; ++i)
+                m_filters->SetFilterEnabled(static_cast<CUIMapFilters::eSpotsFilter>(i), (target & (1u << i)) != 0);
+            ReloadTaskInfo();
+            return true;
+        }
+    }
     if (m_pKeyboardCapturer && pInput->IsCurrentInputTypeController())
         return m_pKeyboardCapturer->OnKeyboardAction(dik, keyboard_action);
     return inherited::OnKeyboardAction(dik, keyboard_action);
@@ -171,7 +211,12 @@ void CUITaskWnd::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
     if (msg == PDA_TASK_SET_TARGET_MAP && pData)
     {
         CGameTask* task = static_cast<CGameTask*>(pData);
-        TaskSetTargetMap(task);
+        if (task->LinkedMapLocation())
+        {
+            if (!IsSecondaryTasksEnabled())
+                SecondaryTasksEnabled(true);
+            TaskShowMapSpot(task, true);
+        }
         return;
     }
     if (msg == PDA_TASK_SHOW_MAP_SPOT && pData && IsSecondaryTasksEnabled())
@@ -199,6 +244,7 @@ void CUITaskWnd::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
     }
     if (msg == PDA_TASK_RELOAD_FILTERS)
     {
+        hiddenFilters = 0;
         ReloadTaskInfo();
         return;
     }
@@ -210,6 +256,8 @@ void CUITaskWnd::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
 void CUITaskWnd::ReloadTaskInfo()
 {
     CGameTask* storyTask = Level().GameTaskManager().ActiveTask(eTaskTypeStoryline);
+    if (!storyTask && m_pStoryLineTaskItem->IsMergedList() && !m_pSecondaryTaskItem)
+        storyTask = Level().GameTaskManager().ActiveTask(eTaskTypeAdditional);
     m_pStoryLineTaskItem->InitTask(storyTask);
 
     CGameTask* additionalTask = nullptr;
@@ -219,10 +267,8 @@ void CUITaskWnd::ReloadTaskInfo()
         m_pSecondaryTaskItem->InitTask(additionalTask);
     }
 
-    if (!storyTask || (storyTask->m_map_object_id == u16(-1) || storyTask->m_map_location.empty()))
-        m_btn_focus->Show(false);
-    else
-        m_btn_focus->Show(true);
+    if (m_btn_focus)
+        m_btn_focus->Show(storyTask && storyTask->m_map_object_id != u16(-1) && !storyTask->m_map_location.empty());
 
     if (m_btn_focus2)
     {
@@ -426,6 +472,9 @@ void CUITaskItem::Init(CUIXml& uiXml, LPCSTR path)
     init("t_icon", false);
     init("t_icon_over", false);
     init("t_caption");
+    m_mergedList = uiXml.ReadAttribInt(path, 0, "merged_list", 0) != 0;
+    if (m_mergedList)
+        m_info["t_caption"]->SetEllipsis(true);
 
     // If icon exist but icon_over doesn't
     // then just use icon for both cases
@@ -456,7 +505,7 @@ void CUITaskItem::InitTask(CGameTask* task)
     }
 
     S = m_info["t_caption"];
-    S->TextItemControl()->SetTextST((task) ? task->m_Title.c_str() : "");
+    S->TextItemControl()->SetTextST(task ? task->m_Title.c_str() : (m_mergedList ? "missions_list" : ""));
 }
 
 void CUITaskItem::OnFocusReceive()

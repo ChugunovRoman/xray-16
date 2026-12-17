@@ -55,7 +55,8 @@ void CUINewsItemWnd::Setup(GAME_NEWS_DATA& news_data)
         Fvector2 pos = m_UICaption->GetWndPos();
         pos.x = m_UIDate->GetWndPos().x + m_UIDate->GetWndSize().x + 5.0f;
         m_UICaption->SetWndPos(pos);
-        m_UICaption->SetWidth(_min(m_UIText->GetWidth() - m_UIDate->GetWidth() - 5.0f, m_UICaption->GetWidth()));
+        m_UICaption->SetWidth(_max(0.0f, m_UIText->GetWidth() - m_UIDate->GetWidth() - 5.0f));
+        m_UICaption->SetEllipsis(true);
     }
 
     m_UIText->SetTextST(news_data.news_text.c_str());
@@ -67,7 +68,8 @@ void CUINewsItemWnd::Setup(GAME_NEWS_DATA& news_data)
         pcstr icon = pSettingsFE->read_if_exists<pcstr>(news_data.faction_name.c_str(), "icon", make_string("icons\\patches\\%s", news_data.faction_name.c_str()).c_str());
         pcstr sms_bg = pSettingsFE->read_if_exists<pcstr>(news_data.faction_name.c_str(), "sms_bg", "ui\\icons\\sms\\sms7");
         m_UIImage->InitTexture(sms_bg);
-        m_UIImage2->InitTexture(icon);   
+        m_UIImage2->InitTexture(icon);
+        m_UIImage2->SetTextureRect(Frect().set(0.0f, 0.0f, ICON_SIZE, ICON_SIZE));
     }
     else
     {

@@ -29,6 +29,7 @@ protected:
     CUI3tButton* m_btn_close;
 
     CUIStatic* UIMainPdaFrame;
+    CUIStatic* taskHost{};
     CUIStatic* UINoice;
 
     CUIStatic* m_caption;

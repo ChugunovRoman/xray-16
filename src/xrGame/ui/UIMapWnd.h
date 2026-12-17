@@ -6,6 +6,7 @@
 #include "xrUICore/Windows/UIWindow.h"
 #include "xrUICore/Callbacks/UIWndCallback.h"
 
+class CUIMapFilters;
 class CUICustomMap;
 class CUIGlobalMap;
 class CInifile;
@@ -93,6 +94,7 @@ private:
     // Device.dwTimeContinual of the last build of the hint text of m_hint_spot (SetInfoMSpot)
     u32 m_hint_spot_time{};
     CMapLocation* m_cur_location;
+    const CUIMapFilters* m_spotFilters{};
     IMapDataSource* m_externalDataSource;
     u32 m_externalDataRevision;
     xr_vector<SExternalMapSpot> m_externalSpots;
@@ -305,6 +307,8 @@ public:
     bool ActivateLayer(EPdaMapLayer layer, bool preserveViewport = true) { return SetActiveLayer(layer, preserveViewport); }
     void SetExternalDataSource(IMapDataSource* source);
     void ClearExternalDataSource();
+    void SetSpotFilters(const CUIMapFilters* filters) { m_spotFilters = filters; }
+    const CUIMapFilters* SpotFilters() const { return m_spotFilters; }
     bool UsingExternalDataSource() const { return m_externalDataSource != nullptr; }
     bool ConsumeExternalMapClick(u32& logical_id, EUiMapClick& click_type, u32& modifiers);
     bool GetExternalPointDesc(u32 logical_id, SMapPointDesc& out) const { return GetExternalPointDescInternal(logical_id, out); }

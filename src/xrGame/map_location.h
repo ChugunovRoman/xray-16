@@ -119,6 +119,7 @@ public:
         keeps the last text. Empty or nullptr - no provider. Not saved: the owner of the spot sets it again with the
         spot (level.map_set_spot_hint_provider). */
     void SetHintProvider(pcstr function);
+    const shared_str& HintProvider() const { return m_hint_provider; }
     bool HasHintProvider() const { return m_hint_provider.size() != 0; }
     /** The location is removed from the map manager and queued for deletion (CMapManager::Destroy): it is deleted in
         the next CMapManager::Update, so nothing may keep a pointer to it or to its spots past this frame. */

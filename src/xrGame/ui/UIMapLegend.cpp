@@ -44,6 +44,8 @@ void UIMapLegend::init_from_xml(CUIXml& xml, LPCSTR path)
 
     UIMapLegendItem* list_item = NULL;
 
+    const int columns = _max(1, xml.ReadAttribInt("legend_list", 0, "columns", 1));
+    CUIWindow* row = nullptr;
     int cn = xml.GetNodesNum("legend_list", 0, "item");
     XML_NODE root2 = xml.NavigateToNode("legend_list", 0);
     xml.SetLocalRoot(root2);
@@ -52,7 +54,22 @@ void UIMapLegend::init_from_xml(CUIXml& xml, LPCSTR path)
     {
         list_item = xr_new<UIMapLegendItem>();
         list_item->init_from_xml(xml, i);
-        m_list->AddWindow(list_item, true);
+        if (columns == 1)
+            m_list->AddWindow(list_item, true);
+        else
+        {
+            if (i % columns == 0)
+            {
+                row = xr_new<CUIWindow>("legend_row");
+                row->SetWndSize({ list_item->GetWidth() * columns, list_item->GetHeight() });
+                m_list->AddWindow(row, true);
+            }
+            if (list_item->GetHeight() > row->GetHeight())
+                row->SetHeight(list_item->GetHeight());
+            list_item->SetWndPos({ list_item->GetWidth() * (i % columns), 0.0f });
+            list_item->SetAutoDelete(true);
+            row->AttachChild(list_item);
+        }
 
         xml.SetLocalRoot(root2);
     }

@@ -37,6 +37,8 @@ private:
     CUI3tButton* m_btn_focus2{};
 
     CUIMapFilters* m_filters;
+    bool fullscreenMap{};
+    unsigned hiddenFilters{};
 
     UITaskListWnd* m_task_wnd{};
     UIMapLegend* m_map_legend_wnd{};
@@ -111,6 +113,7 @@ public:
 
     void Init(CUIXml& uiXml, LPCSTR path);
     void InitTask(CGameTask* task);
+    bool IsMergedList() const { return m_mergedList; }
     CGameTask* OwnerTask() const { return m_owner; }
 
     pcstr GetDebugType() override { return "CUITaskItem"; }
@@ -120,5 +123,6 @@ public:
     bool show_hint{};
 
 protected:
+    bool m_mergedList{};
     u32 m_hint_wt;
 };

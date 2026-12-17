@@ -79,6 +79,10 @@ void CUIPdaWnd::Init()
     CUIXmlInit::InitWindow(uiXml, "main", 0, this);
 
     UIMainPdaFrame = UIHelper::CreateStatic(uiXml, "background_static", this);
+    // Keep the original frame coordinates for scripted tabs and the special mode shells.
+    taskHost = UIHelper::CreateStatic(uiXml, "task_host", this, false);
+    if (taskHost)
+        taskHost->Show(false);
 
     CUIXmlInit::InitAutoStaticGroup(uiXml, "", 0, this);
 
@@ -223,7 +227,10 @@ void CUIPdaWnd::Show(bool status)
     {
         InventoryUtilities::SendInfoToActor("ui_pda");
 
-        if (!m_sActiveSection.empty())
+        if (taskHost && m_sActiveSection == "eptTasks" && UITabControl->IsShown() &&
+            UITabControl->GetActiveId() != m_sActiveSection)
+            UITabControl->SetActiveTab(m_sActiveSection);
+        else if (!m_sActiveSection.empty())
             SetActiveSubdialog(m_sActiveSection);
         else
         {
@@ -281,9 +288,12 @@ void CUIPdaWnd::SetActiveSubdialog(const shared_str& section)
 
     if (m_pActiveDialog)
     {
-        if (UIMainPdaFrame->IsChild(m_pActiveDialog))
-            UIMainPdaFrame->DetachChild(m_pActiveDialog);
-        UIMainPdaFrame->SetKeyboardCapture(nullptr, true);
+        auto* host = taskHost && taskHost->IsChild(m_pActiveDialog) ? taskHost : UIMainPdaFrame;
+        if (host->IsChild(m_pActiveDialog))
+            host->DetachChild(m_pActiveDialog);
+        host->SetKeyboardCapture(nullptr, true);
+        if (taskHost)
+            taskHost->Show(false);
         m_pActiveDialog->Show(false);
     }
 
@@ -324,9 +334,12 @@ void CUIPdaWnd::SetActiveSubdialog(const shared_str& section)
         if (soc_infoportion)
             InventoryUtilities::SendInfoToActor(soc_infoportion); // SOC
 
-        if (!UIMainPdaFrame->IsChild(m_pActiveDialog))
-            UIMainPdaFrame->AttachChild(m_pActiveDialog);
-        UIMainPdaFrame->SetKeyboardCapture(m_pActiveDialog, true);
+        auto* host = taskHost && m_pActiveDialog == pUITaskWnd ? taskHost : UIMainPdaFrame;
+        if (host == taskHost)
+            host->Show(true);
+        if (!host->IsChild(m_pActiveDialog))
+            host->AttachChild(m_pActiveDialog);
+        host->SetKeyboardCapture(m_pActiveDialog, true);
         m_pActiveDialog->Show(true);
         m_sActiveSection = section;
         SetActiveCaption();
@@ -372,13 +385,20 @@ void CUIPdaWnd::Show_SecondTaskWnd(bool status)
 
 void CUIPdaWnd::Show_MapWnd(bool status)
 {
-    if (!pUIMapWnd || !status)
+    const bool fullscreen = taskHost && pUITaskWnd && UITabControl->IsShown();
+    if (!status || (!fullscreen && !pUIMapWnd))
         return;
 
+    const shared_str section = fullscreen ? "eptTasks" : "eptMap";
     if (IsShown())
-        SetActiveSubdialog("eptMap");
+    {
+        if (fullscreen && UITabControl->GetActiveId() != section)
+            UITabControl->SetActiveTab(section);
+        else
+            SetActiveSubdialog(section);
+    }
     else
-        m_sActiveSection = "eptMap";
+        m_sActiveSection = section;
 }
 
 void CUIPdaWnd::Show_ContactsWnd(bool status)
@@ -487,6 +507,30 @@ void RearrangeTabButtons(CUITabControl* pTab)
 
 bool CUIPdaWnd::OnKeyboardAction(int dik, EUIMessages keyboard_action)
 {
+    const bool cycleTabs = taskHost && UITabControl->IsShown() && keyboard_action == WINDOW_KEY_PRESSED;
+    const bool next = cycleTabs && (dik == SDL_SCANCODE_E || GetBindedAction(dik, EKeyContext::UI) == kUI_TAB_NEXT);
+    if (cycleTabs && (next || dik == SDL_SCANCODE_Q || GetBindedAction(dik, EKeyContext::UI) == kUI_TAB_PREV))
+    {
+        // Registry slots can be hidden or inserted between native tabs.
+        xr_vector<CUITabButton*> visible;
+        for (auto* button : *UITabControl->GetButtonsVector())
+            if (button->IsShown() && button->IsEnabled())
+                visible.push_back(button);
+        std::sort(visible.begin(), visible.end(), [](const auto* a, const auto* b)
+        {
+            return a->GetWndPos().x < b->GetWndPos().x;
+        });
+        auto* current = UITabControl->GetButtonById(UITabControl->GetActiveId());
+        const auto it = std::find(visible.begin(), visible.end(), current);
+        if (!visible.empty())
+        {
+            const size_t count = visible.size();
+            const size_t step = next ? 1 : count - 1;
+            const size_t index = it == visible.end() ? (next ? 0 : count - 1) : (size_t(it - visible.begin()) + step) % count;
+            UITabControl->SetActiveTab(visible[index]->m_btn_id);
+            return true;
+        }
+    }
     if (inherited::OnKeyboardAction(dik, keyboard_action))
         return true;
     if (!UITabControl->IsShown())

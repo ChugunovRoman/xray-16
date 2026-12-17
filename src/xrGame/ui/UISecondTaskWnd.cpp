@@ -157,6 +157,14 @@ void UITaskListWnd::UpdateList()
 {
     const int prev_scroll_pos = m_list->GetCurrentScrollPos();
 
+    // Previous tasks may already have expired. Read only the IDs cached on the rows.
+    TASK_ID_VECTOR expanded;
+    for (auto* row : m_list->Items())
+    {
+        const auto& id = static_cast<UITaskListWndItem*>(row)->ExpandedTaskId();
+        if (!id.empty())
+            expanded.push_back(id);
+    }
     m_list->Clear();
 
     u32 count_for_check = 0;
@@ -172,8 +180,10 @@ void UITaskListWnd::UpdateList()
             continue;
 
         auto* item = xr_new<UITaskListWndItem>();
-        if (item->init_task(task, this))
+        if (item->init_task(task, this, m_list))
         {
+            if (std::find(expanded.begin(), expanded.end(), task->m_ID) != expanded.end())
+                item->RestoreExpansion();
             m_list->AddWindow(item, true);
             ++count_for_check;
         }
@@ -208,7 +218,7 @@ IC u32 UITaskListWndItem::get_priority_task() const
     return m_task->m_priority;
 }
 
-bool UITaskListWndItem::init_task(CGameTask* task, UITaskListWnd* parent)
+bool UITaskListWndItem::init_task(CGameTask* task, UITaskListWnd* parent, CUIScrollView* list)
 {
     VERIFY(task);
     if (!task)
@@ -227,6 +237,23 @@ bool UITaskListWndItem::init_task(CGameTask* task, UITaskListWnd* parent)
     m_bt_view = UIHelper::CreateCheck(xml, "second_task_wnd:task_item:btn_view", this, false);
     m_st_story = UIHelper::CreateStatic(xml, "second_task_wnd:task_item:st_story", this, false);
     m_bt_focus = UIHelper::Create3tButton(xml, "second_task_wnd:task_item:btn_focus", this);
+
+    m_minHeight = GetHeight();
+    m_list = list;
+    if (xml.NavigateToNode("second_task_wnd:task_item:expand"))
+    {
+        m_expand = UIHelper::Create3tButton(xml, "second_task_wnd:task_item:expand", this);
+        m_detailIcon = UIHelper::CreateStatic(xml, "second_task_wnd:task_item:detail_icon", this);
+        m_detailTime = UIHelper::CreateStatic(xml, "second_task_wnd:task_item:detail_time", this);
+        m_detailText = UIHelper::CreateStatic(xml, "second_task_wnd:task_item:detail_text", this);
+        m_detailIcon->Show(false);
+        m_detailTime->Show(false);
+        m_detailText->Show(false);
+        UI().Focus().UnregisterFocusable(m_expand);
+    }
+    if (m_st_story)
+        m_st_story->InitTexture(task->GetTaskType() == eTaskTypeStoryline
+            ? "ui_inGame2_PDA_icon_Primary_mission" : "ui_inGame2_PDA_icon_Secondary_mission");
 
     m_color_states[stt_activ] = CUIXmlInit::GetColor(xml, "second_task_wnd:task_item:activ", 0, u32(-1));
     m_color_states[stt_unread] = CUIXmlInit::GetColor(xml, "second_task_wnd:task_item:unread", 0, u32(-1));
@@ -251,7 +278,7 @@ void UITaskListWndItem::Update()
     inherited::Update();
     update_view();
 
-    if (m_task && m_name->CursorOverWindow() && show_hint_can)
+    if (!m_expanded && m_task && m_name->CursorOverWindow() && show_hint_can)
     {
         if (Device.dwTimeGlobal > (m_name->FocusReceiveTime() + 700 * Device.time_factor()))
         {
@@ -282,19 +309,16 @@ void UITaskListWndItem::update_view()
             m_bt_focus->Show(false);
     }
 
-    if (m_st_story)
-    {
-        if (m_task->GetTaskType() == eTaskTypeStoryline)
-            m_st_story->InitTexture("ui_inGame2_PDA_icon_Primary_mission");
-        else
-            m_st_story->InitTexture("ui_inGame2_PDA_icon_Secondary_mission");
-    }
-
     m_name->TextItemControl()->SetTextST(m_task->m_Title.c_str());
     m_name->AdjustHeightToText();
-    float h1 = m_name->GetWndPos().y + m_name->GetHeight() + 10.0f;
-    h1 = _max(h1, GetHeight());
-    SetHeight(h1);
+    const float top = _max(m_minHeight, m_name->GetWndPos().y + m_name->GetHeight() + 10.0f);
+    if (m_expanded)
+        layout_details(top);
+    else if (GetHeight() != top)
+    {
+        SetHeight(top);
+        m_list->ForceUpdate();
+    }
 
     const CGameTask* storyTask = Level().GameTaskManager().ActiveTask(eTaskTypeStoryline);
     const CGameTask* additionalTask = Level().GameTaskManager().ActiveTask(eTaskTypeAdditional);
@@ -313,8 +337,71 @@ void UITaskListWndItem::update_view()
     }
 }
 
+void UITaskListWndItem::RestoreExpansion()
+{
+    if (m_expand && !m_expanded)
+        toggle_details();
+}
+
+void UITaskListWndItem::toggle_details()
+{
+    hide_hint();
+    m_expanded = !m_expanded;
+    m_expandedId = m_expanded ? m_task->m_ID : shared_str{};
+    m_expand->InitTexture(m_expanded ? "gw_pda_nav1" : "gw_pda_nav7");
+    m_detailTime->Show(m_expanded);
+    m_detailText->Show(m_expanded);
+    m_detailIcon->Show(m_expanded && !m_task->m_icon_texture_name.empty());
+    if (m_detailIcon->IsShown())
+        m_detailIcon->InitTexture(m_task->m_icon_texture_name.c_str());
+    m_timeMinute = u64(-1);
+    update_view();
+}
+
+void UITaskListWndItem::layout_details(float top)
+{
+    const auto now = Level().GetGameTime();
+    if (m_timeMinute != now / 60000 || m_description != m_task->m_Description)
+    {
+        m_timeMinute = now / 60000;
+        m_description = m_task->m_Description;
+        m_detailText->SetTextST(m_description.empty() ? "" : m_description.c_str());
+        m_detailText->AdjustHeightToText();
+
+        xr_string time = InventoryUtilities::GetTimeAndDateAsString(m_task->m_ReceiveTime).c_str();
+        if (m_task->m_TimeToComplete > m_task->m_ReceiveTime)
+        {
+            string512 remaining;
+            InventoryUtilities::GetTimePeriodAsString(remaining, sizeof(remaining), now,
+                _max(now, m_task->m_TimeToComplete));
+            time += "\n";
+            time += StringTable().translate("ui_st_time_remains").c_str();
+            time += " ";
+            time += remaining;
+        }
+        m_detailTime->SetText(time.c_str());
+        m_detailTime->AdjustHeightToText();
+    }
+
+    m_detailIcon->SetWndPos(Fvector2().set(m_detailIcon->GetWndPos().x, top));
+    m_detailTime->SetWndPos(Fvector2().set(m_detailTime->GetWndPos().x, top));
+    const float body = top + _max(m_detailIcon->GetHeight(), m_detailTime->GetHeight()) + 6.0f;
+    m_detailText->SetWndPos(Fvector2().set(m_detailText->GetWndPos().x, body));
+    const float height = body + m_detailText->GetHeight() + 14.0f;
+    if (GetHeight() != height)
+    {
+        SetHeight(height);
+        m_list->ForceUpdate();
+    }
+}
+
 void UITaskListWndItem::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
 {
+    if (m_expand && pWnd == m_expand && msg == BUTTON_CLICKED)
+    {
+        toggle_details();
+        return;
+    }
     if (pWnd == m_bt_focus)
     {
         if (msg == BUTTON_DOWN)
@@ -355,10 +442,30 @@ void UITaskListWndItem::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
 
 bool UITaskListWndItem::OnMouseAction(float x, float y, EUIMessages mouse_action)
 {
-    if (inherited::OnMouseAction(x, y, mouse_action))
+    // Handle the row before its buttons so one press cannot trigger two actions.
+    if (m_expand && (mouse_action == WINDOW_LBUTTON_DOWN || mouse_action == WINDOW_LBUTTON_DB_CLICK))
     {
-        // return true;
+        if (x < 0 || y < 0 || x >= GetWidth() || y >= GetHeight())
+            return false;
+
+        if ((m_st_story && m_st_story->GetWndRect().in(x, y)) ||
+            (m_bt_focus->IsShown() && m_bt_focus->GetWndRect().in(x, y)))
+        {
+            hide_hint();
+            GetMessageTarget()->SendMessage(this, PDA_TASK_SET_TARGET_MAP, m_task);
+        }
+        else if (m_bt_view && m_bt_view->GetWndRect().in(x, y))
+            return inherited::OnMouseAction(x, y, mouse_action);
+        else
+        {
+            if (!m_expanded)
+                Level().GameTaskManager().SetActiveTask(m_task);
+            toggle_details();
+        }
+        return true;
     }
+
+    inherited::OnMouseAction(x, y, mouse_action);
 
     switch (mouse_action)
     {
@@ -394,6 +501,8 @@ bool UITaskListWndItem::OnKeyboardAction(int dik, EUIMessages keyboard_action)
         case kUI_ACTION_2:
             if (m_bt_view)
                 m_bt_view->OnMouseAction(x, y, WINDOW_LBUTTON_DOWN);
+            else if (m_expand)
+                toggle_details();
             return true;
         }
     }

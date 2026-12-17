@@ -5,6 +5,7 @@
 #include "map_spot.h"
 #include "UIMap.h"
 #include "UIMapWnd.h"
+#include "UIMapFilters.h"
 #include "GamePersistent.h"
 #include "xrEngine/xr_input.h" //remove me !!!
 #include "xrCore/_fbox2.h"
@@ -753,8 +754,10 @@ void CUILevelMap::UpdateSpots()
     auto it = ls.begin();
     auto it_e = ls.end();
 
+    const auto* filters = MapWnd()->SpotFilters();
     for (u32 idx = 0; it != it_e; ++it, ++idx)
-        if ((*it).actual && MapName() == (*it).location->GetLevelName())
+        if ((*it).actual && MapName() == (*it).location->GetLevelName() &&
+            (!filters || filters->AllowsSpot((*it).spot_type, (*it).location->HintProvider())))
             (*it).location->UpdateLevelMap(this);
 }
 

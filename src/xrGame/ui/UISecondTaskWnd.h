@@ -76,7 +76,7 @@ private:
 public:
     UITaskListWndItem();
 
-    bool init_task(CGameTask* task, UITaskListWnd* parent);
+    bool init_task(CGameTask* task, UITaskListWnd* parent, CUIScrollView* list);
     IC u32 get_priority_task() const;
 
     virtual void OnFocusReceive();
@@ -87,10 +87,14 @@ public:
     bool OnKeyboardAction(int dik, EUIMessages keyboard_action) override;
 
     void Focus() const;
+    const shared_str& ExpandedTaskId() const { return m_expandedId; }
+    void RestoreExpansion();
 
 private:
     void hide_hint();
     void update_view();
+    void toggle_details();
+    void layout_details(float top);
     void update_visible_map_spot();
 
 public:
@@ -103,6 +107,16 @@ private:
     CUICheckButton* m_bt_view{};
     CUIStatic* m_st_story{};
     CUI3tButton* m_bt_focus{};
+    CUIScrollView* m_list{};
+    CUI3tButton* m_expand{};
+    CUIStatic* m_detailIcon{};
+    CUIStatic* m_detailTime{};
+    CUIStatic* m_detailText{};
+    float m_minHeight{};
+    bool m_expanded{};
+    u64 m_timeMinute{};
+    shared_str m_description;
+    shared_str m_expandedId;
 
     enum
     {
