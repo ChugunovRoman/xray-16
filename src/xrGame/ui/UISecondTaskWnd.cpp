@@ -294,20 +294,16 @@ void UITaskListWndItem::update_view()
     VERIFY(m_task);
     CMapLocation* ml = m_task->LinkedMapLocation();
 
-    if (ml && ml->SpotEnabled())
+    if (m_bt_view)
+        m_bt_view->SetCheck(!ml || !ml->SpotEnabled());
+    else if (m_expand)
     {
-        if (m_bt_view)
-            m_bt_view->SetCheck(false);
-        else
-            m_bt_focus->Show(true);
+        // A hidden spot can be enabled by the focus action. Only a missing target disables it.
+        if (m_bt_focus->IsEnabled() != (ml != nullptr))
+            m_bt_focus->Enable(ml != nullptr);
     }
     else
-    {
-        if (m_bt_view)
-            m_bt_view->SetCheck(true);
-        else
-            m_bt_focus->Show(false);
-    }
+        m_bt_focus->Show(ml && ml->SpotEnabled());
 
     m_name->TextItemControl()->SetTextST(m_task->m_Title.c_str());
     m_name->AdjustHeightToText();

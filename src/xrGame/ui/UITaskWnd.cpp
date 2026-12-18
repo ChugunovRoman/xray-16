@@ -83,14 +83,6 @@ bool CUITaskWnd::Init()
         AddCallback(m_pSecondaryTaskItem, WINDOW_LBUTTON_DB_CLICK, CUIWndCallback::void_function(this, &CUITaskWnd::OnTask2DbClicked));
     }
 
-    if (!m_pStoryLineTaskItem->IsMergedList())
-        m_btn_focus = UIHelper::Create3tButton(xml, "btn_task_focus", this, false);
-    if (m_btn_focus)
-    {
-        Register(m_btn_focus);
-        AddCallback(m_btn_focus, BUTTON_DOWN, CUIWndCallback::void_function(this, &CUITaskWnd::OnTask1DbClicked));
-    }
-
     m_btn_focus2 = UIHelper::Create3tButton(xml, "btn_task_focus2", this, false);
     if (m_btn_focus2)
     {
@@ -103,6 +95,14 @@ bool CUITaskWnd::Init()
     AddCallback(btnTaskListWnd, BUTTON_CLICKED, CUIWndCallback::void_function(this, &CUITaskWnd::OnShowTaskListWnd));
     btnTaskListWnd->SetAccelerator(kSCORES, false, 2);
     btnTaskListWnd->SetAccelerator(kUI_ACTION_1, false, 3);
+
+    // Attach above the full-width list button so the focus click stays independent.
+    m_btn_focus = UIHelper::Create3tButton(xml, "btn_task_focus", this, false);
+    if (m_btn_focus)
+    {
+        Register(m_btn_focus);
+        AddCallback(m_btn_focus, BUTTON_DOWN, CUIWndCallback::void_function(this, &CUITaskWnd::OnTask1DbClicked));
+    }
 
     m_second_task_index = UIHelper::CreateStatic(xml, "second_task_index", this, false);
 
@@ -131,6 +131,18 @@ void CUITaskWnd::Update()
     if (Level().GameTaskManager().ActualFrame() != m_actual_frame)
     {
         ReloadTaskInfo();
+    }
+
+    // Scripted quests can acquire or lose their target after the list was populated.
+    if (m_btn_focus)
+    {
+        auto* task = m_pStoryLineTaskItem->OwnerTask();
+        const bool hasTarget = task && task->LinkedMapLocation();
+        const bool visible = task && (m_pStoryLineTaskItem->IsMergedList() || hasTarget);
+        if (m_btn_focus->IsShown() != visible)
+            m_btn_focus->Show(visible);
+        if (m_btn_focus->IsEnabled() != hasTarget)
+            m_btn_focus->Enable(hasTarget);
     }
 
     if (m_pStoryLineTaskItem->show_hint && m_pStoryLineTaskItem->OwnerTask())
@@ -266,9 +278,6 @@ void CUITaskWnd::ReloadTaskInfo()
         additionalTask = Level().GameTaskManager().ActiveTask(eTaskTypeAdditional);
         m_pSecondaryTaskItem->InitTask(additionalTask);
     }
-
-    if (m_btn_focus)
-        m_btn_focus->Show(storyTask && storyTask->m_map_object_id != u16(-1) && !storyTask->m_map_location.empty());
 
     if (m_btn_focus2)
     {
@@ -442,8 +451,11 @@ void CUITaskWnd::TaskShowMapSpot(CGameTask* task, bool show) const
 
 void CUITaskWnd::OnTask1DbClicked(CUIWindow*, void*)
 {
-    CGameTask* task = Level().GameTaskManager().ActiveTask(eTaskTypeStoryline);
-    TaskSetTargetMap(task);
+    auto* task = m_pStoryLineTaskItem->OwnerTask();
+    if (m_pStoryLineTaskItem->IsMergedList())
+        SendMessage(m_pStoryLineTaskItem, PDA_TASK_SET_TARGET_MAP, task);
+    else
+        TaskSetTargetMap(task);
 }
 
 void CUITaskWnd::OnTask2DbClicked(CUIWindow*, void*)
