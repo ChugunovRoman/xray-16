@@ -1299,14 +1299,15 @@ void dSolveLCP (int n, dReal *A, dReal *x, dReal *b,
 	//			     "C->NL","C->NH"};
 	//printf ("cmd=%d (%s), si=%d\n",cmd,cmdstring[cmd],(cmd>3) ? si : i);
 
-	// if s <= 0 then we've got a problem. if we just keep going then
-	// we're going to get stuck in an infinite loop. instead, just cross
-	// our fingers and exit with the current solution.
+	// Stop on a stalled pivot to avoid cycling. Earlier pivots for this
+	// row have already updated x[i] and x(C) together. Dropping x[i]
+	// alone can leave a large unbalanced contact force.
 	if (s <= 0) {
 	  dMessage (d_ERR_LCP, "LCP internal error, s <= 0 (s=%.4e)",s);
-	  if (i < (n-1)) {
-	    dSetZero (x+i,n-i);
-	    dSetZero (w+i,n-i);
+	  const int first_unprocessed = i + 1;
+	  if (first_unprocessed < n) {
+	    dSetZero (x + first_unprocessed,n - first_unprocessed);
+	    dSetZero (w + first_unprocessed,n - first_unprocessed);
 	  }
 	  goto done;
 	}

@@ -348,7 +348,9 @@ void dxSimpleSpace::collide2 (void *data, dxGeom *geom,
   dAASSERT (geom && callback);
 
   lock_count++;
-  cleanGeoms();
+  // A callback may move a geom between two visits. Dirty geoms form a
+  // prefix, so an already clean space needs no second traversal.
+  if (first && (first->gflags & GEOM_DIRTY)) dxSimpleSpace::cleanGeoms();
   geom->recomputeAABB();
 
   // intersect bounding boxes
@@ -822,16 +824,20 @@ void dSpaceCollide2 (dxGeom *g1, dxGeom *g2, void *data,
       else {
 	// iterate through the space that has the fewest geoms, calling
 	// collide2 in the other space for each one.
-	if (s1->count < s2->count) {
-	  for (dxGeom *g = s1->first; g; g=g->next) {
-	    s2->collide2 (data,g,callback);
-	  }
-	}
-	else {
-	  for (dxGeom *g = s2->first; g; g=g->next) {
-	    s1->collide2 (data,g,callback);
-	  }
-	}
+        dxSpace *outer = s1->count < s2->count ? s1 : s2;
+        dxSpace *inner = outer == s1 ? s2 : s1;
+        // The small simple spaces used by characters visit the same inner
+        // space for each part. Keep list order (including ties) and let the
+        // compiler inline the inner loop without a virtual call per part.
+        if (inner->type == dSimpleSpaceClass) {
+          dxSimpleSpace *simple = static_cast<dxSimpleSpace*>(inner);
+          for (dxGeom *g = outer->first; g; g=g->next)
+            simple->dxSimpleSpace::collide2 (data,g,callback);
+        }
+        else {
+          for (dxGeom *g = outer->first; g; g=g->next)
+            inner->collide2 (data,g,callback);
+        }
       }
     }
     else {

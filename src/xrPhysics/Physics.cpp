@@ -12,19 +12,19 @@
 #include "debug_output.h"
 #endif
 ///////////////////////////////////////////////////////////////
-#include "ode/ode/src/collision_kernel.h"
 #include "ode/ode/src/joint.h"
 #include "ode/ode/src/objects.h"
 
 extern CPHWorld* ph_world;
 ///////////////////////////////////////////////////////////////////
 
-#include "ExtendedGeom.h"
+#include "PHContactGeom.h"
 #include "IPhysicsShellHolder.h"
 #include "PHCharacter.h"
 #include "PHShell.h"
 #include "PHActivationShape.h"
 #include "xrEngine/xr_object.h"
+#include "xrCDB/xr_area.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #include "console_vars.h"
 
@@ -262,6 +262,99 @@ ContactDepthCap FrameContactDepthCap()
 // physics/contact/max_depth_mm: the deepest contact that got a joint in the frame step (geometric depth, before the
 // cap), kept by the step thread and handed to the gauge by FlushFrameContactMetrics() at the end of each frame substep.
 float s_frame_contact_max_depth = 0.f;
+
+// Keep only values, never geom or object pointers across the solver. A ray's depth
+// can be a hit distance; it must not be interpreted as a body's penetration.
+struct DeepContactSide
+{
+    const char* kind;
+    int id, shape, bone, material, negative;
+};
+
+DeepContactSide DescribeSide(dGeomID geom, const dxGeomUserData* data, u16 material)
+{
+    const int shape = dGeomGetClass(retrieveGeom(geom));
+    if (!data)
+        return {shape == dTriListClass ? "level" : "unknown", -1, shape, -1, material, 0};
+
+    const char* kind = "other";
+    if (data->ph_object)
+    {
+        switch (ClassifyPhObject(data->ph_object))
+        {
+        case PhObjKind::Actor: kind = "actor"; break;
+        case PhObjKind::Ai: kind = "npc"; break;
+        case PhObjKind::Ragdoll: kind = "ragdoll"; break;
+        case PhObjKind::Vehicle: kind = "vehicle"; break;
+        case PhObjKind::Item: kind = "item"; break;
+        case PhObjKind::Prop: kind = "prop"; break;
+        case PhObjKind::Static: kind = "static"; break;
+        default: break;
+        }
+    }
+    return {kind, data->ref_object_id, shape, data->bone_id, material,
+        int(data->pushing_neg) | (int(data->pushing_b_neg) << 1)};
+}
+
+struct DeepContact
+{
+    DeepContactSide a, b;
+    float joint, erp;
+    bool ray, split;
+    Fvector point, normal;
+    int triangle;
+    float plane_distance, last_distance;
+
+    void DescribeStatic(const dxGeomUserData* data)
+    {
+        triangle = -1;
+        plane_distance = last_distance = -1.f;
+        if (!data || (!data->pushing_neg && !data->pushing_b_neg))
+            return;
+        // CollidePlain uses the signed distance to a retained triangle,
+        // SetBackTrajectoryCnt the distance from last_pos to the current point.
+        const CDB::TRI* tri = data->pushing_neg ? data->neg_tri : data->b_neg_tri;
+        if (tri)
+        {
+            auto& space = ph_world->ObjectSpace();
+            triangle = int(tri - space.GetStaticTris());
+            const auto* verts = space.GetStaticVerts();
+            Fvector n, offset;
+            n.mknormal_non_normalized(verts[tri->verts[0]], verts[tri->verts[1]], verts[tri->verts[2]]).normalize_safe();
+            plane_distance = _abs(offset.sub(point, verts[tri->verts[0]]).dotproduct(n));
+        }
+        if (data->last_pos[0] != -dInfinity)
+        {
+            Fvector last;
+            last_distance = point.distance_to(last.set(data->last_pos[0], data->last_pos[1], data->last_pos[2]));
+        }
+    }
+};
+DeepContact s_deep_contact;
+
+void LogDeepContact(float depth)
+{
+    // One sample per second of simulation plus new records, even if they occur in a burst.
+    static u64 last_step = 0;
+    static float record = 0.f;
+    const u64 step = ph_world->StepsNum();
+    if (step < last_step)
+        record = 0.f;
+    if (depth <= record && step - last_step < 50)
+        return;
+    last_step = step;
+    if (depth > record)
+        record = depth;
+    const auto& d = s_deep_contact;
+    Msg("! [ph_depth] step=%llu raw=%.5f joint=%.5f erp=%.5f ray=%d split=%d "
+        "a=%s:%d b=%s:%d shape=%d/%d bone=%d/%d mat=%d/%d neg=%d/%d "
+        "tri=%d plane=%.5f last=%.5f pos=(%.3f %.3f %.3f) normal=(%.4f %.4f %.4f)",
+        static_cast<unsigned long long>(step), depth, d.joint, d.erp, int(d.ray), int(d.split),
+        d.a.kind, d.a.id, d.b.kind, d.b.id, d.a.shape, d.b.shape, d.a.bone, d.b.bone,
+        d.a.material, d.b.material, d.a.negative, d.b.negative,
+        d.triangle, d.plane_distance, d.last_distance,
+        d.point.x, d.point.y, d.point.z, d.normal.x, d.normal.y, d.normal.z);
+}
 #endif
 } // namespace
 
@@ -271,7 +364,11 @@ void FlushFrameContactMetrics()
     if (s_frame_contact_max_depth > 0.f)
     {
         if (xray::perf::g_perf_metrics_active)
+        {
             xray::perf::UpdateMax(xray::perf::Metric::ph_contact_max_depth_mm, s64(s_frame_contact_max_depth * 1000.f));
+            if (s_frame_contact_max_depth >= 1.f)
+                LogDeepContact(s_frame_contact_max_depth);
+        }
         s_frame_contact_max_depth = 0.f;
     }
 #endif
@@ -319,6 +416,8 @@ IC static int CollideIntoGroup(dGeomID o1, dGeomID o2, dJointGroupID jointGroup,
     VERIFY(o2);
     VERIFY(&contacts[0].geom);
     n = dCollide(o1, o2, N, &contacts[0].geom, sizeof(dContact));
+    if (n == 0)
+        return 0;
 
     if (n > N - 1)
         n = N - 1;
@@ -352,15 +451,15 @@ IC static int CollideIntoGroup(dGeomID o1, dGeomID o2, dJointGroupID jointGroup,
         surface.soft_cfm = 1.f; // CFM(world_spring,world_damping);
         surface.bounce = 0.01f; // 0.1f;
         surface.bounce_vel = 1.5f; // 0.005f;
-        usr_data_1 = retrieveGeomUserData(g1);
-        usr_data_2 = retrieveGeomUserData(g2);
+        usr_data_1 = ContactGeomData(g1);
+        usr_data_2 = ContactGeomData(g2);
         ///////////////////////////////////////////////////////////////////////////////////////////////////
         if (usr_data_2)
             material_idx_2 = usr_data_2->material;
         if (usr_data_1)
             material_idx_1 = usr_data_1->material;
-        bool is_tri_1 = dTriListClass == dGeomGetClass(g1);
-        bool is_tri_2 = dTriListClass == dGeomGetClass(g2);
+        const bool is_tri_1 = dTriListClass == g1->type;
+        const bool is_tri_2 = dTriListClass == g2->type;
         if (!is_tri_2 && !is_tri_1)
             surface.mode = 0;
         if (is_tri_1)
@@ -481,8 +580,8 @@ IC static int CollideIntoGroup(dGeomID o1, dGeomID o2, dJointGroupID jointGroup,
 
         if (do_collide && collided_contacts < MAX_CONTACTS)
         {
-            dBodyID body_1 = dGeomGetBody(g1);
-            dBodyID body_2 = dGeomGetBody(g2);
+            dBodyID body_1 = g1->body;
+            dBodyID body_2 = g2->body;
             if (static_world)
             {
                 // dxBody::world is the CPHIsland the body was added to (CPHIsland::AddBody); merges never change it.
@@ -513,10 +612,6 @@ IC static int CollideIntoGroup(dGeomID o1, dGeomID o2, dJointGroupID jointGroup,
             const bool split = world2 && body_1 && body_2;
             if (split)
                 surface.soft_erp *= 0.5f;
-#if XR_PERF_METRICS
-            if (depth_cap.frame && depth0 > s_frame_contact_max_depth)
-                s_frame_contact_max_depth = depth0;
-#endif
             if (depth_cap.on && cgeom.depth == depth0)
             {
                 // ODE pushes the contact out at fps * erp * (depth - surface layer) per step, without any limit
@@ -534,6 +629,25 @@ IC static int CollideIntoGroup(dGeomID o1, dGeomID o2, dJointGroupID jointGroup,
                     }
                 }
             }
+#if XR_PERF_METRICS
+            if (depth_cap.frame && depth0 > s_frame_contact_max_depth)
+            {
+                s_frame_contact_max_depth = depth0;
+                if (depth0 >= 1.f && xray::perf::g_perf_metrics_active)
+                {
+                    auto& d = s_deep_contact;
+                    d.a = DescribeSide(g1, usr_data_1, material_idx_1);
+                    d.b = DescribeSide(g2, usr_data_2, material_idx_2);
+                    d.joint = cgeom.depth;
+                    d.erp = (surface.mode & dContactSoftERP) ? surface.soft_erp : world_erp;
+                    d.ray = o1 == ph_world->GetMotionRayGeom() || o2 == ph_world->GetMotionRayGeom();
+                    d.split = split;
+                    d.point.set(cgeom.pos[0], cgeom.pos[1], cgeom.pos[2]);
+                    d.normal.set(cgeom.normal[0], cgeom.normal[1], cgeom.normal[2]);
+                    d.DescribeStatic(is_tri_1 ? usr_data_2 : is_tri_2 ? usr_data_1 : nullptr);
+                }
+            }
+#endif
             ++collided_contacts;
 #ifdef DEBUG
             if (debug_output().ph_dbg_draw_mask().test(phDbgDrawContacts))
@@ -642,8 +756,9 @@ void NearCallback(CPHObject* obj1, CPHObject* obj2, dGeomID o1, dGeomID o2)
     // original behaviour (a fresh ragdoll landing on them wakes them and collides instead of passing
     // through). The whole contact is skipped, not just the wake: a contact joint against a disabled body
     // would get it re-enabled by ODE's island step anyway, behind the CPHObject's back.
-    if (CPHCollideValidator::IsRagDollObject(*obj1) && CPHCollideValidator::IsRagDollObject(*obj2) &&
-        (IsForceSleptCorpse(obj1) || IsForceSleptCorpse(obj2)))
+    const bool ragdoll1 = CPHCollideValidator::IsRagDollObject(*obj1);
+    const bool ragdoll2 = CPHCollideValidator::IsRagDollObject(*obj2);
+    if (ragdoll1 && ragdoll2 && (IsForceSleptCorpse(obj1) || IsForceSleptCorpse(obj2)))
         return;
 
     const bool counting = ph_world->Processing();
@@ -663,12 +778,12 @@ void NearCallback(CPHObject* obj1, CPHObject* obj2, dGeomID o1, dGeomID o2)
         CPHObject* loose = nullptr;
         CPHObject* corpse = nullptr;
         // Not both: a corpse-vs-corpse pair with a force-slept one has returned above.
-        if (CPHCollideValidator::IsRagDollObject(*obj2) && IsForceSleptCorpse(obj2))
+        if (ragdoll2 && IsForceSleptCorpse(obj2))
         {
             loose = obj1;
             corpse = obj2;
         }
-        else if (CPHCollideValidator::IsRagDollObject(*obj1) && IsForceSleptCorpse(obj1))
+        else if (ragdoll1 && IsForceSleptCorpse(obj1))
         {
             loose = obj2;
             corpse = obj1;

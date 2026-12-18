@@ -74,8 +74,10 @@ static void collideAABBs (dxGeom *g1, dxGeom *g2,
 
   // check if either object is able to prove that it doesn't intersect the
   // AABB of the other
-  if (g1->AABBTest (g2,bounds2) == 0) return;
-  if (g2->AABBTest (g1,bounds1) == 0) return;
+  // Built-in primitives and transforms inherit dxGeom::AABBTest (always
+  // true). Keep both hooks, in order, for meshes, spaces and user classes.
+  if (g1->type >= dTriMeshClass && g1->AABBTest (g2,bounds2) == 0) return;
+  if (g2->type >= dTriMeshClass && g2->AABBTest (g1,bounds1) == 0) return;
 
   // the objects might actually intersect - call the space callback function
   callback (data,g1,g2);

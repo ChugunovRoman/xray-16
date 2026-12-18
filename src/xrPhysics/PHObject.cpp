@@ -34,9 +34,8 @@ IC qResultVec& PhTlsSpatial() { return tls_ph_spatial; }
 // CPHObject is built the offset is unknown and the dynamic_cast is used; DEBUG checks the fast result against it.
 std::atomic<ptrdiff_t> s_spatial_data_offset{-1};
 
-IC CPHObject* PhObjectFromSpatial(ISpatial* sp)
+IC CPHObject* PhObjectFromSpatial(ISpatial* sp, ptrdiff_t offset)
 {
-    const ptrdiff_t offset = s_spatial_data_offset.load(std::memory_order_relaxed);
     if (offset < 0)
         return smart_cast<CPHObject*>(sp);
     char* data = reinterpret_cast<char*>(&sp->GetSpatialData());
@@ -350,13 +349,12 @@ void CPHObject::CollideRayMotions()
 
 void CPHObject::CollideDynamicsBroadphase()
 {
-    qResultVec& result = PhTlsSpatial();
-    result.clear();
+    // q_box clears the output. Keep all hits for reinit_single, including rejected pairs.
+    auto& result = m_collide_spatial_overlap;
     PERF_INC(ph_broadphase_calls);
     SpatialCaller spatial_caller(SpatialQueryCaller::physics);
     g_pGamePersistent->SpatialSpacePhysic.q_box(result, 0, STYPE_PHYSIC, spatial.sphere.P, AABB);
     PERF_ADD(ph_broadphase_results, result.size());
-    m_collide_spatial_overlap.assign(result.begin(), result.end());
     m_collide_dyn_candidates.clear();
     m_collide_dyn_candidates.reserve(result.size());
     // Crowd broadphase (plans/optimization_mt/21-physics-step.md, journal 2026-10-15), exact AABB filter: q_box tests
@@ -396,9 +394,14 @@ void CPHObject::CollideDynamicsBroadphase()
             this_far_npc = FarFromCamera(spatial.sphere.P, *camera, corpse_npc_dist);
     }
 
+    const ptrdiff_t offset = s_spatial_data_offset.load(std::memory_order_relaxed);
+#if XR_PERF_METRICS
+    u32 aabb_rejects = 0;
+    u32 ai_pairs = 0;
+#endif
     for (ISpatial* sp : result)
     {
-        CPHObject* obj2 = PhObjectFromSpatial(sp);
+        CPHObject* obj2 = PhObjectFromSpatial(sp, offset);
         if (!obj2)
             continue;
         if (obj2 == this || !obj2->m_flags.test(st_dirty))
@@ -413,7 +416,9 @@ void CPHObject::CollideDynamicsBroadphase()
             if (_abs(c1.x - c2.x) > AABB.x + e2.x + aabb_margin || _abs(c1.y - c2.y) > AABB.y + e2.y + aabb_margin ||
                 _abs(c1.z - c2.z) > AABB.z + e2.z + aabb_margin)
             {
-                PERF_INC(ph_broadphase_aabb_reject);
+#if XR_PERF_METRICS
+                ++aabb_rejects;
+#endif
                 continue;
             }
         }
@@ -451,10 +456,21 @@ void CPHObject::CollideDynamicsBroadphase()
         }
 #if XR_PERF_METRICS
         if (count_pairs)
-            CountBroadphasePair(this, obj2);
+        {
+            if (corpse_side == CorpseRuleSide::Npc && IsAiController(obj2))
+                ++ai_pairs;
+            else
+                CountBroadphasePair(this, obj2);
+        }
 #endif
         m_collide_dyn_candidates.push_back(obj2);
     }
+#if XR_PERF_METRICS
+    if (aabb_rejects)
+        PERF_ADD(ph_broadphase_aabb_reject, aabb_rejects);
+    if (ai_pairs)
+        PERF_ADD(ph_bp_pair_ai_ai, ai_pairs);
+#endif
     PERF_ADD(ph_broadphase_candidates, m_collide_dyn_candidates.size());
 }
 
@@ -510,9 +526,10 @@ void CPHObject::CollideDynamics()
 void CPHObject::reinit_single()
 {
     IslandReinit();
+    const ptrdiff_t offset = s_spatial_data_offset.load(std::memory_order_relaxed);
     for (ISpatial* sp : m_collide_spatial_overlap)
     {
-        CPHObject* obj = PhObjectFromSpatial(sp);
+        CPHObject* obj = PhObjectFromSpatial(sp, offset);
         if (!obj)
             continue;
         obj->IslandReinit();

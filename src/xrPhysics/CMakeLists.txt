@@ -138,6 +138,7 @@ target_sources_grouped(
     FILES
     ExtendedGeom.cpp
     ExtendedGeom.h
+    PHContactGeom.h
     Geometry.cpp
     Geometry.h
     PHGeometryOwner.cpp

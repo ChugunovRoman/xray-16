@@ -115,6 +115,7 @@
     <ClInclude Include="dRayMotions.h" />
     <ClInclude Include="ElevatorState.h" />
     <ClInclude Include="ExtendedGeom.h" />
+    <ClInclude Include="PHContactGeom.h" />
     <ClInclude Include="Geometry.h" />
     <ClInclude Include="GeometryBits.h" />
     <ClInclude Include="IActivationShape.h" />

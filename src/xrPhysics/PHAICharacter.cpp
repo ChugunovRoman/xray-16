@@ -2,7 +2,7 @@
 
 #include "PHDynamicData.h"
 #include "Physics.h"
-#include "ExtendedGeom.h"
+#include "PHContactGeom.h"
 #include "xrCDB/Intersect.hpp"
 #include "tri-colliderknoopc/__aabb_tri.h"
 
@@ -220,8 +220,8 @@ void CPHAICharacter::InitContact(dContact* c, bool& do_collide, u16 material_idx
     inherited::InitContact(c, do_collide, material_idx_1, material_idx_2);
     if (is_control || b_lose_control || b_jumping)
         c->surface.mu = 0.00f;
-    dxGeomUserData* D1 = retrieveGeomUserData(c->geom.g1);
-    dxGeomUserData* D2 = retrieveGeomUserData(c->geom.g2);
+    dxGeomUserData* D1 = ContactGeomData(c->geom.g1);
+    dxGeomUserData* D2 = ContactGeomData(c->geom.g2);
     if (D1 && D2 && D1->ph_object && D2->ph_object && D1->ph_object->CastType() == tpCharacter &&
         D2->ph_object->CastType() == tpCharacter)
     {

@@ -1,7 +1,7 @@
 #include "StdAfx.h"
 
 #include "PHDynamicData.h"
-#include "ExtendedGeom.h"
+#include "PHContactGeom.h"
 #include "xrCDB/Intersect.hpp"
 #include "xrEngine/xr_object_list.h"
 #include "tri-colliderknoopc/__aabb_tri.h"
@@ -219,11 +219,11 @@ void CPHSimpleCharacter::TestPathCallback(
     CPHSimpleCharacter* ch = NULL;
     if (bo1)
     {
-        ch = static_cast<CPHSimpleCharacter*>(retrieveGeomUserData(c.geom.g1)->ph_object);
+        ch = static_cast<CPHSimpleCharacter*>(ContactGeomData(c.geom.g1)->ph_object);
     }
     else
     {
-        ch = static_cast<CPHSimpleCharacter*>(retrieveGeomUserData(c.geom.g2)->ph_object);
+        ch = static_cast<CPHSimpleCharacter*>(ContactGeomData(c.geom.g2)->ph_object);
     }
     VERIFY(ch);
     ch->b_side_contact = true;
@@ -1333,11 +1333,12 @@ void CPHSimpleCharacter::SafeAndLimitVelocity()
                 PERF_INC(ph_ai_step_rise_restored);
                 if (s_ai_jump_restore_logged.fetch_add(1, std::memory_order_relaxed) < ai_jump_log_max)
                     Msg("! [ai_jump] '%s' rose %.2f m in one physics substep (from %.2f %.2f %.2f to %.2f %.2f %.2f, vy "
-                        "%.1f): put back and stopped; losing control %d, control %d, on object %d, climb %d, contacts %d",
+                        "%.1f): put back and stopped; losing control %d, control %d, on object %d, climb %d, contacts %d, step=%llu id=%d",
                         m_phys_ref_object ? m_phys_ref_object->ObjectName() : "?", rise, m_safe_position[0],
                         m_safe_position[1], m_safe_position[2], pos[0], pos[1], pos[2], linear_velocity[1],
                         int(b_lose_control), int(is_control), int(b_on_object || b_was_on_object), int(b_clamb_jump),
-                        int(m_contact_count));
+                        int(m_contact_count), static_cast<unsigned long long>(ph_world->StepsNum()),
+                        m_phys_ref_object ? int(m_phys_ref_object->ObjectID()) : -1);
                 dBodySetPosition(m_body, m_safe_position[0], m_safe_position[1], m_safe_position[2]);
                 dBodySetLinearVel(m_body, 0.f, 0.f, 0.f);
             }
@@ -1651,7 +1652,7 @@ void CPHSimpleCharacter::InitContact(dContact* c, bool& do_collide, u16 material
         b_any_contacts = true;
         is_contact = true;
     }
-    u16 foot_material_idx = ((dxGeomUserData*)dGeomGetData(m_wheel))->tri_material;
+    u16 foot_material_idx = static_cast<dxGeomUserData*>(m_wheel->data)->tri_material;
     if (tri_material->Flags.test(SGameMtl::flPassable) && !do_collide)
     {
         UpdateStaticDamage(c, tri_material, bo1);
@@ -1665,7 +1666,7 @@ void CPHSimpleCharacter::InitContact(dContact* c, bool& do_collide, u16 material
     }
     dReal spring_rate = def_spring_rate;
     dReal dumping_rate = def_dumping_rate;
-    bool object = (dGeomGetBody(g1) && dGeomGetBody(g2));
+    const bool object = g1->body && g2->body;
     b_on_object = b_on_object || object;
 
     ////////////////////////it is necessary to shift the collision!!
@@ -1687,18 +1688,18 @@ void CPHSimpleCharacter::InitContact(dContact* c, bool& do_collide, u16 material
         u16 obj_material_idx = u16(-1);
         if (bo1)
         {
-            b = dGeomGetBody(c->geom.g2);
+            b = c->geom.g2->body;
             obj_material_idx = material_idx_2;
         }
         else
         {
-            b = dGeomGetBody(c->geom.g1);
+            b = c->geom.g1->body;
             obj_material_idx = material_idx_1;
         }
         UpdateDynamicDamage(c, obj_material_idx, b, bo1);
         if (g1 == m_wheel || g2 == m_wheel)
         {
-            dxGeomUserData* ud = bo1 ? retrieveGeomUserData(c->geom.g2) : retrieveGeomUserData(c->geom.g1);
+            dxGeomUserData* ud = ContactGeomData(bo1 ? c->geom.g2 : c->geom.g1);
             foot_material_idx = ud->material;
         }
         contact_material = obj_material_idx;
