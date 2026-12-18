@@ -406,7 +406,7 @@ void CSoundRender_Source::wait_pcm_task() const
     }
 }
 
-bool CSoundRender_Source::LoadWave(pcstr pName, bool background)
+bool CSoundRender_Source::LoadWave(pcstr pName, bool background, bool speculative)
 {
     ZoneScoped;
 
@@ -430,15 +430,33 @@ bool CSoundRender_Source::LoadWave(pcstr pName, bool background)
             PERF_SCOPE_IF(!background, snd_load_r_open);
             wave = FS.r_open(pname.c_str());
         }
+        // A voice folder may contain files no collection uses. A speculative read must never
+        // diagnose them as a requested sound or register a failed source.
+        if (speculative && (!wave || !wave->length()))
+        {
+            if (wave)
+                FS.r_close(wave);
+            return false;
+        }
         R_ASSERT3(wave && wave->length(), "Can't open wave file:", pname.c_str());
         {
             ZoneScopedN("snd_load_ov_open");
-            ov_open_callbacks(wave, &ovf, nullptr, 0, g_ov_callbacks);
+            const int error = ov_open_callbacks(wave, &ovf, nullptr, 0, g_ov_callbacks);
+            if (speculative && error < 0)
+            {
+                FS.r_close(wave); // libvorbisfile leaves ownership with the caller on failure
+                return false;
+            }
         }
     }
 
     const vorbis_info* ovi = ov_info(&ovf, -1);
 
+    if (speculative && (!ovi || ovi->rate <= 0 || ovi->channels <= 0))
+    {
+        ov_clear(&ovf);
+        return false;
+    }
     // verify
     R_ASSERT3_CURE(ovi, "Invalid source info:", pName,
     {
@@ -473,10 +491,21 @@ bool CSoundRender_Source::LoadWave(pcstr pName, bool background)
     m_info = {};
 
     const vorbis_comment* ovm = ov_comment(&ovf, -1);
+    if (speculative && (!ovm || !ovm->comments || ovm->comment_lengths[0] < 4))
+    {
+        ov_clear(&ovf);
+        return false;
+    }
     if (ovm->comments)
     {
         IReader F(ovm->user_comments[0], ovm->comment_lengths[0]);
         const u32 vers = F.r_u32();
+        if (speculative && ((vers != 1 && vers != 2 && vers != OGG_COMMENT_VERSION) ||
+            F.elapsed() < (vers == 1 ? 12 : vers == 2 ? 16 : 20)))
+        {
+            ov_clear(&ovf);
+            return false;
+        }
         if (vers == 0x0001)
         {
             m_info.minDist = F.r_float();
@@ -515,6 +544,11 @@ bool CSoundRender_Source::LoadWave(pcstr pName, bool background)
 #endif
     }
 
+    if (speculative && !(m_info.maxAIDist >= 0.1f && m_info.maxDist >= 0.1f))
+    {
+        ov_clear(&ovf);
+        return false;
+    }
     R_ASSERT3_CURE(m_info.maxAIDist >= 0.1f && m_info.maxDist >= 0.1f, "Invalid max distance.", pName,
     {
         ov_clear(&ovf);

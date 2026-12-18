@@ -20,6 +20,10 @@
 #include <mutex>
 #include <typeinfo>
 
+#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
+#include <xmmintrin.h>
+#endif
+
 #include <xrCore/Threading/ParallelFor.hpp>
 #include <xrCore/Threading/TaskManager.hpp>
 
@@ -417,8 +421,8 @@ void CObjectList::SingleUpdate(IGameObject* O)
         return;
     }
 
-    if (O->H_Parent())
-        SingleUpdate(O->H_Parent());
+    if (auto* parent = O->H_Parent())
+        SingleUpdate(parent);
     stats.Updated++;    
     O->SetUpdateFrame(Device.dwFrame);
 
@@ -428,7 +432,8 @@ void CObjectList::SingleUpdate(IGameObject* O)
         ZoneScopedN("ol_ObjUpdateCL");
         // P19b: the actor's own items (the weapon in hands, detector...) apart - ucl/actor_item, spikes with the CPU time
         const bool perf_on = xray::perf::g_perf_metrics_active || xray::perf::SpikeActive();
-        const bool actor_item = perf_on && O->H_Parent() && O->H_Parent()->cast_actor();
+        auto* const parent = perf_on ? O->H_Parent() : nullptr;
+        const bool actor_item = parent && parent->cast_actor();
         // P19 spike logger (perf_spike_us): one UpdateCL longer than the threshold; the actor always with the CPU time
         PERF_SPIKE_OBJECT_CPU("ucl", O, xray::perf::SpikeActive() && (actor_item || O->cast_actor()));
         if (xray::perf::g_perf_metrics_active)
@@ -542,6 +547,19 @@ void CObjectList::dispatch_singleupdate_workload(IGameObject** b, IGameObject** 
         return;
 
     // SingleUpdate -> UpdateCL must stay on the main thread: game/AI/scripts/physics are not MT-safe.
+    // Warm the cache line with the vtable pointer before SingleUpdate's first
+    // virtual call. Do not follow parents or move callbacks across chunk boundaries.
+    const auto update_range = [this](IGameObject** first, IGameObject** last)
+    {
+        for (auto** it = first; it != last; ++it)
+        {
+#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
+            if (last - it > 2)
+                _mm_prefetch(reinterpret_cast<const char*>(it[2]), _MM_HINT_T0);
+#endif
+            SingleUpdate(*it);
+        }
+    };
     constexpr u32 object_profile_batch = 256;
     // Pipelined bones prepass (update_batch_hooks): the bones of the objects a finished chunk is done with are computed
     // on the workers while main goes on with the next chunks; a single chunk has nothing to overlap with. Chunks are
@@ -567,8 +585,7 @@ void CObjectList::dispatch_singleupdate_workload(IGameObject** b, IGameObject** 
         if (!pipeline)
         {
             ZoneScopedN("ol_SingleUpdate");
-            for (IGameObject** i = batch_b; i < batch_e; ++i)
-                SingleUpdate(*i);
+            update_range(batch_b, batch_e);
             continue;
         }
         for (IGameObject** chunk_b = batch_b; chunk_b < batch_e; chunk_b += pipeline_chunk, ++chunk_index)
@@ -578,8 +595,7 @@ void CObjectList::dispatch_singleupdate_workload(IGameObject** b, IGameObject** 
                 chunk_e = batch_e;
             {
                 ZoneScopedN("ol_SingleUpdate");
-                for (IGameObject** i = chunk_b; i < chunk_e; ++i)
-                    SingleUpdate(*i);
+                update_range(chunk_b, chunk_e);
             }
             if (chunk_e != e)
                 hooks.batch_done(chunk_index);

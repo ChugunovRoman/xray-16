@@ -9,30 +9,33 @@
 #include "StdAfx.h"
 #include "sound_collection_storage.h"
 #include "Common/object_broker.h"
+#include "xrCore/Profiling/PerfMetrics.hpp"
 
 CSoundCollectionStorage* g_sound_collection_storage = 0;
 
-class collection_predicate
+size_t CSoundCollectionStorage::Hash::operator()(const CSoundCollectionParams& params) const noexcept
 {
-private:
-    typedef CSoundCollectionStorage::CSoundCollectionParams CSoundCollectionParams;
-    typedef CSoundCollectionStorage::SOUND_COLLECTION_PAIR SOUND_COLLECTION_PAIR;
-
-private:
-    const CSoundCollectionParams* m_params;
-
-public:
-    IC collection_predicate(const CSoundCollectionParams& params) { m_params = &params; }
-    IC bool operator()(const SOUND_COLLECTION_PAIR& pair) const { return (*m_params == pair.first); }
-};
+    // Same four fields as CSoundCollectionParams::operator==. Per-NPC data stays in CSoundPlayer.
+    const std::hash<shared_str> hash;
+    size_t result = hash(params.m_sound_player_prefix);
+    result = result * 31 + hash(params.m_sound_prefix);
+    result = result * 31 + params.m_max_count;
+    return result * 31 + static_cast<size_t>(params.m_type);
+}
 
 CSoundCollectionStorage::~CSoundCollectionStorage() { delete_data(m_objects); }
 const CSoundCollectionStorage::SOUND_COLLECTION_PAIR& CSoundCollectionStorage::object(
     const CSoundCollectionParams& params)
 {
-    OBJECTS::const_iterator I = std::find_if(m_objects.begin(), m_objects.end(), collection_predicate(params));
-    if (I != m_objects.end())
-        return (*I);
+    const auto it = m_index.find(params);
+    if (it != m_index.end())
+    {
+        PERF_INC(snd_collection_hit);
+        return m_objects[it->second];
+    }
 
-    return m_objects.emplace_back(params, xr_new<CSoundCollection>(params));
+    PERF_INC(snd_collection_miss);
+    auto* collection = xr_new<CSoundCollection>(params);
+    m_index.emplace(params, m_objects.size());
+    return m_objects.emplace_back(params, collection);
 }

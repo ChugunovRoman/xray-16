@@ -211,11 +211,20 @@ ICF bool isect_sse(const aabb_t& box, const ray_t& ray, float& dist)
 #undef rotatelps
 #undef muxhps
 
-template <bool bUseSSE, bool bCull, bool bFirst, bool bNearest>
+struct ray_visit_state
+{
+    detail::ray_hit_callback* on_hit;
+    void* context;
+    detail::RayLimit limit;
+    bool stopped = false;
+};
+
+template <bool bUseSSE, bool bCull, bool bFirst, bool bNearest, bool bVisit = false>
 class alignas(16) ray_collider
 {
 public:
-    COLLIDER* dest;
+    using Destination = std::conditional_t<bVisit, ray_visit_state, COLLIDER>;
+    Destination* dest;
     TRI* tris;
     Fvector* verts;
 
@@ -223,7 +232,7 @@ public:
     float rRange;
     float rRange2;
 
-    IC void _init(COLLIDER* CL, Fvector* V, TRI* T, const Fvector& C, const Fvector& D, float R)
+    IC void _init(Destination* CL, Fvector* V, TRI* T, const Fvector& C, const Fvector& D, float R)
     {
         dest = CL;
         tris = T;
@@ -340,7 +349,30 @@ public:
         if (r <= 0 || r > rRange)
             return;
 
-        if constexpr (bNearest)
+        if constexpr (bVisit)
+        {
+            if (dest->on_hit(dest->context, prim, r))
+                return;
+            if (dest->limit == detail::RayLimit::Stop)
+            {
+                dest->stopped = true;
+                return;
+            }
+
+            // Keep a small margin for rounding differences between the triangle and box tests.
+            const float limit = r + std::max(EPS_L, r * EPS);
+            if (limit < rRange)
+            {
+                rRange = limit;
+                if constexpr (!bUseSSE)
+                {
+                    // The FPU box test compares squared world distances, not ray parameters.
+                    const float length2 = std::max(1.f, ray.fwd_dir.square_magnitude());
+                    rRange2 = std::min(rRange2, limit * limit * length2);
+                }
+            }
+        }
+        else if constexpr (bNearest)
         {
             if (dest->r_count())
             {
@@ -418,8 +450,13 @@ public:
         else
             _stab(node->GetPos());
 
-        // Early exit for "only first"
-        if constexpr (bFirst)
+        // Every ancestor checks after its first child. The second child is already the tail of this subtree.
+        if constexpr (bVisit)
+        {
+            if (dest->stopped)
+                return;
+        }
+        else if constexpr (bFirst)
         {
             if (dest->r_count())
                 return;
@@ -432,6 +469,30 @@ public:
             _stab(node->GetNeg());
     }
 };
+
+void detail::visit_ray_culled(const MODEL& model, const Fvector& start, const Fvector& dir, float range,
+    ray_hit_callback* on_hit, void* context, RayLimit limit)
+{
+    ZoneScoped;
+    model.syncronize();
+    if (!model.tree)
+        return;
+
+    const auto* tree = static_cast<const AABBNoLeafTree*>(model.tree->GetTree());
+    ray_visit_state state{ on_hit, context, limit };
+    if (CPU::HasSSE)
+    {
+        ray_collider<true, true, false, false, true> rc;
+        rc._init(&state, model.verts, model.tris, start, dir, range);
+        rc._stab(tree->GetNodes());
+    }
+    else
+    {
+        ray_collider<false, true, false, false, true> rc;
+        rc._init(&state, model.verts, model.tris, start, dir, range);
+        rc._stab(tree->GetNodes());
+    }
+}
 
 void COLLIDER::ray_query(u32 ray_mode, const MODEL* m_def, const Fvector& r_start, const Fvector& r_dir, float r_range)
 {

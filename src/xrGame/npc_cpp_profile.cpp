@@ -825,10 +825,17 @@ void alife_peak_print(pcstr where, const u64 total_qpc)
 }
 } // namespace
 
+// The first message needs an atomic claim, but the millions of later
+// samples must not write the same shared cache line on every thread.
+static bool first_profile_message(std::atomic_bool& logged)
+{
+    return !logged.load(std::memory_order_relaxed) && !logged.exchange(true, std::memory_order_relaxed);
+}
+
 bool npc_cpp_profile::enabled()
 {
     static const bool value = strstr(Core.Params, "-npc_cpp_profile") != nullptr;
-    if (value && !g_npc_cpp_profile_logged_enabled.exchange(true, std::memory_order_relaxed))
+    if (value && first_profile_message(g_npc_cpp_profile_logged_enabled))
     {
         Msg("* npc_cpp_profile debug enabled params=%s", Core.Params ? Core.Params : "<null>");
     }
@@ -923,7 +930,7 @@ void npc_cpp_profile::add(const ENpcCppProfileStage stage, const u64 qpc_delta)
         alife_peak_record(stage, qpc_delta, 1);
     const unsigned long long add_calls = g_npc_cpp_profile_total_add_calls.fetch_add(1, std::memory_order_relaxed) + 1;
 
-    if (!g_npc_cpp_profile_logged_first_add.exchange(true, std::memory_order_relaxed))
+    if (first_profile_message(g_npc_cpp_profile_logged_first_add))
     {
         Msg("* npc_cpp_profile debug first_add stage=%s qpc=%llu now=%u",
             g_npc_cpp_profile_stage_names[to_index(stage)],
@@ -955,7 +962,7 @@ void npc_cpp_profile::add_many(const ENpcCppProfileStage stage, const u64 total_
     const unsigned long long before = g_npc_cpp_profile_total_add_calls.fetch_add(calls, std::memory_order_relaxed);
     const unsigned long long after = before + calls;
 
-    if (!g_npc_cpp_profile_logged_first_add.exchange(true, std::memory_order_relaxed))
+    if (first_profile_message(g_npc_cpp_profile_logged_first_add))
     {
         Msg("* npc_cpp_profile debug first_add stage=%s qpc=%llu now=%u",
             g_npc_cpp_profile_stage_names[to_index(stage)], static_cast<unsigned long long>(max_qpc),

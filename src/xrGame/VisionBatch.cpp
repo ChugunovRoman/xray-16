@@ -3,10 +3,8 @@
 #include "CustomMonster.h"
 
 #include "xrCDB/xr_area.h"
-#include "xrCDB/xrXRC.h"
-#include "xrCDB/ISpatial.h"
+#include "xrCDB/xrCDB.h"
 #include "xrEngine/IGame_Level.h"
-#include "xrEngine/IGame_Persistent.h"
 #include "xrMaterialSystem/GameMtlLib.h"
 
 #include "xrCore/Threading/ParallelFor.hpp"
@@ -75,44 +73,36 @@ void VisionBatch::AbortEntry()
 namespace
 {
 
-thread_local xrXRC g_vision_batch_xrc("vision batch");
-
-inline float get_static_mtl_transp(const CDB::TRI& T)
+struct VisionTrace
 {
-    return GMLib.GetMaterialByIdx(T.material)->fVisTransparencyFactor;
+    VisionBatchRay& ray;
+    const CDB::MODEL& model;
+};
+
+bool vision_hit(void* context, u32 id, float)
+{
+    auto& trace = *static_cast<VisionTrace*>(context);
+    const CDB::TRI& tri = trace.model.get_tris()[id];
+    const float transparency = GMLib.GetMaterialByIdx(tri.material)->fVisTransparencyFactor;
+    trace.ray.accumulated_vis *= transparency;
+
+    // Stop only on the same material as the old loop, never on a small accumulated product.
+    if (!fis_zero(transparency))
+        return true;
+
+    trace.ray.static_hit_opaque = true;
+    trace.ray.blocking_element = static_cast<int>(id);
+    const Fvector* verts = trace.model.get_verts();
+    for (u32 i = 0; i < 3; ++i)
+        trace.ray.blocking_verts[i].set(verts[tri.verts[i]]);
+    return false;
 }
 
-// Cached pointers for the duration of ExecuteParallel — prevents dangling access
-// if level unloads or static model rebuilds mid-batch on another thread.
-CDB::MODEL* g_cached_static_model = nullptr;
-CDB::TRI*   g_cached_static_tris  = nullptr;
-Fvector*    g_cached_static_verts  = nullptr;
-
-void execute_one_ray(VisionBatchRay& ray)
+void execute_one_ray(VisionBatchRay& ray, const CDB::MODEL& model)
 {
-    CDB::TRI* tris = g_cached_static_tris;
-    Fvector* verts = g_cached_static_verts;
-    g_vision_batch_xrc.ray_query(CDB::OPT_CULL, g_cached_static_model,
-        ray.start, ray.dir, ray.range);
-
-    float vis = 1.f;
-    for (int i = 0; i < g_vision_batch_xrc.r_count(); ++i)
-    {
-        const CDB::RESULT& R = g_vision_batch_xrc.r_begin()[i];
-        const float mtl_vis = get_static_mtl_transp(tris[R.id]);
-        vis *= mtl_vis;
-
-        if (fis_zero(mtl_vis))
-        {
-            ray.static_hit_opaque = true;
-            ray.blocking_element = static_cast<int>(R.id);
-            ray.blocking_verts[0].set(verts[tris[R.id].verts[0]]);
-            ray.blocking_verts[1].set(verts[tris[R.id].verts[1]]);
-            ray.blocking_verts[2].set(verts[tris[R.id].verts[2]]);
-            break;
-        }
-    }
-    ray.accumulated_vis = vis;
+    VisionTrace trace{ ray, model };
+    ray.accumulated_vis = 1.f;
+    CDB::detail::visit_ray_culled(model, ray.start, ray.dir, ray.range, vision_hit, &trace);
 }
 
 } // namespace
@@ -122,29 +112,20 @@ void VisionBatch::ExecuteParallel()
     if (m_rays.empty())
         return;
 
-    // Cache static model pointers before parallel execution to prevent dangling access
-    // if level unloads or static model rebuilds on another thread mid-batch.
-    g_cached_static_model = g_pGameLevel->ObjectSpace.GetStaticModel();
-    g_cached_static_tris  = g_pGameLevel->ObjectSpace.GetStaticTris();
-    g_cached_static_verts  = g_pGameLevel->ObjectSpace.GetStaticVerts();
-
+    const CDB::MODEL& model = *g_pGameLevel->ObjectSpace.GetStaticModel();
     if (TaskScheduler && static_cast<int>(m_rays.size()) >= npc_perf_vision_parallel_batch_min_rays)
     {
         PERF_INC(vision_parallel);
         xr_parallel_for(TaskRange(size_t(0), m_rays.size()),
-            [this](const TaskRange<size_t>& range) {
+            [this, &model](const TaskRange<size_t>& range) {
                 for (size_t i = range.begin(); i != range.end(); ++i)
-                    execute_one_ray(m_rays[i]);
+                    execute_one_ray(m_rays[i], model);
             });
     }
     else
     {
         PERF_INC(vision_serial);
         for (size_t i = 0; i < m_rays.size(); ++i)
-            execute_one_ray(m_rays[i]);
+            execute_one_ray(m_rays[i], model);
     }
-
-    g_cached_static_model = nullptr;
-    g_cached_static_tris  = nullptr;
-    g_cached_static_verts  = nullptr;
 }

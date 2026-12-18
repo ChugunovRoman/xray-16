@@ -737,7 +737,8 @@ void CScriptEntity::sound_callback(
         return;
 
     // Queued when the Lua slot is set, or when the engine sends npc_on_hear_callback and it has subscribers.
-    if (!this->object().callback(GameObject::eSound) && !gw::addons::objevents::WantsHear())
+    // Most listeners only use the event bus. Avoid touching the Lua callback map in that case.
+    if (!gw::addons::objevents::WantsHear() && !this->object().callback(GameObject::eSound))
         return;
 
     // B5: the callbacks of this NPC always run in the next CLevel::OnGameLogicFrame, not in its UpdateCL
@@ -747,9 +748,10 @@ void CScriptEntity::sound_callback(
         s_sound_callback_queue.push_back(this->object().ID()); // `object` here is the source of the sound
     }
 
+    const u16 source_id = object->ID();
     for (CSavedSound& saved_sound : m_saved_sounds)
     {
-        if (saved_sound.m_game_object_id != object->ID() || saved_sound.m_sound_type != sound_type)
+        if (saved_sound.m_game_object_id != source_id || saved_sound.m_sound_type != sound_type)
             continue;
 
         saved_sound.m_position = position;
@@ -760,7 +762,7 @@ void CScriptEntity::sound_callback(
     if (m_saved_sounds.size() >= SCRIPT_ENTITY_SAVED_SOUND_LIMIT)
         m_saved_sounds.erase(m_saved_sounds.begin());
 
-    m_saved_sounds.push_back(CSavedSound(object->ID(), sound_type, position, sound_power));
+    m_saved_sounds.emplace_back(source_id, sound_type, position, sound_power);
 }
 
 CEntity* CScriptEntity::GetCurrentEnemy() { return (0); }
@@ -775,18 +777,27 @@ void CScriptEntity::process_sound_callbacks()
     const size_t processed_count = _min(m_saved_sounds.size(), SCRIPT_ENTITY_SOUND_CALLBACKS_PER_UPDATE);
     {
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::ScriptEntitySoundCallbackDispatch);
+        CGameObject& listener = object();
+        // The map node is stable. Either handler can set or clear its functor between two sounds.
+        auto& on_sound = listener.callback(GameObject::eSound);
         for (size_t i = 0; i < processed_count; ++i)
         {
-            const CSavedSound& saved_sound = m_saved_sounds[i];
+            if (on_sound)
             {
-                // calls = the sounds handed to Lua (the callback of the binder: xr_motivator hear_callback)
+                PERF_INC(npc_sound_lua_called);
                 NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::ScriptEntitySoundLuaCallback);
-                object().callback(GameObject::eSound)(object().lua_game_object(), saved_sound.m_game_object_id,
-                    saved_sound.m_sound_type, saved_sound.m_position, saved_sound.m_sound_power);
+                const CSavedSound& saved_sound = m_saved_sounds[i];
+                on_sound(listener.lua_game_object(), saved_sound.m_game_object_id, saved_sound.m_sound_type,
+                    saved_sound.m_position, saved_sound.m_sound_power);
             }
+            else
+                PERF_INC(npc_sound_lua_empty);
+
+            // Lua may have queued another sound and reallocated the vector. The bus runs even without Lua.
             {
                 NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::ScriptEntitySoundPluginEvent);
-                gw::addons::objevents::ObjectHear(&object(), saved_sound.m_game_object_id, saved_sound.m_sound_type,
+                const CSavedSound& saved_sound = m_saved_sounds[i];
+                gw::addons::objevents::ObjectHear(&listener, saved_sound.m_game_object_id, saved_sound.m_sound_type,
                     saved_sound.m_position, saved_sound.m_sound_power);
             }
         }

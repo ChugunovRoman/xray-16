@@ -66,7 +66,8 @@ private:
 
     // background = on the "Sound prefetch" thread (50j): pname is set already, the sound/source/load_* timers (waits of
     // the callers) are not counted
-    bool LoadWave(pcstr name, bool background = false);
+    friend class CSoundRender_Core;
+    bool LoadWave(pcstr name, bool background = false, bool speculative = false);
     bool resolve_path(pcstr name, string_path& fn); // load(): fname, the .ogg of $level$ or $game_sounds$; false = none
     void ensure_ready_slow() const;
     bool should_cache_pcm() const; // B-1: short enough to fully cache (and caching enabled)?

@@ -2,6 +2,7 @@
 #include "ISpatial.h"
 #include "xrCore/_fbox.h"
 #include "xrCore/FTimer.h"
+#include <cstring>
 
 #if defined(XR_ARCHITECTURE_X86) || defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_E2K) || defined(XR_ARCHITECTURE_PPC64)
 #include <xmmintrin.h>
@@ -40,56 +41,53 @@ class box_walker
 {
 public:
     u32 mask;
-    Fvector center;
-    Fvector size;
-    Fvector bmin;
-    Fvector bmax;
-    Fbox box;
+    __m128 bmin, bmax;
+
+    // Keep the original center +/- radius operations, including rounding at
+    // touching faces. The fourth lane holds the radius and is never tested.
+    ICF bool intersects(__m128 center, __m128 radius) const
+    {
+        const __m128 before = _mm_cmplt_ps(_mm_add_ps(center, radius), bmin);
+        const __m128 after = _mm_cmplt_ps(bmax, _mm_sub_ps(center, radius));
+        return (_mm_movemask_ps(_mm_or_ps(before, after)) & 7) == 0;
+    }
     xr_vector<ISpatial*>* out;
 
 public:
     box_walker(xr_vector<ISpatial*>* _out, u32 _mask, const Fvector& _center, const Fvector& _size)
     {
         mask = _mask;
-        center = _center;
-        size = _size;
-        box.setb(center, size);
+        Fbox box;
+        box.setb(_center, _size);
+        Fvector center;
         box.getcenter(center);
-        bmin.set(center.x - size.x, center.y - size.y, center.z - size.z);
-        bmax.set(center.x + size.x, center.y + size.y, center.z + size.z);
+        const __m128 c = _mm_set_ps(0.f, center.z, center.y, center.x);
+        const __m128 r = _mm_set_ps(0.f, _size.z, _size.y, _size.x);
+        bmin = _mm_sub_ps(c, r);
+        bmax = _mm_add_ps(c, r);
         out = _out;
     }
 
     void walk(ISpatial_NODE* N, Fvector& n_C, float n_R)
     {
         // node AABB
-        const float n_vR = 2 * n_R;
-        Fvector node_min, node_max;
-        node_min.set(n_C.x - n_vR, n_C.y - n_vR, n_C.z - n_vR);
-        node_max.set(n_C.x + n_vR, n_C.y + n_vR, n_C.z + n_vR);
-        if (!aabb_intersect_sse(bmin, bmax, node_min, node_max))
+        if (!intersects(_mm_set_ps(0.f, n_C.z, n_C.y, n_C.x), _mm_set1_ps(2 * n_R)))
             return;
 
         // test items
-        for (auto& it : N->items)
+        for (size_t i = 0; i < N->items.size(); ++i)
         {
-            ISpatial* S = it;
-            // 46-engine-core-render-audit.md: one virtual call per item instead of three - GetSpatialData() goes through
-            // the virtual base ISpatial (a this-adjusting thunk) and the compiler cannot merge the calls. Its only
-            // implementation (SpatialBase, final) returns its own member: the same fields are read in the same order.
-            SpatialData& sd = S->GetSpatialData();
+            SpatialData& sd = N->itemData(i);
             if (0 == (sd.type & mask))
                 continue;
 
-            Fvector& sC = sd.sphere.P;
-            float sR = sd.sphere.R;
-            Fvector obj_min, obj_max;
-            obj_min.set(sC.x - sR, sC.y - sR, sC.z - sR);
-            obj_max.set(sC.x + sR, sC.y + sR, sC.z + sR);
-            if (!aabb_intersect_sse(bmin, bmax, obj_min, obj_max))
+            static_assert(sizeof(Fsphere) == sizeof(__m128) && offsetof(Fsphere, R) == 3 * sizeof(float));
+            __m128 sphere;
+            std::memcpy(&sphere, &sd.sphere, sizeof(sphere));
+            if (!intersects(sphere, _mm_shuffle_ps(sphere, sphere, _MM_SHUFFLE(3, 3, 3, 3))))
                 continue;
 
-            out->push_back(S);
+            out->push_back(N->items[i]);
             if constexpr (b_first)
                 return;
         }
@@ -144,10 +142,9 @@ public:
             return;
 
         // test items using exact sphere-sphere test
-        for (auto& it : N->items)
+        for (size_t i = 0; i < N->items.size(); ++i)
         {
-            ISpatial* S = it;
-            SpatialData& sd = S->GetSpatialData(); // one virtual call per item (see box_walker)
+            SpatialData& sd = N->itemData(i);
             if (0 == (sd.type & mask))
                 continue;
 
@@ -157,7 +154,7 @@ public:
             if (center.distance_to_sqr(sC) > radius_sum * radius_sum)
                 continue;
 
-            out->push_back(S);
+            out->push_back(N->items[i]);
             if constexpr (b_first)
                 return;
         }

@@ -22,6 +22,8 @@
 #include "alife_simulator.h"
 #include "xrEngine/Render.h"
 #include "npc_cpp_profile.h"
+#include "specific_character.h"
+#include "xrSound/SoundRender.h"
 #include <cstring>
 
 #ifdef DEBUG
@@ -402,6 +404,23 @@ CALifeSwitchManager::~CALifeSwitchManager()
     g_alife_sync_memo.clear();
     g_alife_sync_memo_level = GameGraph::_LEVEL_ID(-1);
 }
+
+namespace
+{
+void prefetch_stalker_voice(CSE_Abstract* object)
+{
+    auto* npc = smart_cast<CSE_ALifeHumanStalker*>(object);
+    if (!npc || !npc->m_SpecificCharacter.size() || load_screen_renderer.IsActive() || Device.dwPrecacheFrame)
+        return;
+
+    // Do not call specific_character() or Load(): either could draw a character or a faction voice.
+    // start_load_shared returns false only for an already materialized profile.
+    CSpecificCharacter profile;
+    if (!profile.start_load_shared(npc->m_SpecificCharacter))
+        snd_prefetch_voice(profile.sound_voice_prefix());
+}
+} // namespace
+
 void CALifeSwitchManager::add_online(CSE_ALifeDynamicObject* object, bool update_registries)
 {
     START_PROFILE("ALife/switch/add_online")
@@ -411,6 +430,7 @@ void CALifeSwitchManager::add_online(CSE_ALifeDynamicObject* object, bool update
 
     NET_Packet tNetPacket;
     CSE_Abstract* l_tpAbstract = smart_cast<CSE_Abstract*>(object);
+    prefetch_stalker_voice(l_tpAbstract); // direct spawns can skip the distance margin
     server().entity_Destroy(l_tpAbstract);
     object->s_flags._or(M_SPAWN_UPDATE);
     ClientID clientID;
@@ -783,6 +803,7 @@ void model_prefetch_for_each_visual(CSE_Abstract* object, F&& f)
 
 void model_prefetch_files_of(CSE_Abstract* object, u32 source)
 {
+    prefetch_stalker_voice(object);
     // 50l-weak-cpu-spawn-models.md (plans/optimization_mt): source bit 2 - a creature: on a weak CPU (D3D11) the render
     // also loads its base model in the background once the files are read. Not items: a section with world_material_N
     // registers its texture replacements right before its first model_Create, a base loaded earlier would miss them.

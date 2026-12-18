@@ -45,6 +45,7 @@
 #include "xrScriptEngine/script_engine.hpp"
 #include "ai_stalker_impl.h"
 #include "sound_player.h"
+#include "xrSound/SoundRender.h"
 #include "stalker_sound_data.h"
 #include "stalker_sound_data_visitor.h"
 #include "ai_stalker_space.h"
@@ -289,7 +290,13 @@ void CAI_Stalker::reinit()
     //загрузка спецевической звуковой схемы для сталкера согласно m_SpecificCharacter
     sound().sound_prefix(SpecificCharacter().sound_voice_prefix());
 
-    LoadSounds(cNameSect().c_str());
+    // A client-only or newly selected profile may not have had an ALife hint.
+    if (!load_screen_renderer.IsActive() && !Device.dwPrecacheFrame)
+        snd_prefetch_voice(sound().sound_prefix().c_str());
+    {
+        PERF_SCOPE(spawn_stalker_load_sounds);
+        LoadSounds(cNameSect().c_str());
+    }
 
     m_pPhysics_support->in_Init();
 
@@ -644,6 +651,10 @@ void CAI_Stalker::Die(IGameObject* who)
 {
     NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerDie);
 #if XR_PERF_METRICS
+    if (m_first_phase == FirstUpdatePhase::WaitingForUpdate)
+        PERF_INC(stk_first_died);
+    m_first_phase = FirstUpdatePhase::Inactive;
+    m_first_cl_pending = false;
     // 30-game-events.md: death/stalker_pre - everything here before inherited::Die
     const u64 perf_pre_t0 = xray::perf::g_perf_metrics_active ? xray::perf::Ticks() : 0;
 #endif
@@ -848,6 +859,13 @@ bool CAI_Stalker::net_Spawn(CSE_Abstract* DC)
         on_visual_swapped(true);
     }
 
+#if XR_PERF_METRICS
+    m_first_spawn_ms = Device.dwTimeGlobal;
+    m_first_cl_pending = g_Alive() && !getDestroy();
+    m_first_phase = m_first_cl_pending ? FirstUpdatePhase::WaitingForUpdate : FirstUpdatePhase::Inactive;
+    if (m_first_cl_pending)
+        PERF_INC(stk_first_ready);
+#endif
     return (true);
 }
 
@@ -856,6 +874,12 @@ void CAI_Stalker::net_Destroy()
     // 37-destroy-relcase-smooth.md: net_Destroy of a stalker (~54 us an object in the offline wave, objects/net_destroy/*)
     ZoneScopedN("stalker_net_Destroy");
     PERF_SCOPE(stalker_net_destroy);
+#if XR_PERF_METRICS
+    if (m_first_phase == FirstUpdatePhase::WaitingForUpdate)
+        PERF_INC(stk_first_left);
+    m_first_phase = FirstUpdatePhase::Inactive;
+    m_first_cl_pending = false;
+#endif
     m_net_spawn_complete = false; // ChangeVisual from now on: the model only, nothing is rebuilt for a leaving object
     inherited::net_Destroy();
     {
@@ -1689,6 +1713,17 @@ void CAI_Stalker::UpdateCL()
     }
     if (lod_skip)
         return;
+#if XR_PERF_METRICS
+    if (m_first_cl_pending && g_Alive() && !getDestroy())
+    {
+        m_first_cl_pending = false;
+        const u32 wait = Device.dwTimeGlobal - m_first_spawn_ms;
+        PERF_INC(stk_first_cl_n);
+        PERF_ADD(stk_first_cl_ms, wait);
+        if (xray::perf::g_perf_metrics_active)
+            xray::perf::UpdateMax(xray::perf::Metric::stk_first_cl_max_ms, wait);
+    }
+#endif
     NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerUpdateCL);
     PERF_SCOPE_IF(!g_Alive(), stk_ucl_dead);
     {
@@ -1757,8 +1792,9 @@ void CAI_Stalker::UpdateCL()
             }
         }
 
-        if ((movement().speed(character_physics_support()->movement()) > EPS_L) &&
-            (eMovementTypeStand != movement().movement_type()) && (eMentalStateDanger == movement().mental_state()))
+        // Check the movement state before fetching the physics controller and its velocity.
+        if (movement().movement_type() != eMovementTypeStand && movement().mental_state() == eMentalStateDanger &&
+            movement().speed(character_physics_support()->movement()) > EPS_L)
         {
             ZoneScopedN("ucl_stalker_danger_movement_sound");
             PERF_SCOPE(stk_ucl_danger_sound);
@@ -1881,11 +1917,60 @@ float CAI_Stalker::memory_collect_budget_multiplier() const
     }
 }
 
+#if XR_PERF_METRICS
+void CAI_Stalker::sample_first_update_wait() const
+{
+    // Called for living stalkers by the existing level scan, including those never scheduled.
+    if (m_first_phase == FirstUpdatePhase::WaitingForUpdate)
+    {
+        PERF_INC(stk_first_pending);
+        xray::perf::UpdateMax(xray::perf::Metric::stk_first_oldest_ms, Device.dwTimeGlobal - m_first_spawn_ms);
+    }
+    else if (m_first_phase == FirstUpdatePhase::WaitingForDecision)
+        PERF_INC(stk_first_after_update);
+}
+
+void CAI_Stalker::record_first_decision(bool scripted)
+{
+    // Entry into the live AI branch, not necessarily a change of action or the start of motion.
+    m_first_phase = FirstUpdatePhase::Inactive;
+    const u32 wait = Device.dwTimeGlobal - m_first_spawn_ms;
+    if (scripted)
+        PERF_INC(stk_first_script);
+    else
+        PERF_INC(stk_first_think);
+    PERF_ADD(stk_first_decision_ms, wait);
+    if (xray::perf::g_perf_metrics_active)
+        xray::perf::UpdateMax(xray::perf::Metric::stk_first_decision_max_ms, wait);
+}
+#endif
+
 void CAI_Stalker::shedule_Update(u32 DT)
 {
     ZoneScopedN("sh_CAI_Stalker");
     ZoneTextF("%s", cName().c_str());
     NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerScheduleUpdate);
+#if XR_PERF_METRICS
+    const bool first_update = m_first_phase == FirstUpdatePhase::WaitingForUpdate && g_Alive() && !getDestroy();
+    PERF_SCOPE_IF(first_update, stk_first_update_cost);
+    if (first_update)
+    {
+        m_first_phase = FirstUpdatePhase::WaitingForDecision;
+        if (xray::perf::g_perf_metrics_active)
+        {
+            // The scheduler clamps DT. Use the same unclamped clock as alive_period_ms.
+            const u32 wait = Device.dwTimeGlobal - m_first_spawn_ms;
+            PERF_INC(stk_first_update_n);
+            PERF_ADD(stk_first_update_ms, wait);
+            xray::perf::UpdateMax(xray::perf::Metric::stk_first_update_max_ms, wait);
+            using M = xray::perf::Metric;
+            static_assert(u32(M::stk_first_ge60000) == u32(M::stk_first_lt250) + 6);
+            const u32 bucket = (wait >= 250) + (wait >= 1000) + (wait >= 5000) + (wait >= 15000) +
+                (wait >= 30000) + (wait >= 60000);
+            xray::perf::AddHist(M::stk_first_lt250, bucket);
+        }
+    }
+#endif
     // 22-game-thread.md, step 1: the whole update of a corpse (stalker/shed/dead counts them)
     PERF_SCOPE_IF(!g_Alive(), stk_shed_dead_total);
     START_PROFILE("stalker")
@@ -2101,6 +2186,10 @@ void CAI_Stalker::shedule_Update(u32 DT)
             START_PROFILE("stalker/schedule_update/script_control")
             NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerScheduleScriptControl);
             PERF_SCOPE(stk_shed_script_control);
+#if XR_PERF_METRICS
+            if (m_first_phase == FirstUpdatePhase::WaitingForDecision)
+                record_first_decision(true);
+#endif
             ProcessScripts();
             m_dwLastUpdateTime = Device.dwTimeGlobal;
             STOP_PROFILE
@@ -2116,6 +2205,10 @@ void CAI_Stalker::shedule_Update(u32 DT)
                 {
                     NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerScheduleThinkApply);
                     PERF_SCOPE(stk_shed_think);
+#if XR_PERF_METRICS
+                    if (m_first_phase == FirstUpdatePhase::WaitingForDecision)
+                        record_first_decision(false);
+#endif
                     Think();
                 }
                 m_dwLastUpdateTime = Device.dwTimeGlobal;

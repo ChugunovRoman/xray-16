@@ -193,7 +193,11 @@ public:
 };
 
 //////////////////////////////////////////////////////////////////////////
-// class ISpatial_NODE;
+namespace Spatial
+{
+template <bool, bool, bool> class alignas(16) ray_walker;
+}
+
 class ISpatial_NODE
 {
 public:
@@ -211,6 +215,23 @@ public:
                   uintptr_t(children[2]) | uintptr_t(children[3]) |
                   uintptr_t(children[4]) | uintptr_t(children[5]) |
                   uintptr_t(children[6]) | uintptr_t(children[7]));
+    }
+
+private:
+    template <bool> friend class box_walker;
+    template <bool> friend class sphere_walker;
+    template <bool, bool, bool> friend class Spatial::ray_walker;
+    friend class frustum_walker;
+
+    // Parallel to items, maintained under the same DB write lock. SpatialBase
+    // owns this member for its entire lifetime. Only its address is cached:
+    // moving inside a node or changing the type mask needs no invalidation.
+    xr_vector<SpatialData*> item_data;
+
+    SpatialData& itemData(size_t index) const
+    {
+        VERIFY(item_data.size() == items.size() && item_data[index] == &items[index]->GetSpatialData());
+        return *item_data[index];
     }
 };
 

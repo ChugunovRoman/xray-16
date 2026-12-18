@@ -168,13 +168,16 @@ void ISpatial_NODE::_init(ISpatial_NODE* _parent)
     children[0] = children[1] = children[2] = children[3] = children[4] = children[5] = children[6] = children[7] =
         NULL;
     items.clear();
+    item_data.clear();
 }
 
 void ISpatial_NODE::_insert(ISpatial* S)
 {
-    S->GetSpatialData().node_ptr = this;
+    SpatialData& data = S->GetSpatialData();
+    data.node_ptr = this;
     items.push_back(S);
-    S->GetSpatialData().space->Stats.ObjectCount++;
+    item_data.push_back(&data);
+    data.space->Stats.ObjectCount++;
 }
 
 void ISpatial_NODE::_remove(ISpatial* S)
@@ -189,6 +192,8 @@ void ISpatial_NODE::_remove(ISpatial* S)
         Msg("! ISpatial_NODE::_remove: item is not in its node (double remove?), skipped");
         return;
     }
+    VERIFY(item_data.size() == items.size() && item_data[it - items.begin()] == &S->GetSpatialData());
+    item_data.erase(item_data.begin() + (it - items.begin()));
     items.erase(it);
     S->GetSpatialData().space->Stats.ObjectCount--;
 }

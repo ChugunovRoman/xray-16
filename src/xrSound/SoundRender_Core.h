@@ -97,6 +97,8 @@ protected:
     void prefetch_after_cold_load(const CSoundRender_Source& source);
     void prefetch_thread_proc();
     void prefetch_run(const PrefetchJob& job);
+    void prefetch_read_voice(const xr_string& id, const xr_string& path);
+    bool prefetch_take_voice(pcstr id, CSoundRender_Source& source);
 
     // plans/optimization_mt/50j-slow-disk-async-sound.md: the deferred sources (a slow disk) are read on the same
     // thread, before the folders: the urgent ones (a play waits) first, then the others in order of creation
@@ -152,6 +154,7 @@ public:
 
     void refresh_sources() override;
     void prefetch_stop() override;
+    void prefetch_voice(pcstr prefix);
     void prefetch_sources(pcstr folder) override;
     void memory_stats(size_t& sources, size_t& pcm_cached_bytes) override; // 50c-commit-growth-analysis.md
     SoundSourceState source_state(const CSound& S, bool urgent) override; // 50j-slow-disk-async-sound.md

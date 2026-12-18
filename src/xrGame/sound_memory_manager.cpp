@@ -89,7 +89,12 @@ IC void CSoundMemoryManager::update_sound_threshold()
     VERIFY(m_sound_decrease_quant);
     // t = std::max(t*f^((tc - tl)/tq),min_threshold)
 
-    const float exponent = std::exp(float(Device.dwTimeGlobal - m_last_sound_time) / float(m_sound_decrease_quant) * std::log(m_decrease_factor));
+    // Deliveries to one listener often share a timestamp. Only the time decay is unity then.
+    // Keep the per-sound multiplier and clamp, including for repeated shots in the same frame.
+    const u32 elapsed = Device.dwTimeGlobal - m_last_sound_time;
+    const float exponent = !elapsed && m_sound_decrease_quant && m_decrease_factor > 0.f && std::isfinite(m_decrease_factor)
+        ? 1.f
+        : std::exp(float(elapsed) / float(m_sound_decrease_quant) * std::log(m_decrease_factor));
 
     m_sound_threshold = std::max(m_self_sound_factor * m_sound_threshold * exponent, m_min_sound_threshold);
 
@@ -197,20 +202,9 @@ void CSoundMemoryManager::feel_sound_new(
                 m_object->memory().hit().add(_entity_alive);
             }
         }
-        if (!m_stalker || !m_stalker->memory().enemy().selected())
+        // A selected enemy suppresses only sounds with no source object.
+        if (object || !m_stalker || !m_stalker->memory().enemy().selected())
             add(object, sound_type, position, sound_power);
-        else
-        {
-            if (object)
-            {
-                //				bool		is_shooting = is_sound_type(sound_type,SOUND_TYPE_WEAPON_SHOOTING);
-                //				bool		is_colliding = is_sound_type(sound_type,SOUND_TYPE_WORLD_OBJECT_COLLIDING);
-                //				bool		very_close = m_stalker->Position().distance_to_sqr(object->Position()) <=
-                // COMBAT_SOUND_PERCEIVE_RADIUS_SQR;
-                //				if (is_shooting || is_colliding || very_close)
-                add(object, sound_type, position, sound_power);
-            }
-        }
     }
     else
     {

@@ -62,10 +62,23 @@ using serialize_callback = void(IWriter& writer);
 using deserialize_callback = bool(IReader& reader);
 using remapping_materials_callback = void(TRI* T, u32 Tcnt, xr_map<u16, shared_str>& gameMtls);
 
+class MODEL;
+namespace detail
+{
+// Internal to xrCDB and xrGame. OPT_CULL traversal order, not distance order. On false, either stop
+// immediately or clip subsequent traversal to this hit (previously reported hits may be farther away).
+enum class RayLimit { Stop, Clip };
+using ray_hit_callback = bool(void* context, u32 id, float range);
+XRCDB_API void visit_ray_culled(const MODEL& model, const Fvector& start, const Fvector& dir, float range,
+    ray_hit_callback* on_hit, void* context, RayLimit limit = RayLimit::Stop);
+}
+
 // Model definition
 class XRCDB_API MODEL : Noncopyable
 {
     friend class COLLIDER;
+    friend void detail::visit_ray_culled(const MODEL&, const Fvector&, const Fvector&, float,
+        detail::ray_hit_callback*, void*, detail::RayLimit);
 
     enum : u32
     {

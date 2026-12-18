@@ -1722,10 +1722,10 @@ bool CWeapon::TrySkipHiddenUpdateCL()
     if (!IsGameTypeSingle())
         return false;
 
+    if (GetState() != eHidden || GetNextState() != eHidden)
+        return false;
     IGameObject* parent = H_Parent();
     if (!parent || parent == Level().CurrentEntity() || parent == Level().CurrentViewEntity() || ParentIsActor())
-        return false;
-    if (GetState() != eHidden || GetNextState() != eHidden)
         return false;
     if (!NpcUpdateCLNothingInFlight())
         return false;
@@ -1774,14 +1774,14 @@ bool CWeapon::TrySkipDeadOwnerUpdateCL()
 {
     if (!IsGameTypeSingle())
         return false;
+    const u32 state = GetState();
+    if ((state != eIdle && state != eHidden) || GetNextState() != state || fShotTimeCounter > 0.f)
+        return false;
     IGameObject* parent = H_Parent();
     if (!parent || parent == Level().CurrentEntity() || parent == Level().CurrentViewEntity() || ParentIsActor())
         return false;
     const CEntityAlive* owner = parent->cast_entity_alive();
     if (!owner || owner->g_Alive())
-        return false;
-    const u32 state = GetState();
-    if ((state != eIdle && state != eHidden) || GetNextState() != state || fShotTimeCounter > 0.f)
         return false;
     if (!NpcUpdateCLNothingInFlight())
         return false;

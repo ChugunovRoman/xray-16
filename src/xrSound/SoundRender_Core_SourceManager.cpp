@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <system_error>
 #include <unordered_set>
 
@@ -144,6 +145,9 @@ struct CSoundRender_Core::SourcePrefetch
     std::mutex mutex; // queue, queued, warmed, thread, sources, urgent
     std::condition_variable cv;
     std::deque<PrefetchJob> queue;
+    std::unordered_set<xr_string> voice_folders;
+    std::deque<std::pair<xr_string, xr_string>> voice_jobs; // normalized source id + VFS path
+    xr_unordered_map<xr_string, std::optional<CSoundRender_Source>> voices; // empty value while pending
     // 50j: the deferred sources to read (in s_sources, alive until _clear, which stops the thread first). A source may
     // be in both (urgent later): the second time it is not pending any more and is skipped.
     std::deque<CSoundRender_Source*> sources;
@@ -187,19 +191,21 @@ CSoundRender_Source* CSoundRender_Core::i_create_source(pcstr name, bool deferre
 
     // Load a _new one
     CSoundRender_Source source;
-    bool loaded;
+    const bool prepared = prefetch_take_voice(id, source);
+    if (!prepared)
     {
-        // spawn stage 0 (plans/spawn_optimization/SPEC.md): a new source - LoadWave + PCM cache of a short sound
+        // A synchronous miss. PCM caching still happens later, on demand.
         ZoneScopedN("snd_source_load");
         ZoneText(id, xr_strlen(id));
         PERF_SCOPE(snd_source_load);
         PERF_SCOPE_IF(xray::perf::TlGameEvent() != 0, ge_cold_sound_load); // 30-game-events.md
         GW_FRAME_EVENT_IF(xray::perf::CurrentThreadKind() != xray::perf::ThreadKind::Worker, SoundCold); // 50n: the frame spike report
-        loaded = source.load(id);
+        if (!source.load(id))
+            return nullptr;
     }
-    if (loaded)
     {
-        prefetch_after_cold_load(source); // 34-sound-cold-load.md: counters, read its folder ahead
+        if (!prepared)
+            prefetch_after_cold_load(source); // 34-sound-cold-load.md: counters, read its folder ahead
 
         ScopeLock scope(&s_sources_lock);
         // Two threads may load the same id at once (main and the Game thread): the first one in keeps its source, a
@@ -212,8 +218,6 @@ CSoundRender_Source* CSoundRender_Core::i_create_source(pcstr name, bool deferre
             PERF_INC(snd_source_load_dup);
         return it->second;
     }
-
-    return nullptr;
 }
 
 void CSoundRender_Core::i_destroy_source(CSoundRender_Source* S)
@@ -445,6 +449,9 @@ void CSoundRender_Core::prefetch_shutdown()
         std::lock_guard<std::mutex> lk(P.mutex);
         P.stop.store(true, std::memory_order_relaxed);
         P.queue.clear();
+        P.voice_jobs.clear();
+        P.voices.clear();
+        P.voice_folders.clear();
         P.queued.clear();
         // 50j: the deferred sources not read stay pending - _clear frees them, refresh_sources reads them itself, a
         // later caller that needs one reads it (ensure_ready) or queues it as urgent again
@@ -468,6 +475,125 @@ void CSoundRender_Core::prefetch_destroy()
 {
     prefetch_shutdown();
     xr_delete(m_prefetch);
+}
+
+// A hint about an already selected voice, never a request to play or to create a deferred source.
+// Keep the slow-disk queue and its priority policy independent of speculative reads.
+void snd_prefetch_voice(pcstr prefix)
+{
+    if (SoundRender && SoundRender->bPresent && prefix && *prefix && !xray::io::BackgroundIoSingle())
+        SoundRender->prefetch_voice(prefix);
+}
+
+void CSoundRender_Core::prefetch_voice(pcstr prefix)
+{
+    const size_t length = xr_strlen(prefix);
+    if (!m_prefetch || !length || length >= sizeof(string256) || (prefix[length - 1] != '\\' && prefix[length - 1] != '/') ||
+        strpbrk(prefix, "*?:") || strstr(prefix, ".."))
+        return;
+
+    SourcePrefetch& P = *m_prefetch;
+    const xr_string folder = prefetch_key(prefix);
+    {
+        std::lock_guard<std::mutex> lk(P.mutex);
+        if (P.stop.load(std::memory_order_relaxed) || !P.voice_folders.insert(folder).second)
+            return;
+    }
+
+    PERF_SCOPE(snd_voice_queue_time);
+    // Enumerate the mounted VFS on the requesting thread, just once per voice. Never resolve a
+    // level alias on the worker. A level-specific override is checked at the actual create.
+    string_path dir;
+    FS.update_path(dir, "$game_sounds$", prefix);
+    FS_FileSet files;
+    FS.file_list(files, dir, FS_ListFiles, "*.ogg");
+    if (files.empty() || files.size() > 2048)
+        return; // a root containing many voices is not a voice pack
+
+    size_t queued = 0;
+    {
+        ScopeLock sources(&s_sources_lock);
+        std::lock_guard<std::mutex> lk(P.mutex);
+        if (P.stop.load(std::memory_order_relaxed) || !P.voice_folders.count(folder))
+            return;
+        for (const auto& file : files)
+        {
+            if (P.voices.size() >= 32768)
+                break;
+            if (file.name.size() <= 4 || length + file.name.size() >= sizeof(string256) ||
+                file.size <= 0 || static_cast<u64>(file.size) > kPrefetchMaxFileBytes)
+                continue;
+            const xr_string id = prefetch_key(folder + file.name.substr(0, file.name.size() - 4));
+            if (s_sources.count(id) || !P.voices.try_emplace(id).second)
+                continue;
+            P.voice_jobs.emplace_back(id, xr_string(dir) + file.name);
+            ++queued;
+        }
+        if (!queued)
+            return;
+        if (!P.thread.joinable())
+            P.thread = Threading::RunThread("Sound prefetch", &CSoundRender_Core::prefetch_thread_proc, this);
+    }
+    PERF_ADD(snd_voice_queued, queued);
+    P.cv.notify_one();
+}
+
+void CSoundRender_Core::prefetch_read_voice(const xr_string& id, const xr_string& path)
+{
+    // Private until complete. The worker must not acquire s_sources_lock: shutdown joins it under that lock.
+    CSoundRender_Source source;
+    source.pname = path.c_str(); // LoadWave opens pname. Background readers always supply it up front.
+    bool ok;
+    {
+        PERF_SCOPE(snd_voice_read);
+        ok = source.LoadWave(source.path_name(), true, true);
+    }
+    SourcePrefetch& P = *m_prefetch;
+    std::lock_guard<std::mutex> lk(P.mutex);
+    const auto it = P.voices.find(id);
+    if (it == P.voices.end())
+        return; // cancelled by the synchronous path or by shutdown
+    if (!ok)
+    {
+        PERF_INC(snd_voice_failed);
+        P.voices.erase(it);
+        return;
+    }
+    it->second.emplace(std::move(source));
+}
+
+bool CSoundRender_Core::prefetch_take_voice(pcstr id, CSoundRender_Source& source)
+{
+    if (!m_prefetch)
+        return false;
+    SourcePrefetch& P = *m_prefetch;
+    std::optional<CSoundRender_Source> ready;
+    {
+        std::lock_guard<std::mutex> lk(P.mutex);
+        if (P.voices.empty())
+            return false;
+        const auto it = P.voices.find(prefetch_key(id));
+        if (it == P.voices.end())
+            return false;
+        if (it->second)
+            ready.emplace(std::move(*it->second));
+        P.voices.erase(it); // a queued or in-flight read loses to demand, without waiting
+    }
+    string_path path;
+    if (!ready || !source.resolve_path(id, path) || xr_strcmp(ready->path_name(), path) != 0)
+    {
+        PERF_INC(snd_voice_fallback);
+        return false;
+    }
+
+    // Only the header was prepared. Source identity, playback state and PCM policy are still demand-driven.
+    source.pname = ready->pname;
+    source.m_data_info = ready->m_data_info;
+    source.m_info = ready->m_info;
+    source.dwBytesTotal = ready->dwBytesTotal;
+    source.fTimeTotal = ready->fTimeTotal;
+    PERF_INC(snd_voice_hit);
+    return true;
 }
 
 void CSoundRender_Core::prefetch_sources(pcstr folder)
@@ -567,7 +693,7 @@ void CSoundRender_Core::prefetch_thread_proc()
             std::unique_lock<std::mutex> lk(P.mutex);
             P.cv.wait(lk, [&P] {
                 return P.stop.load(std::memory_order_relaxed) || !P.queue.empty() || !P.urgent.empty() ||
-                    !P.sources.empty();
+                    !P.sources.empty() || !P.voice_jobs.empty();
             });
             if (P.stop.load(std::memory_order_relaxed))
                 return;
@@ -575,6 +701,16 @@ void CSoundRender_Core::prefetch_thread_proc()
             {
                 lk.unlock();
                 prefetch_serve_sources(); // 50j: the deferred sources go before the folders
+                continue;
+            }
+            if (!P.voice_jobs.empty())
+            {
+                auto voice = std::move(P.voice_jobs.front());
+                P.voice_jobs.pop_front();
+                if (!P.voices.count(voice.first))
+                    continue;
+                lk.unlock();
+                prefetch_read_voice(voice.first, voice.second);
                 continue;
             }
             job = std::move(P.queue.front());

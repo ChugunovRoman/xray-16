@@ -200,6 +200,10 @@ public:
     virtual CCustomMonster* cast_custom_monster() { return this; }
     virtual CScriptEntity* cast_script_entity() { return this; }
 
+#if XR_PERF_METRICS
+    void sample_first_update_wait() const;
+#endif
+
     // Performance LOD helpers
     IC EStalkerUpdateLod get_cached_update_lod() const;
     virtual u32 vision_rays_budget() const override;
@@ -261,6 +265,15 @@ private:
     // Device.dwTimeGlobal of the last shedule_Update while alive (22-game-thread.md: the real update period, the DT
     // the scheduler passes is clamped to max(t_max, 1000) ms); 0 = none yet
     u32 m_shed_alive_last_ms{0};
+
+#if XR_PERF_METRICS
+    // Per online lifetime. Time zero is a valid spawn timestamp.
+    enum class FirstUpdatePhase : u8 { Inactive, WaitingForUpdate, WaitingForDecision };
+    FirstUpdatePhase m_first_phase{FirstUpdatePhase::Inactive};
+    bool m_first_cl_pending{};
+    u32 m_first_spawn_ms{};
+    void record_first_decision(bool scripted);
+#endif
 
 public:
     // The friendly-fire pick LOD (22-game-thread.md, step 1): true = update_can_kill_info may keep the last pick

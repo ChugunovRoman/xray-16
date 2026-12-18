@@ -21,6 +21,7 @@
 #include "xrCore/BackgroundIo.h"
 
 #include <atomic>
+#include <charconv>
 
 CSoundPlayer::CSoundPlayer(IGameObject* object)
 {
@@ -327,11 +328,56 @@ bool sound_player_collection_deferred()
 {
     return !load_screen_renderer.IsActive() && Device.dwPrecacheFrame == 0;
 }
+
+// Read the directory from the mounted VFS once per new set, including files in archives and addon layers.
+// Filenames are sorted lexically by the VFS, but sound IDs are positional: bare, 0, 1, ... (gaps allowed).
+bool sound_variants(pcstr base, u32 limit, xr_vector<u32>& numbers)
+{
+    PERF_SCOPE(snd_collection_index);
+    if (limit < 8 || limit > 0x7fffffffu)
+        return false;
+
+    string_path path;
+    FS.update_path(path, "$game_sounds$", base);
+    char* leaf = strrchr(path, _DELIMITER);
+    if (!leaf || !leaf[1])
+        return false;
+    const xr_string stem = leaf + 1;
+    leaf[1] = 0;
+#ifndef XR_PLATFORM_WINDOWS
+    // A case-sensitive FS can resolve a mixed-case name per file, not just per folder.
+    if (strpbrk(base, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+        return false;
+#endif
+
+    FS_FileSet files;
+    if (!FS.file_list(files, path, FS_ListFiles | FS_RootOnly, "*.ogg"))
+        return false;
+
+    for (const auto& file : files)
+    {
+        const auto& name = file.name;
+        if (name.size() <= stem.size() + 4 || name.compare(0, stem.size(), stem) != 0 ||
+            name.compare(name.size() - 4, 4, ".ogg") != 0)
+            continue;
+        pcstr first = name.c_str() + stem.size();
+        pcstr last = name.c_str() + name.size() - 4;
+        if (*first == '0' && first + 1 != last)
+            continue; // "01" is not "%d" for 1
+        u32 value;
+        const auto parsed = std::from_chars(first, last, value);
+        if (parsed.ec == std::errc{} && parsed.ptr == last && value < limit)
+            numbers.push_back(value);
+    }
+    std::sort(numbers.begin(), numbers.end());
+    return true;
+}
 } // namespace
 
 CSoundPlayer::CSoundCollection::CSoundCollection(const CSoundCollectionParams& params)
     : m_last_sound_id(u32(-1))
 {
+    PERF_SCOPE(snd_collection_build);
     GW_FRAME_EVENT(SoundSet); // 50n: the frame spike report (a sound set built: FS lookups + its sources)
     seed(u32(CPU::QPC() & 0xffffffff));
     m_sounds.clear();
@@ -348,11 +394,16 @@ CSoundPlayer::CSoundCollection::CSoundCollection(const CSoundCollectionParams& p
             if (temp)
                 m_sounds.push_back(temp);
         }
-        for (u32 i = 0; i < params.m_max_count; ++i)
+        xr_vector<u32> numbers;
+        const bool indexed = sound_variants(S, params.m_max_count, numbers);
+        if (!indexed)
+            PERF_INC(snd_collection_fallback);
+        const size_t count = indexed ? numbers.size() : params.m_max_count;
+        for (size_t i = 0; i < count; ++i)
         {
             string256 name;
-            xr_sprintf(name, "%s%d", S, i);
-            if (FS.exist(fn, "$game_sounds$", name, ".ogg"))
+            xr_sprintf(name, "%s%d", S, indexed ? numbers[i] : static_cast<u32>(i));
+            if (indexed || FS.exist(fn, "$game_sounds$", name, ".ogg"))
             {
                 ref_sound* temp = add(params.m_type, name, deferred);
                 if (temp)

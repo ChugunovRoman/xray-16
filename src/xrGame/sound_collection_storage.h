@@ -9,6 +9,7 @@
 #pragma once
 
 #include "sound_player.h"
+#include "xrCommon/xr_unordered_map.h"
 
 class CSoundCollectionStorage
 {
@@ -19,7 +20,13 @@ public:
     typedef xr_vector<SOUND_COLLECTION_PAIR> OBJECTS;
 
 private:
+    struct Hash
+    {
+        size_t operator()(const CSoundCollectionParams& params) const noexcept;
+    };
     OBJECTS m_objects;
+    // Keep ownership and teardown order in m_objects. Indices survive vector reallocations.
+    xr_unordered_map<CSoundCollectionParams, size_t, Hash> m_index;
 
 public:
     virtual ~CSoundCollectionStorage();

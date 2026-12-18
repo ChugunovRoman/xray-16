@@ -2,6 +2,9 @@
 
 #include "Sound.h"
 
+// Private xrGame -> xrSound hint. Does not extend ISoundManager or create a playable sound.
+XRSOUND_API void snd_prefetch_voice(pcstr prefix);
+
 class CSoundRender_Core;
 class CSoundRender_Source;
 class CSoundRender_Emitter;

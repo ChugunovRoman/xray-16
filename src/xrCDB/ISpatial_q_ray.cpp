@@ -304,13 +304,12 @@ public:
         }
 
         // test items
-        for (auto& it : N->items)
+        for (size_t i = 0; i < N->items.size(); ++i)
         {
-            ISpatial* S = it;
+            ISpatial* S = N->items[i];
             if (S == ignore)
                 continue;
-            // 46-engine-core-render-audit.md: one virtual call per item (see ISpatial_q_box.cpp)
-            SpatialData& sd = S->GetSpatialData();
+            SpatialData& sd = N->itemData(i);
             if (mask != (sd.type & mask))
                 continue;
             Fsphere& sS = sd.sphere;

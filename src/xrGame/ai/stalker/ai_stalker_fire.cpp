@@ -58,6 +58,7 @@
 #include "xrEngine/IGame_Persistent.h"
 #include "xrEngine/xr_collide_form.h"
 #include "xrCDB/Frustum.h"
+#include "xrCDB/xrCDB.h"
 #include "Actor.h"
 #include "game_type.h"
 #include "npc_cpp_profile.h"
@@ -799,7 +800,7 @@ IC bool ray_query_callback(collide::rq_result& result, LPVOID params)
 // hits sorted and handed to the callback up to the first stop: everything behind the first stop was tested for
 // nothing. The fast pick gives the same answer, cheaper:
 // - one q_frustum around the cone that holds all 5 rays instead of a q_ray per ray (stalker_ff_gather);
-// - per ray: the level geometry as before (a static-only RayQuery), the candidates the ray crosses (the very sphere
+// - per ray: the sorted level hits through the first opaque surface, the candidates the ray crosses (the very sphere
 //   test q_ray does), ordered by where the ray enters their sphere, and the precise test of a candidate only when the
 //   walk gets to it, so nothing behind the first stop is tested (stalker_ff_ray).
 // The hits reach ray_query_callback in the same order as with RayQuery, so m_can_kill_member, m_can_kill_enemy and
@@ -955,6 +956,49 @@ void stalker_ff_gather(
     PERF_ADD(npc_ff_candidates, ctx.candidates.size());
 }
 
+// A fully opaque static hit bounds the remaining tree walk. It is not necessarily the nearest hit.
+// Keep it in the sorted merge: an ally, an enemy or enough translucent layers may stop the ray sooner.
+struct stalker_ff_static_trace
+{
+    CAI_Stalker& self;
+    collide::rq_results& hits;
+    float blocker;
+};
+
+bool stalker_ff_static_hit(void* context, u32 id, float distance)
+{
+    auto& trace = *static_cast<stalker_ff_static_trace*>(context);
+    trace.hits.append_result(nullptr, distance, static_cast<int>(id), false);
+    if (distance >= trace.blocker || trace.self.feel_vision_mtl_transp(nullptr, id) != 0.f)
+        return true;
+
+    trace.blocker = distance;
+    return false; // Clip the static walk only, never the object tests.
+}
+
+bool stalker_ff_clipped_hits(CAI_Stalker& self, const collide::ray_defs& ray, float range, collide::rq_results& hits)
+{
+    hits.r_clear();
+    stalker_ff_static_trace trace{ self, hits, range };
+    CDB::detail::visit_ray_culled(*Level().ObjectSpace.GetStaticModel(), ray.start, ray.dir, range,
+        stalker_ff_static_hit, &trace, CDB::detail::RayLimit::Clip);
+    if (hits.r_count() < 2)
+        return true;
+
+    hits.r_sort();
+    if (trace.blocker == range)
+        return true;
+
+    // Removing the tail can reorder ties in std::sort. For coincident surfaces, preserve the
+    // original multiplication order and threshold crossings by repeating the full static query.
+    const auto& sorted = hits.r_results();
+    for (size_t i = 1; i < sorted.size() && sorted[i].range <= trace.blocker; ++i)
+        if (sorted[i - 1].range == sorted[i].range)
+            return false;
+
+    return true;
+}
+
 // One ray of the fast pick. Hands the hits over to ray_query_callback in distance order, as RayQuery does, but an
 // object gets its precise test only once the walk has reached its bounding sphere: the walk stops at the first living
 // creature or opaque thing, and nothing behind it is tested
@@ -984,11 +1028,16 @@ void stalker_ff_ray(CAI_Stalker* self, const collide::ray_defs& ray, collide::rq
         }
     }
 
-    // The level geometry: the static part of RayQuery (every triangle along the ray, sorted)
+    // Keep range intact for the actor exception, candidate spheres and precise object queries below.
     {
-        PERF_SCOPE(npc_ff_static); // 24-critical-path.md, G2: the level geometry part of npc/ff/pick
-        const collide::ray_defs static_ray(ray.start, ray.dir, range, ray.flags, collide::rqtStatic);
-        Level().ObjectSpace.RayQuery(static_hits, static_ray, nullptr, nullptr, nullptr, self);
+        PERF_SCOPE(npc_ff_static);
+        // A negative threshold lets even zero power through, so there is no safe static cutoff.
+        if (ray.flags != CDB::OPT_CULL || params.m_power_threshold < 0.f ||
+            !stalker_ff_clipped_hits(*self, ray, range, static_hits))
+        {
+            const collide::ray_defs static_ray(ray.start, ray.dir, range, ray.flags, collide::rqtStatic);
+            Level().ObjectSpace.RayQuery(static_hits, static_ray, nullptr, nullptr, nullptr, self);
+        }
     }
 
     // The candidates the ray crosses: the sphere test of q_ray (ISpatial_q_ray.cpp, ray_walker::walk); with the cut

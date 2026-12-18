@@ -1579,8 +1579,11 @@ bool EarlyBegin(IGameObject* const* b, IGameObject* const* e, u32 chunk)
     for (u32 i = 0; i < n; ++i)
     {
         IGameObject* O = b[i];
-        EarlySlotOf(O->ID()).own = i;
-        EarlySlotOf(O->H_Root()->ID()).root_last = i;
+        const u16 id = O->ID();
+        EarlySlot& own = EarlySlotOf(id);
+        own.own = i;
+        IGameObject* const root = O->H_Root();
+        (root == O ? own : EarlySlotOf(root->ID())).root_last = i;
     }
     const u32 last_chunk = (n - 1) / chunk;
     // The models: what the render drew last frame - its notes, read again (and filtered the same way) by the prepass.
@@ -1598,7 +1601,8 @@ bool EarlyBegin(IGameObject* const* b, IGameObject* const* e, u32 chunk)
         IGameObject* root = O->H_Root();
         if (view && (O == view || root == view))
             continue;
-        const u32 root_last = EarlySlotOf(root->ID()).root_last;
+        const u16 root_id = root->ID();
+        const u32 root_last = EarlySlotOf(root_id).root_last;
         u32 ready = root_last == early_index_none ? 0 : root_last / chunk;
         EarlySlot& s = EarlySlotOf(id);
         if (ready >= last_chunk)
@@ -1610,7 +1614,7 @@ bool EarlyBegin(IGameObject* const* b, IGameObject* const* e, u32 chunk)
             // Early kick: kept for EarlyKickTail at the end of CLevel::OnFrame (batch_done never reaches last_chunk)
             ready = last_chunk;
         }
-        s_early_items.push_back({ready, id, root->ID()});
+        s_early_items.push_back({ready, id, root_id});
     }
     std::sort(s_early_items.begin(), s_early_items.end(),
         [](const EarlyItem& l, const EarlyItem& r) { return l.ready_chunk < r.ready_chunk; });
@@ -1634,8 +1638,13 @@ void EarlyTake(const EarlyItem& item, const IGameObject* view)
     IGameObject* O = g_pGameLevel->Objects.net_Find(item.id);
     // Same filters as the prepass (the view entity and what it holds: the HUD path; frozen corpse pose: no bones); an
     // object another root took meanwhile is left to the prepass (the new root may not be through the loop yet).
-    if (!O || O->getDestroy() || !O->Visual() || O->H_Root()->ID() != item.root_id || O == view ||
-        (view && O->H_Root() == view) || O->renderable_CorpsePoseFrozen())
+    if (!O || O->getDestroy() || !O->Visual() || O == view)
+    {
+        s.reason = early_reason_filtered;
+        return;
+    }
+    const IGameObject* const root = O->H_Root();
+    if (root->ID() != item.root_id || root == view || O->renderable_CorpsePoseFrozen())
     {
         s.reason = early_reason_filtered;
         return;
@@ -1681,42 +1690,54 @@ void EarlyTake(const EarlyItem& item, const IGameObject* view)
     }
 }
 
+void EarlyJoinTasks()
+{
+    for (const Task* t : s_early_tasks)
+        if (!t->IsFinished())
+            TaskScheduler->Wait(*t);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    s_early_tasks.clear();
+}
+
 // Phase B of [first, end of the list) on the workers, main goes on with the loop.
 void EarlyKick(size_t first)
 {
-    const u32 count = static_cast<u32>(s_early_models.size() - first);
-    if (!count)
-        return;
-    // One task per chunk, split by xr_parallel_for into about two pieces per worker.
-    const u32 workers = std::max<u32>(static_cast<u32>(TaskScheduler->GetWorkersCount()), 1u);
-    const size_t grain = std::max<size_t>(1, count / (workers * 2));
+    // Do not recursively split every chunk. When workers fall behind, main runs the
+    // splits in Wait and can wrap its 4096-slot task ring before the roots finish.
+    // Flat jobs have no children. Bound total submissions between joins, including
+    // completed jobs, so even a whole frame run by main keeps its handles valid.
+    constexpr size_t models_per_task = 4;
+    constexpr size_t tasks_per_wave = 256;
     EarlyModel* const models = s_early_models.data();
-    Task& task = xr_parallel_for(TaskRange<u32>(static_cast<u32>(first), static_cast<u32>(first) + count, grain), false,
-        [models](const TaskRange<u32>& range)
+    const size_t end = s_early_models.size();
+    while (first < end)
+    {
+        if (s_early_tasks.size() >= tasks_per_wave)
+            EarlyJoinTasks();
+        const size_t last = std::min(first + models_per_task, end);
+        Task& task = TaskScheduler->AddTask([models, first, last]
         {
             ZoneScopedN("BonesPrepass/early_task");
             PERF_PASS(xray::perf::pass::Prepass);
             PERF_SCOPE(prepass_early_phase_b);
             PERF_SCOPE_BY_THREAD(prepass_early_phase_b_main, prepass_early_phase_b_game, prepass_early_phase_b_worker);
             u32 local = 0;
-            for (u32 i = range.begin(); i != range.end(); ++i)
+            for (size_t i = first; i != last; ++i)
             {
                 if (models[i].model->BonesPrepass_PhaseBEarly())
                     ++local;
             }
             s_early_computed.fetch_add(local, std::memory_order_relaxed);
         });
-    s_early_tasks.push_back(&task);
+        s_early_tasks.push_back(&task);
+        first = last;
+    }
 }
 
 void EarlyBatchDone(u32 chunk)
 {
     ZoneScopedN("BonesPrepass/early_batch");
     PERF_SCOPE(prepass_early_main);
-    // A Task of main's ring is reused 4096 allocations later: don't keep finished ones.
-    s_early_tasks.erase(std::remove_if(s_early_tasks.begin(), s_early_tasks.end(),
-                            [](const Task* t) { return t->IsFinished(); }),
-        s_early_tasks.end());
     const size_t first = s_early_models.size();
     const IGameObject* view = Level().CurrentViewEntity();
     {
@@ -1727,13 +1748,6 @@ void EarlyBatchDone(u32 chunk)
     ZoneValue(s_early_models.size() - first);
     PERF_SCOPE(prepass_early_main_kick);
     EarlyKick(first);
-}
-
-void EarlyJoinTasks()
-{
-    for (const Task* t : s_early_tasks)
-        TaskScheduler->Wait(*t);
-    s_early_tasks.clear();
 }
 
 void EarlyEnd()
@@ -2182,6 +2196,7 @@ void CLevel::OnFrame()
         {
             ZoneScopedN("level/npc_radius_hist"); // P19b: perf_metrics only, once per 5 s, walks every object
             s_npc_r_hist_ms = now;
+            PERF_INC(stk_first_samples);
             // Both radius sources (§8.6): the visual sphere drives render culling, the spatial sphere
             // drives AI/physics range checks - they can differ (e.g. a crouching stalker's visual sphere
             // shrinks, the spatial one may not). Stalkers and monsters are counted into separate buckets.
@@ -2228,12 +2243,17 @@ void CLevel::OnFrame()
                 IGameObject* O = Objects.o_get_by_iterator(i);
                 if (!O)
                     continue;
-                const bool is_stalker = O->cast_stalker() != nullptr;
+                CAI_Stalker* stalker = O->cast_stalker();
+                const bool is_stalker = stalker != nullptr;
                 if (!is_stalker && !O->cast_base_monster())
                     continue;
                 CEntityAlive* ea = O->cast_entity_alive();
                 if (!ea || !ea->g_Alive())
                     continue;
+#if XR_PERF_METRICS
+                if (stalker && !O->getDestroy())
+                    stalker->sample_first_update_wait();
+#endif
                 inc_bucket(O->Radius(), is_stalker ? vis_stlk : vis_mon);
                 inc_bucket(O->GetSpatialData().sphere.R, is_stalker ? spt_stlk : spt_mon);
             }
