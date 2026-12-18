@@ -21,6 +21,7 @@
 #include "MutantEvolution.h"
 #include "script_game_object.h"
 #include "ai_space.h"
+#include "ai_debug.h"
 #include "xrEngine/profiler.h"
 #include "Actor.h"
 #include "ai/stalker/ai_stalker.h"
@@ -123,6 +124,12 @@ bool CEnemyManager::is_useful(const CEntityAlive* entity_alive) const { return (
 bool CEnemyManager::useful(const CEntityAlive* entity_alive) const
 {
     NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerEnemyUsefulCheck);
+
+#ifndef MASTER_GOLD
+    // Sensory filters stop new sightings, but old memory and squad reports can still offer the actor.
+    if (entity_alive == g_actor && psAI_Flags.test(aiIgnoreActor))
+        return false;
+#endif
 
     {
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerEnemyUsefulAliveCheck);
@@ -536,6 +543,19 @@ void CEnemyManager::try_change_enemy()
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerEnemyProcessWounded);
         process_wounded(only_wounded);
     }
+
+#ifndef MASTER_GOLD
+    // Bypass target lock and inertia when invisibility is enabled during combat.
+    if (previous_selected && previous_selected == g_actor && psAI_Flags.test(aiIgnoreActor))
+    {
+        invalidate_enemy();
+        inherited::update();
+        m_last_enemy_change = Device.dwTimeGlobal;
+        clear_useful_callback_cache();
+        m_object->on_enemy_change(previous_selected);
+        return;
+    }
+#endif
 
     if (m_stalker && previous_selected && mutant_evolution::prepared())
     {

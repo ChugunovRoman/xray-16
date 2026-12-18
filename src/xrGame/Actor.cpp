@@ -502,7 +502,8 @@ struct playing_pred
 
 void CActor::Hit(SHit* pHDS)
 {
-    if (mutant_evolution::anchor(*this))
+    // Ignore the hit before feedback, slowdown and sprint cancellation. Scripted AF_GODMODE_RT retains its effects.
+    if (mutant_evolution::anchor(*this) || (IsGameTypeSingle() && psActorFlags.test(AF_GODMODE)))
         return;
 
     bool b_initiated = pHDS->aim_bullet; // physics strike by poltergeist

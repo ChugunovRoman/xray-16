@@ -2963,6 +2963,7 @@ struct CCC_TimeFactorSingle : public CCC_Float
 #include "attachment_owner.h"
 #include "InventoryOwner.h"
 #include "Inventory.h"
+#include "Weapon.h"
 class CCC_TuneAttachableItem : public IConsole_Command
 {
 public:
@@ -3598,6 +3599,25 @@ public:
     }
 };
 
+class CCC_UnlimitedAmmo final : public CCC_Mask
+{
+public:
+    using CCC_Mask::CCC_Mask;
+
+    void Execute(pcstr args) override
+    {
+        const bool wasEnabled = GetValue();
+        CCC_Mask::Execute(args);
+        if (!g_actor || wasEnabled == GetValue())
+            return;
+
+        // The HUD caches the reserve until the inventory changes, even when the flag changes.
+        if (const auto item = g_actor->inventory().ActiveItem())
+            if (auto* weapon = item->cast_weapon())
+                weapon->ForceUpdateAmmo();
+    }
+};
+
 // Experimental render switches of xrGame: like CCC_Integer, but not kept in user.ltx (always start at the default)
 class CCC_IntegerNotSaved : public CCC_Integer
 {
@@ -4206,7 +4226,7 @@ void CCC_RegisterCommands()
     CMD4(CCC_IntegerNotSaved, "g_bodycam_hud_only", &gw_bodycam_motion::hud_only(), 0, 1);
     CMD4(CCC_IntegerNotSaved, "g_aurelius_hud", &g_aureliusHud, 0, 1);
     CMD3(CCC_GodMode, "g_god", &psActorFlags, AF_GODMODE);
-    CMD3(CCC_Mask, "g_unlimitedammo", &psActorFlags, AF_UNLIMITEDAMMO);
+    CMD3(CCC_UnlimitedAmmo, "g_unlimitedammo", &psActorFlags, AF_UNLIMITEDAMMO);
     CMD1(CCC_TuneAttachableItem, "dbg_adjust_attachable_item");
     CMD4(CCC_Integer, "g_3d_scopes", &g_3d_scope_type, 0, 2);
     CMD4(CCC_Integer, "hud_shot_aim_mode", &g_hud_shot_aim_mode, 0, 2);

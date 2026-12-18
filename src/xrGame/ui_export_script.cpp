@@ -76,6 +76,8 @@ void CUIDialogWnd::script_register(lua_State* luaState)
             .def("HideDialog", &CUIDialogWnd::HideDialog)
             .def("GetHolder", &CUIDialogWnd::GetHolder)
             .def("SetHolder", &CUIDialogWnd::SetHolder)
+            // Opt this dialog into input while paused. The caller manages the game pause separately.
+            .def("SetWorkInPause", +[](CUIDialogWnd* self, bool allow) { self->m_bWorkInPause = allow; })
             // The actor walks while the dialog takes the input (UIDialogWnd.h, m_bAllowMovement). Call before
             // ShowDialog: StartMenu stops the actor once when the dialog is shown and StopAnyMove() is true
             .def("AllowMovement", +[](CUIDialogWnd* self, bool allow) { self->m_bAllowMovement = allow; })

@@ -216,16 +216,21 @@ void CLevel::IR_OnKeyboardPress(int key)
 
         case kQUIT:
         {
-            if (b_ui_exist && CurrentGameUI()->TopInputReceiver() && !Device.Paused())
+            auto* ui = CurrentGameUI();
+            auto* dialog = ui ? ui->TopInputReceiver() : nullptr;
+            const bool paused = Device.Paused();
+            // Only explicit opt-in (SetWorkInPause) routes Escape during pause. Native dialogs such as
+            // demo playback override WorkInPause() for other controls and keep their usual menu shortcut.
+            if (dialog && (!paused || dialog->m_bWorkInPause) && ui->IR_UIOnKeyboardPress(key))
+                return;
+
+            if (dialog && !paused)
             {
-                if (CurrentGameUI()->IR_UIOnKeyboardPress(key))
-                    return; // special case for mp and main_menu
-                CurrentGameUI()->TopInputReceiver()->HideDialog();
+                if (ui->TopInputReceiver() == dialog)
+                    dialog->HideDialog();
             }
             else
-            {
                 Console->Execute("main_menu");
-            }
             return;
         }
         case kALIFE_CMD:
