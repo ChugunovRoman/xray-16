@@ -767,14 +767,40 @@ bool CBulletManager::trajectory_check_error(Fvector& previous_position, collide:
     return (false);
 }
 
-static bool try_update_bullet(SBullet& bullet, Fvector const& gravity, float const air_resistance, float const time)
+static bool try_update_bullet(SBullet& bullet, Fvector const& gravity, float const air_resistance, float const time,
+    double& uncounted_distance)
 {
     Fvector const new_position =
         trajectory_position(bullet.start_position, bullet.start_velocity, gravity, air_resistance, time);
-    bullet.fly_dist += bullet.bullet_pos.distance_to(new_position);
+    const float distance = bullet.bullet_pos.distance_to(new_position);
+    const float previous = bullet.fly_dist;
+    bullet.fly_dist += distance;
 
     if (bullet.fly_dist >= bullet.max_dist)
         return (false);
+
+    // Near max_dist the gravity step can be shorter than half an ULP of fly_dist.
+    // Time advances but rounding keeps offering the same remaining range. Count
+    // only consecutive lost increments, after each segment's normal hit test.
+    // Leave the float used by the trajectory solver and hit callbacks untouched.
+    if (bullet.fly_dist != previous)
+        uncounted_distance = 0.0;
+    else if (distance > 0.f)
+    {
+        uncounted_distance += distance;
+        if (uncounted_distance >= double(bullet.max_dist) - previous)
+        {
+#if XR_PERF_METRICS
+            if (xray::perf::g_perf_metrics_active)
+                Msg("* [bullet-range] frame=%u parent=%u weapon=%u dist=%.9g max_dist=%.9g "
+                    "step=%.9g lost=%.9g t=%.9g next=%.9g",
+                    Device.dwFrame, u32(bullet.parent_id), u32(bullet.weapon_id), previous, bullet.max_dist,
+                    distance, uncounted_distance, bullet.life_time, time);
+#endif
+            bullet.fly_dist = bullet.max_dist;
+            return (false);
+        }
+    }
 
     Fbox const level_box = Level().ObjectSpace.GetBoundingVolume();
     if ((bullet.bullet_pos.x < level_box.x1) || (bullet.bullet_pos.x > level_box.x2) ||
@@ -824,9 +850,13 @@ bool CBulletManager::process_bullet(collide::rq_results& storage, SBullet& bulle
     Fvector previous_position = start_position;
     float low = bullet.life_time;
     float high = bullet.life_time + time_delta;
+    double uncounted_distance = 0.0;
     //	Msg							("process_bullet0: low[%f], high[%f]", low, high);
 
     bullet.change_rajectory_count = 0;
+#if XR_PERF_METRICS
+    u32 segments = 0;
+#endif
 
     for (;;)
     {
@@ -842,6 +872,23 @@ bool CBulletManager::process_bullet(collide::rq_results& storage, SBullet& bulle
             if (time == low)
                 return (false);
 
+#if XR_PERF_METRICS
+            // A long wait in FinishTask can come from one trajectory subdivided into tiny steps.
+            // Sample it once per worker per frame without limiting travel or dropping hit tests.
+            if (++segments == 4096 && xray::perf::g_perf_metrics_active)
+            {
+                static thread_local u32 last_report = u32(-1);
+                if (last_report != Device.dwFrame)
+                {
+                    last_report = Device.dwFrame;
+                    Msg("! [bullet-segments] frame=%u parent=%u weapon=%u dt_ms=%.3f changes=%u "
+                        "low=%.9g next=%.9g high=%.9g speed=%.9g dist=%.9g max_dist=%.9g pos=(%.9g,%.9g,%.9g)",
+                        Device.dwFrame, u32(bullet.parent_id), u32(bullet.weapon_id), delta_time,
+                        bullet.change_rajectory_count, low, time, high, bullet.speed, bullet.fly_dist, bullet.max_dist,
+                        bullet.bullet_pos.x, bullet.bullet_pos.y, bullet.bullet_pos.z);
+                }
+            }
+#endif
             float safe_time = time;
             VERIFY2(safe_time <= high, make_string("safe_time[%f], high[%f]", safe_time, high));
             if (!trajectory_check_error(previous_position, storage, bullet, low, time, gravity, air_resistance))
@@ -850,6 +897,7 @@ bool CBulletManager::process_bullet(collide::rq_results& storage, SBullet& bulle
                 VERIFY2(safe_time <= high, make_string("safe_time[%f], high[%f]", safe_time, high));
                 //				clamp			(safe_time, time, high);
                 high = high - safe_time + time;
+                uncounted_distance = 0.0;
                 VERIFY2(low <= high, make_string("start_low[%f] high[%f]", low, high));
                 if (fsimilar(low, high))
                     return (!fis_zero(bullet.speed));
@@ -857,7 +905,7 @@ bool CBulletManager::process_bullet(collide::rq_results& storage, SBullet& bulle
                 break;
             }
 
-            if (!try_update_bullet(bullet, gravity, air_resistance, time))
+            if (!try_update_bullet(bullet, gravity, air_resistance, time, uncounted_distance))
                 return (false);
 
             if (fsimilar(time, high))
