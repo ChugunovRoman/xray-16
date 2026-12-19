@@ -7,6 +7,9 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
+#include <xmmintrin.h>
+#endif
 #include "ai_stalker.h"
 #include "MutantEvolution.h"
 #include "ai_stalker_impl.h"
@@ -929,8 +932,15 @@ void stalker_ff_gather(
     }
 
     IGameObject* actor = Actor();
-    for (ISpatial* spatial : ctx.spatial)
+    for (size_t i = 0; i < ctx.spatial.size(); ++i)
     {
+#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
+        // Keep the original spatial order. Only bring the next objects into cache.
+        constexpr size_t lookahead = 12;
+        if (i + lookahead < ctx.spatial.size())
+            _mm_prefetch(reinterpret_cast<const char*>(ctx.spatial[i + lookahead]), _MM_HINT_T0);
+#endif
+        ISpatial* spatial = ctx.spatial[i];
         IGameObject* object = spatial->dcast_GameObject();
         if (!object || object == self)
             continue;

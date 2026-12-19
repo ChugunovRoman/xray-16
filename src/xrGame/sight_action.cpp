@@ -340,8 +340,7 @@ void CSightAction::on_frame()
 
 void CSightAction::predict_object_position(bool use_exact_position)
 {
-    m_object->feel_vision_get(objects);
-    if (std::find(objects.begin(), objects.end(), m_object_to_look) == objects.end())
+    if (!m_object->feel_vision_contains(m_object_to_look))
     {
         m_vector3d = m_object->sight().object_position();
         return;

@@ -7,6 +7,9 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
+#include <xmmintrin.h>
+#endif
 #include "ai_stalker.h"
 #include "MutantEvolution.h"
 #include "ai/ai_monsters_misc.h"
@@ -1701,6 +1704,14 @@ void CAI_Stalker::UpdateCL()
     // the own time of ucl_CAI_Stalker is only the zone edges and the few compares between them. A long own time then
     // means main stood still between the subzones (preempted / suspended, see the "! [ucl-stall]" line with offcpu),
     // not code of UpdateCL.
+#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
+    // The LOD decision touches several distant parts of the stalker even on a skipped frame.
+    _mm_prefetch(reinterpret_cast<const char*>(&m_pPhysics_support), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(&m_weapon_shot_effector), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(&m_main_pass_frame), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(&PositionStack), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(&m_sight_manager), _MM_HINT_T0);
+#endif
     bool lod_skip;
     {
         ZoneScopedN("ucl_stalker_lod_decide");
@@ -1709,6 +1720,12 @@ void CAI_Stalker::UpdateCL()
     }
     if (lod_skip)
         return;
+#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
+    // Overlap the first reads of the full update with the prologue.
+    _mm_prefetch(reinterpret_cast<const char*>(m_sight_manager), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(m_movement_manager), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(m_weapon_shot_effector), _MM_HINT_T0);
+#endif
 #if XR_PERF_METRICS
     if (m_first_cl_pending && g_Alive() && !getDestroy())
     {

@@ -423,23 +423,24 @@ u32 CMemoryManager::memory_time(const IGameObject* object) const
     [[maybe_unused]] auto game_object = smart_cast<const CGameObject*>(object);
     VERIFY(game_object);
 
+    const u16 id = object_id(object);
     {
         xr_vector<CVisibleObject>::const_iterator I =
-            std::find(visual().objects().begin(), visual().objects().end(), object_id(object));
+            std::find(visual().objects().begin(), visual().objects().end(), id);
         if (visual().objects().end() != I)
             result = (*I).m_level_time;
     }
 
     {
         xr_vector<CSoundObject>::const_iterator I =
-            std::find(sound().objects().begin(), sound().objects().end(), object_id(object));
+            std::find(sound().objects().begin(), sound().objects().end(), id);
         if ((sound().objects().end() != I) && (result < (*I).m_level_time))
             result = (*I).m_level_time;
     }
 
     {
         xr_vector<CHitObject>::const_iterator I =
-            std::find(hit().objects().begin(), hit().objects().end(), object_id(object));
+            std::find(hit().objects().begin(), hit().objects().end(), id);
         if ((hit().objects().end() != I) && (result < (*I).m_level_time))
             result = (*I).m_level_time;
     }

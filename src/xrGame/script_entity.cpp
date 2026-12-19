@@ -7,6 +7,9 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
+#include <xmmintrin.h>
+#endif
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #include "addon_object_events.h"
 #include "script_entity.h"
@@ -820,8 +823,18 @@ void CScriptEntity::ProcessQueuedSoundCallbacks()
     s_sound_callback_batch.clear();
     s_sound_callback_batch.swap(s_sound_callback_queue);
     u32 processed = 0;
-    for (const u16 id : s_sound_callback_batch)
+    for (size_t i = 0; i < s_sound_callback_batch.size(); ++i)
     {
+#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
+        // Only hint at the next listener. A preceding callback can remove it or reuse the ID.
+        constexpr size_t lookahead = 4;
+        if (i + lookahead < s_sound_callback_batch.size())
+        {
+            if (auto* next = Level().Objects.net_Find(s_sound_callback_batch[i + lookahead]))
+                _mm_prefetch(reinterpret_cast<const char*>(next), _MM_HINT_T0);
+        }
+#endif
+        const u16 id = s_sound_callback_batch[i];
         IGameObject* object = Level().Objects.net_Find(id);
         CCustomMonster* monster = object ? object->cast_custom_monster() : nullptr;
         // Destroyed (or the ID belongs to another object now): its sounds go with it

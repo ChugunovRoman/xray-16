@@ -652,8 +652,64 @@ void set_start_game_level_id(u32 id)
     g_start_level_vertex_id = id;
 }
 
+// Private fast path for xr_combat_ignore. Read both squad sections and IDs from the
+// live registry in one Lua call. Leave the ignore table and all enemy decisions in Lua.
+static int enemy_squads(lua_State* L)
+{
+    const CALifeSimulator* sim = ai().get_alife();
+    if (!sim)
+        return 0;
+
+    const CSE_ALifeDynamicObject* squads[2]{};
+    for (int i = 0; i < 2; ++i)
+    {
+        const lua_Integer id = luaL_checkinteger(L, i + 1);
+        if (!id) // actor
+            continue;
+        if (id < 0 || id >= ALife::_OBJECT_ID(-1))
+            return 0;
+
+        auto* object = alife_object(sim, static_cast<ALife::_OBJECT_ID>(id));
+        if (!object)
+            continue;
+        const auto* monster = smart_cast<CSE_ALifeMonsterAbstract*>(object);
+        if (!monster)
+            return 0; // let Lua handle objects with custom fields
+        if (monster->m_group_id != ALife::_OBJECT_ID(-1))
+            squads[i] = alife_object(sim, monster->m_group_id);
+    }
+
+    lua_pushboolean(L, true);
+    for (const auto* squad : squads)
+    {
+        if (squad)
+        {
+            lua_pushstring(L, squad->name());
+            lua_pushinteger(L, squad->ID);
+        }
+        else
+        {
+            lua_pushnil(L);
+            lua_pushnil(L);
+        }
+    }
+    return 5;
+}
+
 void CALifeSimulator::script_register(lua_State* luaState)
 {
+    lua_getglobal(luaState, "_gw_internal");
+    if (!lua_istable(luaState, -1))
+    {
+        lua_pop(luaState, 1);
+        lua_newtable(luaState);
+        lua_pushvalue(luaState, -1);
+        lua_setglobal(luaState, "_gw_internal");
+    }
+    lua_pushcfunction(luaState, enemy_squads);
+    lua_setfield(luaState, -2, "enemy_squads");
+    lua_pop(luaState, 1);
+
     using namespace luabind;
     using namespace luabind::policy;
 

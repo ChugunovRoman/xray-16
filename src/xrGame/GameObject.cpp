@@ -65,6 +65,12 @@ extern MagicBox3 MagicMinBox(int iQuantity, const Fvector* akPoint);
 static const float base_spu_epsP = 0.05f;
 static const float base_spu_epsR = 0.05f;
 
+struct CGameObject::Callbacks
+{
+    xr_map<GameObject::ECallbackType, CScriptCallbackExVoid> by_type;
+    CScriptCallbackExVoid* sound = nullptr;
+};
+
 CGameObject::CGameObject() : SpatialBase(g_pGamePersistent->SpatialSpace), scriptBinder(this)
 {
     dwFrame_AsCrow = u32(-1);
@@ -92,7 +98,7 @@ CGameObject::CGameObject() : SpatialBase(g_pGamePersistent->SpatialSpace), scrip
     m_ai_location = !GEnv.isDedicatedServer ? xr_new<CAI_ObjectLocation>() : 0;
     m_server_flags.one();
 
-    m_callbacks = xr_new<CALLBACK_MAP>();
+    m_callbacks = xr_new<Callbacks>();
     m_anim_mov_ctrl = 0;
 }
 
@@ -397,8 +403,7 @@ void CGameObject::reinit()
         ai_location().reinit();
 
     // clear callbacks
-    for (auto it = m_callbacks->begin(); it != m_callbacks->end(); ++it)
-        it->second.clear();
+    clear_callbacks();
 }
 
 void CGameObject::reload(LPCSTR section)
@@ -2011,12 +2016,21 @@ void CGameObject::net_Relcase(IGameObject* O)
 
 CGameObject::CScriptCallbackExVoid& CGameObject::callback(GameObject::ECallbackType type) const
 {
-    return ((*m_callbacks)[type]);
+    if (type != GameObject::eSound)
+        return m_callbacks->by_type[type];
+
+    // The hearing queue visits thousands of listeners per frame. Map insertions keep
+    // references valid and clear_callbacks resets functors in place, including on reinit.
+    // Cache the slot itself so a script can still replace or clear it between sounds.
+    auto& sound = m_callbacks->sound;
+    if (!sound)
+        sound = &m_callbacks->by_type[type];
+    return *sound;
 }
 
 void CGameObject::clear_callbacks() const
 {
-    for (auto& callback : *m_callbacks)
+    for (auto& callback : m_callbacks->by_type)
     {
         callback.second.clear();
     }

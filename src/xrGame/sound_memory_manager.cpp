@@ -7,6 +7,9 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
+#include <xmmintrin.h>
+#endif
 #include "sound_memory_manager.h"
 #include "memory_manager.h"
 #include "hit_memory_manager.h"
@@ -135,6 +138,13 @@ void CSoundMemoryManager::feel_sound_new(
     if (!m_sounds)
         return;
 
+#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
+    // Warm up the squad lists and the threshold while the visitor and callback run.
+    _mm_prefetch(reinterpret_cast<const char*>(m_sounds), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(&m_object->memory().visual()), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(&m_sound_threshold), _MM_HINT_T0);
+#endif
+
     if (user_data)
     {
         PERF_SCOPE(npc_sound_t_visitor); // 26-framemove-game-next.md: the rest of t_memory
@@ -161,6 +171,15 @@ void CSoundMemoryManager::feel_sound_new(
         m_object->sound_callback(object, sound_type, position, sound_power);
     }
     VERIFY(_valid(m_sound_threshold));
+
+#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
+    // The squad can be detached. Re-read the lists here and keep no pointers across callbacks.
+    if (m_sounds && !m_sounds->empty())
+        _mm_prefetch(reinterpret_cast<const char*>(m_sounds->data()), _MM_HINT_T0);
+    const auto& visual = m_object->memory().visual();
+    if (visual.has_objects() && !visual.objects().empty())
+        _mm_prefetch(reinterpret_cast<const char*>(visual.objects().data()), _MM_HINT_T0);
+#endif
 
     update_sound_threshold();
 

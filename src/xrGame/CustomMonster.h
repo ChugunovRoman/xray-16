@@ -232,6 +232,16 @@ public:
     bool is_special_killer(IGameObject* obj);
 
     IC CMemoryManager& memory() const;
+    // Same membership test as feel_vision_get, without copying unrelated visible objects.
+    bool feel_vision_contains(const IGameObject* target) const
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_vision_mtx);
+        for (const auto& item : feel_visible)
+            if (item.O == target && positive(item.fuzzy))
+                return true;
+        return false;
+    }
+
     virtual float feel_vision_mtl_transp(IGameObject* O, u32 element);
     void feel_sound_new(IGameObject* who, int type, const CSound_UserDataPtr& user_data,
         const Fvector& position, float power) override;
