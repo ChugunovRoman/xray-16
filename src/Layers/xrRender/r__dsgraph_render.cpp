@@ -18,6 +18,7 @@
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #ifdef USE_DX11
 #include <atomic>
+#include <chrono>
 #include <thread>
 
 #include "LightTrack.h"
@@ -168,11 +169,26 @@ bool svp_worker_objects_ready(SPass* pass, const Items& items)
 static void render_normal_items(CBackend& cmd_list, SPass* pass, const _NormalItem* items, size_t count,
     const glod_range_t& glod, bool use_fast_geo, [[maybe_unused]] bool perf_main)
 {
+#ifdef USE_DX11
+    // Keep clocks off the normal path. After a GPU timeout, distinguish a slow
+    // pass bind from a blocked visual submission on the immediate context.
+    const bool trace = perf_main && cmd_list.context_id == CHW::IMM_CTX_ID && HW.SyncTimedOut();
+    using Clock = std::chrono::steady_clock;
+    auto start = trace ? Clock::now() : Clock::time_point{};
+#endif
     cmd_list.set_Pass(pass);
     cmd_list.apply_lmaterial();
     PERF_ADD_IF(perf_main, rmain_static_passes, 1);
     PERF_ADD_IF(perf_main, rmain_static_items, count);
 
+#ifdef USE_DX11
+    if (trace)
+    {
+        const auto ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        if (ms >= 50.)
+            Msg("! [gpu] frame=%u static bind %.1fms items=%zu", Device.dwFrame, ms, count);
+    }
+#endif
     for (size_t i = 0; i < count; ++i)
     {
         const _NormalItem& item = items[i];
@@ -183,7 +199,20 @@ static void render_normal_items(CBackend& cmd_list, SPass* pass, const _NormalIt
         // --#SM+#-- Обновляем шейдерные данные модели [update shader values for this model]
         // RCache.hemi.c_update(item.pVisual);
 
+#ifdef USE_DX11
+        if (trace)
+            start = Clock::now();
+#endif
         item.pVisual->Render(cmd_list, LOD, use_fast_geo);
+#ifdef USE_DX11
+        if (trace)
+        {
+            const auto ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+            if (ms >= 50.)
+                Msg("! [gpu] frame=%u static visual %.1fms item=%zu/%zu type=%u",
+                    Device.dwFrame, ms, i + 1, count, u32(item.pVisual->Type));
+        }
+#endif
     }
 }
 
@@ -302,6 +331,39 @@ ICF void inst_rows_3x4(Fvector4* r, const Fmatrix& A)
     r[2].set(A._13, A._23, A._33, A._43);
 }
 
+size_t inst_run_end(const xr_vector<inst_entry>& entries, size_t begin)
+{
+    size_t end = begin + 1;
+    while (end < entries.size() && inst_same_draw(entries[end].draw, entries[begin].draw))
+        ++end;
+    return end;
+}
+
+void inst_group_draws(inst_scratch& s)
+{
+    // A single repeated draw is already in item order, as are the rejected items.
+    // A lone eligible item must still move to the non-instanced list.
+    if (s.entries.size() > 1 && inst_run_end(s.entries, 0) == s.entries.size())
+        return;
+
+    std::sort(s.entries.begin(), s.entries.end(), inst_entry_less);
+    size_t batched = 0;
+    for (size_t b = 0; b < s.entries.size();)
+    {
+        const size_t e = inst_run_end(s.entries, b);
+        if (e - b == 1)
+            s.singles.push_back(s.entries[b].item);
+        else
+        {
+            for (size_t k = b; k < e; ++k)
+                s.entries[batched++] = s.entries[k];
+        }
+        b = e;
+    }
+    s.entries.resize(batched);
+    std::sort(s.singles.begin(), s.singles.end());
+}
+
 u32 render_matrix_items_instanced(CBackend& cmd_list, SPass* pass, const _MatrixItem* items, size_t count,
     const glod_range_t& glod, bool use_fast_geo, [[maybe_unused]] bool perf_main)
 {
@@ -329,28 +391,10 @@ u32 render_matrix_items_instanced(CBackend& cmd_list, SPass* pass, const _Matrix
     [[maybe_unused]] const size_t nokey = s.singles.size();
     PERF_ADD(inst_fallback_nokey, nokey);
 
-    // Runs of equal draws; a run of one copy is drawn alone too
-    std::sort(s.entries.begin(), s.entries.end(), inst_entry_less);
-    size_t batched = 0;
-    for (size_t b = 0, n = s.entries.size(); b < n;)
-    {
-        size_t e = b + 1;
-        while (e < n && inst_same_draw(s.entries[e].draw, s.entries[b].draw))
-            ++e;
-        if (e - b == 1)
-            s.singles.push_back(s.entries[b].item);
-        else
-        {
-            for (size_t k = b; k < e; ++k)
-                s.entries[batched++] = s.entries[k];
-        }
-        b = e;
-    }
-    s.entries.resize(batched);
+    inst_group_draws(s);
     PERF_ADD(inst_fallback_single, s.singles.size() - nokey);
 
     // The items drawn alone: in the group's order, with the pass set above
-    std::sort(s.singles.begin(), s.singles.end());
     for (const u32 i : s.singles)
         render_matrix_item(cmd_list, items[i], glod, use_fast_geo, perf_main);
     if (s.entries.empty())
@@ -381,9 +425,7 @@ u32 render_matrix_items_instanced(CBackend& cmd_list, SPass* pass, const _Matrix
     [[maybe_unused]] const bool smap = use_fast_geo; // render_graph: PHASE_SMAP
     for (size_t b = 0, n = s.entries.size(); b < n;)
     {
-        size_t e = b + 1;
-        while (e < n && inst_same_draw(s.entries[e].draw, s.entries[b].draw))
-            ++e;
+        const size_t e = inst_run_end(s.entries, b);
         const instancing_draw& draw = s.entries[b].draw;
         for (size_t first = b; first < e; first += cap)
         {

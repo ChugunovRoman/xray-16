@@ -79,6 +79,8 @@ public:
     // CPU time the frame's thread waited for the GPU in the render's sync point (R_sync_point::Wait), summed over the
     // passes of the frame; published with the frame in Present.
     void AddGpuSyncWait(float ms) { m_gpuSyncWaitMs += ms; }
+    void NoteSyncTimeout() { m_syncTimedOut = true; }
+    bool SyncTimedOut() const { return m_syncTimedOut; }
 
 public:
     void BeginScene();
@@ -185,6 +187,11 @@ private:
     XRay::Module hD3DCompiler;
     XRay::Module hDXGI;
     XRay::Module hD3D;
+
+    // Independent of the optional timestamp ring. Only armed after an actual sync timeout.
+    ID3D11Query* m_recoveryFence{};
+    bool m_syncTimedOut{};
+    void WaitForQueueRecovery();
 };
 
 extern ECORE_API CHW HW;

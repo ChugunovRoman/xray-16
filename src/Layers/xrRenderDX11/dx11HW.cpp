@@ -408,7 +408,13 @@ void CHW::CreateDevice(SDL_Window* sdlWnd)
 
     // 50o: the GPU frame timer (only the global HW: the startup probe renders no frames)
     if (ThisInstanceIsGlobal())
+    {
         GpuTimerCreate();
+        const D3D11_QUERY_DESC desc{ D3D11_QUERY_EVENT, 0 };
+        const HRESULT hr = pDevice->CreateQuery(&desc, &m_recoveryFence);
+        if (FAILED(hr))
+            Msg("! [gpu] sync timeout fence unavailable: 0x%08x", u32(hr));
+    }
 
     // Create deferred contexts
     if (ThisInstanceIsGlobal())
@@ -744,6 +750,8 @@ void CHW::DestroyDevice()
         TracyD3D11Destroy(profiler_ctx);
 
     GpuTimerDestroy();
+    _RELEASE(m_recoveryFence);
+    m_syncTimedOut = false;
 
     _RELEASE(pContext1);
     for (int id = 0; id < R__NUM_CONTEXTS; ++id)
@@ -766,6 +774,7 @@ void CHW::DestroyDevice()
 void CHW::Reset()
 {
     ZoneScoped;
+    m_syncTimedOut = false;
     DXGI_SWAP_CHAIN_DESC& cd = m_ChainDesc;
     const bool bWindowed = ThisInstanceIsGlobal() ? psDeviceMode.WindowStyle != rsFullscreen : true;
     cd.Windowed = bWindowed;
@@ -1102,6 +1111,48 @@ void CHW::GpuTimerPoll()
     }
 }
 
+// Only reached after a sync timeout and a successful Present. Let the GPU
+// drain before advancing the next simulation tick. Returning Lost on each poll
+// would run FrameMove and physics for every invisible frame.
+void CHW::WaitForQueueRecovery()
+{
+    ZoneScoped;
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    auto nextReport = start + std::chrono::seconds(1);
+    auto* ctx = get_context(IMM_CTX_ID);
+    for (;;)
+    {
+        BOOL complete = FALSE;
+        const HRESULT hr = ctx->GetData(m_recoveryFence, &complete, sizeof(complete), 0);
+        const auto now = Clock::now();
+        const auto ms = std::chrono::duration<double, std::milli>(now - start).count();
+        if (hr == S_OK && complete)
+        {
+            Msg("* [gpu] frame=%u queue resumed after %.1fms", Device.dwFrame, ms);
+            return;
+        }
+        if (FAILED(hr) || now >= nextReport)
+        {
+            const HRESULT reason = pDevice->GetDeviceRemovedReason();
+            // A broken query must not permanently trap the main thread.
+            if (FAILED(hr) || FAILED(reason) || now - start >= std::chrono::seconds(10))
+            {
+                Msg("! [gpu] frame=%u queue check stopped after %.1fms hr=0x%08x removal=0x%08x",
+                    Device.dwFrame, ms, u32(hr), u32(reason));
+                doPresentTest = true;
+                return;
+            }
+            Msg("! [gpu] frame=%u queue still pending after %.1fms", Device.dwFrame, ms);
+            nextReport = now + std::chrono::seconds(1);
+        }
+        // Pump OS messages without consuming SDL events or dispatching game logic.
+        if (SDL_QuitRequested())
+            return;
+        Sleep(10);
+    }
+}
+
 void CHW::Present()
 {
     // Убрал специально этоусловие чтобы мы не "воровали" кадры для второго вьюпорта, что сильно снижает ФПС!
@@ -1113,6 +1164,11 @@ void CHW::Present()
         // 50o: the frame's GPU work ends here (Present's own copy is not in it); then the CPU time Present blocks -
         // the driver's frame queue is full (GPU-bound) or vsync
         GpuTimerEnd();
+        // The regular sync query is reissued during rendering. Mark the end of this
+        // frame separately so subsequent frames cannot keep filling a stalled queue.
+        const bool recover = m_syncTimedOut && m_recoveryFence;
+        if (recover)
+            get_context(IMM_CTX_ID)->End(m_recoveryFence);
         const auto present_t0 = std::chrono::steady_clock::now();
         HRESULT present_hr;
         {
@@ -1121,10 +1177,19 @@ void CHW::Present()
         }
         const float present_ms =
             std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - present_t0).count();
+        if (m_syncTimedOut || present_ms >= 500.f)
+            Msg("! [gpu] frame=%u sync=%.1fms timeout=%d present=%.1fms hr=0x%08x fence=%d",
+                Device.dwFrame, m_gpuSyncWaitMs, int(m_syncTimedOut), present_ms, u32(present_hr), int(recover));
+        m_syncTimedOut = false;
         switch (present_hr)
         {
+        case S_OK:
+            if (recover)
+                WaitForQueueRecovery();
+            break;
         case DXGI_STATUS_OCCLUDED:
         case DXGI_ERROR_DEVICE_REMOVED:
+        case DXGI_ERROR_DEVICE_RESET:
             doPresentTest = true;
             break;
         }

@@ -151,6 +151,7 @@ bool R_sync_point::Wait(u32 wait_sleep, u64 timeout)
             Sleep(wait_sleep);
         if (T.GetElapsed_ms() > timeout)
         {
+            HW.NoteSyncTimeout();
             result = FALSE;
             break;
         }
