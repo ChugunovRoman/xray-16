@@ -726,6 +726,18 @@ void CGamePersistent::game_loaded()
         m_intro_event = nullptr;
         return;
     }
+    extern int g_keypress_on_start;
+    const bool forceContinue = strstr(Core.Params, "-no_load_key") != nullptr;
+    if (forceContinue || !g_keypress_on_start)
+    {
+        if (!LoadingScreenWorldReady())
+            return;
+        loadingContinueInput.End();
+        m_intro_event = nullptr;
+        Msg("* [load] auto continue, world ready (keypress_on_start=%d force=%d)", g_keypress_on_start, int(forceContinue));
+        update_game_loaded();
+        return;
+    }
     // Let the console release its own input before the loading gate takes over.
     // Its frame callback otherwise recaptures above the gate while retaining
     // the older stack entry below it.

@@ -1225,6 +1225,12 @@ void CLevel::VisionBatchPostScheduler()
     // Plugin binders: the {id, dt} records collected by shedule_Update of this pass go to the plugins now, on the
     // same thread, before anything else of the frame touches the objects.
     gw::addons::binders::FlushUpdates();
+#ifdef XR_PERF_METRICS
+    extern void ScheduleObjectHandlerAims();
+    ScheduleObjectHandlerAims();
+    extern void ScheduleLevelPathBatch();
+    ScheduleLevelPathBatch();
+#endif
 }
 
 // --- 26-framemove-game-next.md, package 2-A: work moved off the critical path (always on since 2026-10-18, their
@@ -1257,7 +1263,10 @@ void RunPendingScriptGc(bool early)
         PERF_INC(lua_gc_in_early);
     else
         PERF_INC(lua_gc_in_seq);
-    Level().script_gc();
+    if (early)
+        CScriptEntity::RunGcWithHearing();
+    else
+        Level().script_gc();
 }
 void RunEarlyScriptGc() { RunPendingScriptGc(true); }
 void RunSeqScriptGc() { RunPendingScriptGc(false); }

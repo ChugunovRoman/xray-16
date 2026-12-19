@@ -7,6 +7,8 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "xrCore/Threading/TaskManager.hpp"
+#include <chrono>
 #if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
 #include <xmmintrin.h>
 #endif
@@ -858,10 +860,93 @@ struct stalker_ff_entry
 };
 
 // The buffers of the pick in progress (thread_local like the buffers of CObjectSpace)
+void sort_ff_entries(xr_vector<stalker_ff_entry>& entries)
+{
+    std::sort(entries.begin(), entries.end(),
+        [](const stalker_ff_entry& a, const stalker_ff_entry& b) { return a.t < b.t; });
+}
+
+struct ObjectHandlerRay
+{
+    Fvector direction;
+    float range;
+    u32 skipped;
+    xr_vector<stalker_ff_entry> entries;
+};
+
+struct ObjectHandlerBatch
+{
+    Fvector start;
+    float distance, limit;
+    u32 actor;
+    ObjectHandlerRay rays[4];
+    size_t executor{};
+
+    bool fpCompatible{};
+
+    // Keep the original iteration order, including ties in the final sort.
+    NO_INLINE static void gather(const xr_vector<stalker_ff_candidate>& candidates, const Fvector& origin,
+        const Fvector& dir, float distance, float range, xr_vector<stalker_ff_entry>& entries, u32& skipped)
+    {
+        const auto count = candidates.size();
+        entries.clear();
+        for (u32 i = 0; i < count; ++i)
+        {
+            int quantity;
+            float t[2];
+            const auto result = candidates[i].sphere.intersect(origin, dir, distance, quantity, t);
+            if (result == Fsphere::rpOriginInside)
+                entries.push_back({ 0.f, i });
+            else if (result == Fsphere::rpOriginOutside && t[0] < distance)
+            {
+                if (t[0] >= range)
+                    ++skipped;
+                else
+                    entries.push_back({ _max(0.f, t[0] - stalker_ff_order_margin), i });
+            }
+        }
+        sort_ff_entries(entries);
+    }
+
+#if defined(XR_ARCHITECTURE_X64)
+    void compute(const xr_vector<stalker_ff_candidate>& candidates, unsigned fpControl)
+    {
+        ZoneScopedN("ObjectHandlerBatch/worker");
+        executor = TaskManager::GetCurrentWorkerID();
+        fpCompatible = (_mm_getcsr() & 0xffc0u) == fpControl;
+        if (!fpCompatible)
+            return;
+        for (auto& ray : rays)
+        {
+            ray.range = limit;
+            ray.skipped = 0;
+            int count;
+            float t[2];
+            if (actor < candidates.size() && limit < distance &&
+                candidates[actor].sphere.intersect(start, ray.direction, distance, count, t) == Fsphere::rpOriginOutside &&
+                t[0] < distance && t[0] >= limit)
+                ray.range = distance;
+
+            gather(candidates, start, ray.direction, distance, ray.range, ray.entries, ray.skipped);
+        }
+    }
+#endif
+};
+
+struct ObjectHandlerStats
+{
+    u32 batches{}, remote{}, used{}, rejected{}, errors{};
+    double waitUs{};
+};
+thread_local ObjectHandlerStats ohStats;
+
 struct stalker_ff_context
 {
     xr_vector<ISpatial*> spatial;
     xr_vector<stalker_ff_candidate> candidates;
+    ObjectHandlerBatch batch;
+    ObjectHandlerRay* prepared{};
+    bool shadow{};
     xr_vector<stalker_ff_entry> entries;
     collide::rq_results object_hits; // the hits of one precise test
     xr_vector<collide::rq_result> pending; // precise hits not handed over yet
@@ -1016,6 +1101,8 @@ void stalker_ff_ray(CAI_Stalker* self, const collide::ray_defs& ray, collide::rq
     ::detail::stalker::fire::ray_query_param& params)
 {
     stalker_ff_context& ctx = stalker_ff;
+    auto* prepared = ctx.prepared;
+    ctx.prepared = nullptr;
     PERF_INC(npc_ff_rays);
 
     // G2b: how far this ray sees objects and the level geometry - up to the cut, or its full length when it crosses
@@ -1052,27 +1139,40 @@ void stalker_ff_ray(CAI_Stalker* self, const collide::ray_defs& ray, collide::rq
 
     // The candidates the ray crosses: the sphere test of q_ray (ISpatial_q_ray.cpp, ray_walker::walk); with the cut
     // only those it enters before the cut
-    ctx.entries.clear();
-    for (u32 i = 0, n = u32(ctx.candidates.size()); i < n; ++i)
+    if (prepared && (prepared->range != range || ctx.batch.distance != ray.range ||
+        memcmp(&ctx.batch.start, &ray.start, sizeof(Fvector)) ||
+        memcmp(&prepared->direction, &ray.dir, sizeof(Fvector))))
     {
-        int quantity;
-        float afT[2];
-        const Fsphere::ERP_Result result =
-            ctx.candidates[i].sphere.intersect(ray.start, ray.dir, ray.range, quantity, afT);
-        if (result == Fsphere::rpOriginInside)
-            ctx.entries.push_back({0.f, i});
-        else if (result == Fsphere::rpOriginOutside && afT[0] < ray.range)
+        ++ohStats.rejected;
+        prepared = nullptr;
+    }
+    u32 skipped = 0;
+    if (prepared && !ctx.shadow)
+    {
+        skipped = prepared->skipped;
+        ctx.entries.swap(prepared->entries);
+        ++ohStats.used;
+    }
+    else
+    {
+        ObjectHandlerBatch::gather(ctx.candidates, ray.start, ray.dir, ray.range, range, ctx.entries, skipped);
+        if (prepared)
         {
-            if (afT[0] >= range)
+            ++ohStats.used;
+            const auto equalEntry = [](const stalker_ff_entry& a, const stalker_ff_entry& b)
             {
-                PERF_INC(npc_ff_cut_skipped);
-                continue;
+                return a.index == b.index && a.t == b.t;
+            };
+            if (skipped != prepared->skipped ||
+                !std::equal(ctx.entries.begin(), ctx.entries.end(), prepared->entries.begin(), prepared->entries.end(),
+                    equalEntry))
+            {
+                ++ohStats.errors;
+                Msg("! [oh_batch] mismatch frame=%u npc=%u", Device.dwFrame, self->ID());
             }
-            ctx.entries.push_back({_max(0.f, afT[0] - stalker_ff_order_margin), i});
         }
     }
-    std::sort(ctx.entries.begin(), ctx.entries.end(),
-        [](const stalker_ff_entry& a, const stalker_ff_entry& b) { return a.t < b.t; });
+    PERF_ADD(npc_ff_cut_skipped, skipped);
 
     ctx.pending.clear();
     const u32 static_count = u32(static_hits.r_count());
@@ -1131,36 +1231,234 @@ void CAI_Stalker::can_kill_entity(
     m_pick_distance = _max(m_pick_distance, params.m_pick_distance);
 }
 
+#ifdef XR_PERF_METRICS
+namespace
+{
+constexpr size_t AimChunk = 32;
+struct AimJob
+{
+    Fvector input;
+    Fvector rays[4];
+    u16 id;
+};
+struct AimChunkState
+{
+    Task* task{};
+    size_t executor{};
+    std::atomic<bool> ready{false};
+};
+struct AimSequence
+{
+    xr_vector<AimJob> jobs;
+    u32 index[65536]{};
+    AimChunkState chunks[65536 / AimChunk];
+    u32 frame{}, frames{}, scheduled{}, remote{}, accepted{}, fallback{}, errors{};
+    bool active{};
+    bool shadow = strstr(Core.Params, "-pseq_shadow") != nullptr;
+    bool enabled = shadow || strstr(Core.Params, "-pseq_batch") != nullptr;
+};
+AimSequence& aim_sequence()
+{
+    static AimSequence state;
+    return state;
+}
+
+void begin_aim_sequence()
+{
+    ZoneScopedN("ProcessParallelSequence/aim_launch");
+    auto& seq = aim_sequence();
+    if (!TaskScheduler || seq.frame != Device.dwFrame || seq.jobs.empty())
+        return;
+    seq.active = true;
+    for (size_t first = 0; first < seq.jobs.size(); first += AimChunk)
+    {
+        auto* chunk = &seq.chunks[first / AimChunk];
+        chunk->ready.store(false, std::memory_order_relaxed);
+        auto* inputs = seq.jobs.data() + first;
+        const size_t count = _min(AimChunk, seq.jobs.size() - first);
+        chunk->task = &TaskScheduler->AddTask([inputs, count, chunk]
+        {
+            ZoneScopedN("ProcessParallelSequence/aim_worker");
+            chunk->executor = TaskManager::GetCurrentWorkerID();
+            for (size_t i = 0; i < count; ++i)
+            {
+                auto& job = inputs[i];
+                float yaw, pitch;
+                job.input.getHP(yaw, pitch);
+                const float angle = PI_DIV_8 * .125f;
+                job.rays[0].setHP(yaw, pitch - angle);
+                job.rays[1].setHP(yaw, pitch + angle);
+                job.rays[2].setHP(yaw - angle, pitch);
+                job.rays[3].setHP(yaw + angle, pitch);
+            }
+            chunk->ready.store(true, std::memory_order_release);
+        });
+    }
+}
+
+void end_aim_sequence()
+{
+    ZoneScopedN("ProcessParallelSequence/aim_join");
+    auto& seq = aim_sequence();
+    if (!seq.active)
+        return;
+    for (size_t i = 0; i < seq.jobs.size(); i += AimChunk)
+    {
+        auto& chunk = seq.chunks[i / AimChunk];
+        TaskScheduler->Wait(*chunk.task);
+        ++seq.scheduled;
+        seq.remote += chunk.executor != TaskManager::GetCurrentWorkerID();
+    }
+    seq.active = false;
+    if (++seq.frames == 64 || seq.errors)
+    {
+        Msg("* [pseq_aim] frames=%u tasks=%u remote=%u used=%u fallback=%u errors=%u",
+            seq.frames, seq.scheduled, seq.remote, seq.accepted, seq.fallback, seq.errors);
+        seq.frames = seq.scheduled = seq.remote = seq.accepted = seq.fallback = seq.errors = 0;
+    }
+}
+}
+
+// Only the immutable direction is sampled during UpdateCL. No object escapes to a worker.
+void QueueObjectHandlerAim(u16 id, const Fvector& direction)
+{
+    auto& seq = aim_sequence();
+    if (!seq.enabled || seq.active)
+        return;
+    if (seq.frame != Device.dwFrame)
+    {
+        seq.frame = Device.dwFrame;
+        seq.jobs.clear();
+    }
+    if (seq.jobs.size() >= 65536 || !_valid(direction) || fis_zero(direction.square_magnitude()))
+        return;
+    seq.index[id] = u32(seq.jobs.size());
+    seq.jobs.push_back({ direction, {}, id });
+}
+
+void ScheduleObjectHandlerAims()
+{
+    auto& seq = aim_sequence();
+    if (!seq.enabled || seq.frame != Device.dwFrame || seq.jobs.size() < AimChunk)
+        return;
+    // The existing swap keeps these bookends and the original delegate order together.
+    Device.seqParallel.insert(Device.seqParallel.begin(), fastdelegate::FastDelegate0<>(&begin_aim_sequence));
+    Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(&end_aim_sequence));
+}
+#endif
+
 void CAI_Stalker::can_kill_entity_from(const Fvector& position, Fvector direction, float distance)
 {
     m_pick_distance = 0.f;
     rq_storage.r_clear();
+    auto& ctx = stalker_ff;
+    auto& batch = ctx.batch;
+    Task* task = nullptr;
+#if defined(XR_PERF_METRICS) && defined(XR_ARCHITECTURE_X64)
+    static const bool shadow = strstr(Core.Params, "-oh_shadow") != nullptr;
+    static const bool enabled = shadow || strstr(Core.Params, "-oh_batch") != nullptr;
+    if (enabled && TaskScheduler && ctx.candidates.size() >= 128 &&
+        xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler)
+    {
+        ZoneScopedN("ObjectHandlerBatch/snapshot");
+        ctx.shadow = shadow;
+        batch.start = position;
+        batch.distance = distance;
+        batch.limit = ctx.apply_cut ? ctx.cut : distance;
+        batch.actor = ctx.actor_index;
+        float y, p;
+        direction.getHP(y, p);
+        const float angle = PI_DIV_8 * .125f;
+        batch.rays[0].direction.setHP(y, p - angle);
+        batch.rays[1].direction.setHP(y, p + angle);
+        batch.rays[2].direction.setHP(y - angle, p);
+        batch.rays[3].direction.setHP(y + angle, p);
+        // The central ray only reads the candidate array, which stays alive until Wait.
+        // Workers only access the sphere values.
+        const unsigned fpControl = _mm_getcsr() & 0xffc0u;
+        task = &TaskScheduler->AddTask([work = &batch, candidates = &ctx.candidates, fpControl]
+        {
+            work->compute(*candidates, fpControl);
+        });
+    }
+#endif
+    // Keep the central ray, exact dynamic queries and all weapon decisions on the original thread.
+    can_kill_entity(position, direction, distance, rq_storage);
+    if (task)
+    {
+        ZoneScopedN("ObjectHandlerBatch/wait");
+        using Clock = std::chrono::steady_clock;
+        const auto start = Clock::now();
+        TaskScheduler->Wait(*task);
+        ohStats.waitUs += std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+        ++ohStats.batches;
+        ohStats.remote += batch.executor != TaskManager::GetCurrentWorkerID();
+        ohStats.rejected += !batch.fpCompatible;
+    }
+    if (m_can_kill_member && m_can_kill_enemy)
+        return;
+
+    const bool readyAfterWait = task && batch.fpCompatible;
+    const Fvector* predicted = nullptr;
+    bool compareAim = false;
+#ifdef XR_PERF_METRICS
+    auto& seq = aim_sequence();
+    if (seq.active && xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler)
+    {
+        const size_t slot = seq.index[ID()];
+        if (slot < seq.jobs.size() && seq.jobs[slot].id == ID() &&
+            seq.chunks[slot / AimChunk].ready.load(std::memory_order_acquire) &&
+            !memcmp(&seq.jobs[slot].input, &direction, sizeof(Fvector)))
+        {
+            predicted = seq.jobs[slot].rays;
+            compareAim = seq.shadow;
+            ++seq.accepted;
+        }
+        else
+            ++seq.fallback;
+    }
+#endif
+    float yaw = 0.f, pitch = 0.f;
+    const float safety_fire_angle = PI_DIV_8 * .125f;
+    if (!predicted || compareAim)
+        direction.getHP(yaw, pitch);
+    auto side = [&](size_t index, float y, float p)
+    {
+        if (predicted && !compareAim)
+            direction = predicted[index];
+        else
+        {
+            direction.setHP(y, p);
+#ifdef XR_PERF_METRICS
+            if (predicted && memcmp(&direction, &predicted[index], sizeof(Fvector)))
+                ++seq.errors;
+#endif
+        }
+    };
+
+    side(0, yaw, pitch - safety_fire_angle);
+    ctx.prepared = readyAfterWait ? &batch.rays[0] : nullptr;
     can_kill_entity(position, direction, distance, rq_storage);
     if (m_can_kill_member && m_can_kill_enemy)
         return;
 
-    float yaw, pitch, safety_fire_angle = PI_DIV_8 * .125f;
-    direction.getHP(yaw, pitch);
-
-    direction.setHP(yaw, pitch - safety_fire_angle);
-    can_kill_entity(position, direction, distance, rq_storage);
-    if (m_can_kill_member && m_can_kill_enemy)
-        return;
-
-    direction.setHP(yaw, pitch + safety_fire_angle);
+    side(1, yaw, pitch + safety_fire_angle);
+    ctx.prepared = readyAfterWait ? &batch.rays[1] : nullptr;
     can_kill_entity(position, direction, distance, rq_storage);
     if (m_can_kill_member)
         return;
 
     bool can_kill_enemy = m_can_kill_enemy;
 
-    direction.setHP(yaw - safety_fire_angle, pitch);
+    side(2, yaw - safety_fire_angle, pitch);
+    ctx.prepared = readyAfterWait ? &batch.rays[2] : nullptr;
     can_kill_entity(position, direction, distance, rq_storage);
     m_can_kill_enemy = can_kill_enemy;
     if (m_can_kill_member)
         return;
 
-    direction.setHP(yaw + safety_fire_angle, pitch);
+    side(3, yaw + safety_fire_angle, pitch);
+    ctx.prepared = readyAfterWait ? &batch.rays[3] : nullptr;
     can_kill_entity(position, direction, distance, rq_storage);
     m_can_kill_enemy = can_kill_enemy;
 }
@@ -1246,6 +1544,12 @@ void CAI_Stalker::update_can_kill_info()
     stalker_ff_gather(this, position, direction, distance, cut);
     can_kill_entity_from(position, direction, distance);
     stalker_ff.candidates.clear();
+    if (ohStats.batches == 256)
+    {
+        Msg("* [oh_batch] shadow=%d batches=256 remote=%u used=%u rejected=%u errors=%u wait_us=%.1f",
+            int(stalker_ff.shadow), ohStats.remote, ohStats.used, ohStats.rejected, ohStats.errors, ohStats.waitUs);
+        ohStats = {};
+    }
 
     // G2a: the aim this pick was cast for
     m_ff_cache_position = position;

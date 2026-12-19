@@ -31,6 +31,11 @@
 #include "Level.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#include "xrCore/Threading/TaskManager.hpp"
+#include <xmmintrin.h>
+#endif
+
 extern const float wounded_enemy_reached_distance;
 
 // 26-framemove-game-next.md, scheduler overrun: the group's distribute_enemies is the tens-of-ms step of the
@@ -206,51 +211,216 @@ IC void process_visible_for_squad_enemy_filler(
         filler(enemy);
 }
 
-/** Optional: only the K nearest enabled visibles (by distance to remembered position) get useful()+filler. */
-IC void fill_enemies_visual_nearest_capped(const CMemoryManager& mem, const CEnemyFiller& filler, u32 max_checks)
+namespace
+{
+struct CandidateDistance
+{
+    float distance;
+    u32 index;
+};
+
+NO_INLINE float memory_candidate_distance(const Fvector& observer, const Fvector& remembered)
+{
+    return observer.distance_to_sqr(remembered);
+}
+
+void cap_memory_candidates(xr_vector<CandidateDistance>& candidates, u32 limit)
+{
+    if (candidates.size() <= limit)
+        return;
+    std::nth_element(candidates.begin(), candidates.begin() + limit, candidates.end(),
+        [](const CandidateDistance& a, const CandidateDistance& b) { return a.distance < b.distance; });
+    candidates.resize(limit);
+}
+
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+struct MemoryRankJob
+{
+    struct Record
+    {
+        Fvector position;
+        bool enabled;
+    };
+    Fvector observer;
+    xr_vector<Record> records;
+    xr_vector<CandidateDistance> result;
+    std::atomic<bool> ready{false};
+    bool fpCompatible{};
+    unsigned fpControl{};
+    size_t executor{};
+};
+
+struct MemoryRankStats
+{
+    u32 batches{}, jobs{}, remote{}, compared{}, used{}, fallback{}, errors{};
+    u64 waitTicks{};
+};
+thread_local MemoryRankStats rankStats;
+
+class MemoryRankBatch
+{
+    static constexpr size_t MaxJobs = 8;
+    struct Entry
+    {
+        ALife::_OBJECT_ID member{};
+        MemoryRankJob job;
+        Task* task{};
+    };
+    Entry entries[MaxJobs];
+    size_t count{};
+    bool shadow{};
+    bool enabled{};
+public:
+    MemoryRankBatch()
+    {
+        static const bool compare = strstr(Core.Params, "-memory_shadow") != nullptr;
+        static const bool use = compare || strstr(Core.Params, "-memory_batch") != nullptr;
+        shadow = compare;
+        enabled = use && TaskScheduler;
+    }
+
+    bool full() const { return !enabled || count == MaxJobs; }
+    bool compare() const { return shadow; }
+
+    void push(ALife::_OBJECT_ID member, const CMemoryManager& memory)
+    {
+        if (!memory.visual().has_objects())
+            return;
+        const auto& objects = memory.visual().objects();
+        if (objects.size() <= AGENT_FILL_ENEMIES_MAX_VISIBLE_CHECKS || objects.size() > 4096)
+            return;
+        auto& entry = entries[count++];
+        entry.member = member;
+        auto& job = entry.job;
+        job.observer = memory.object().Position();
+        job.fpControl = _mm_getcsr() & 0xffc0u;
+        job.records.reserve(objects.size());
+        for (const auto& object : objects)
+            job.records.push_back({object.m_object_params.m_position, object.m_enabled});
+
+        entry.task = &TaskScheduler->AddTask([work = &job]
+        {
+            ZoneScopedN("MemoryBatch/rank");
+            work->executor = TaskManager::GetCurrentWorkerID();
+            work->fpCompatible = (_mm_getcsr() & 0xffc0u) == work->fpControl;
+            if (work->fpCompatible)
+            {
+                work->result.reserve(work->records.size());
+                for (u32 i = 0; i < work->records.size(); ++i)
+                {
+                    const auto& record = work->records[i];
+                    if (record.enabled)
+                        work->result.push_back({memory_candidate_distance(work->observer, record.position), i});
+                }
+                cap_memory_candidates(work->result, AGENT_FILL_ENEMIES_MAX_VISIBLE_CHECKS);
+            }
+            work->ready.store(true, std::memory_order_release);
+        });
+    }
+
+    const xr_vector<CandidateDistance>* find(ALife::_OBJECT_ID member, const CMemoryManager& memory) const
+    {
+        for (size_t i = 0; i < count; ++i)
+        {
+            const auto& entry = entries[i];
+            if (entry.member != member)
+                continue;
+            const auto& job = entry.job;
+            const auto& objects = memory.visual().objects();
+            const auto sameRecord = [](const MemoryRankJob::Record& input,
+                                       const CVisualMemoryManager::CVisibleObject& live)
+            {
+                return input.enabled == live.m_enabled &&
+                    (!input.enabled || memcmp(&input.position, &live.m_object_params.m_position, sizeof(Fvector)) == 0);
+            };
+            // Earlier Lua filters can change the next member's inputs.
+            if (job.ready.load(std::memory_order_acquire) && job.fpCompatible &&
+                job.fpControl == (_mm_getcsr() & 0xffc0u) &&
+                memcmp(&job.observer, &memory.object().Position(), sizeof(Fvector)) == 0 &&
+                std::equal(job.records.begin(), job.records.end(), objects.begin(), objects.end(), sameRecord))
+                return &job.result;
+            ++rankStats.fallback;
+            break;
+        }
+        return nullptr;
+    }
+
+    ~MemoryRankBatch()
+    {
+        if (!count)
+            return;
+        const auto waitStart = xray::perf::Ticks();
+        for (size_t i = 0; i < count; ++i)
+        {
+            TaskScheduler->Wait(*entries[i].task);
+            rankStats.remote += entries[i].job.executor != TaskManager::GetCurrentWorkerID();
+        }
+        rankStats.waitTicks += xray::perf::Ticks() - waitStart;
+        rankStats.jobs += u32(count);
+        if (++rankStats.batches >= 64 || rankStats.errors)
+        {
+            Msg("* [memory_rank] shadow=%d batches=%u jobs=%u remote=%u compared=%u used=%u fallback=%u errors=%u wait_ms=%.3f",
+                int(shadow), rankStats.batches, rankStats.jobs, rankStats.remote, rankStats.compared, rankStats.used,
+                rankStats.fallback, rankStats.errors, xray::perf::TicksToMilliseconds(rankStats.waitTicks));
+            rankStats = {};
+        }
+    }
+};
+#endif
+} // namespace
+
+/** Only the K nearest enabled visibles (by distance to remembered position) get useful() and filler. */
+IC void fill_enemies_visual_nearest_capped(const CMemoryManager& mem, const CEnemyFiller& filler, u32 max_checks
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    , const MemoryRankBatch& batch, ALife::_OBJECT_ID member
+#endif
+)
 {
     const CVisualMemoryManager::VISIBLES& objects = mem.visual().objects();
 
     if (!max_checks || objects.size() <= max_checks)
     {
-        CVisualMemoryManager::VISIBLES::const_iterator I = objects.begin();
-        CVisualMemoryManager::VISIBLES::const_iterator E = objects.end();
-        for (; I != E; ++I)
-            process_visible_for_squad_enemy_filler(*I, mem, filler);
+        for (const auto& object : objects)
+            process_visible_for_squad_enemy_filler(object, mem, filler);
         return;
     }
 
-    struct IdxDist
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    const auto* prepared = batch.find(member, mem);
+    if (prepared && !batch.compare())
     {
-        float d;
-        u32 idx;
-    };
-    xr_vector<IdxDist> tmp;
-    tmp.reserve(objects.size());
+        ++rankStats.used;
+        for (const auto& item : *prepared)
+            process_visible_for_squad_enemy_filler(objects[item.index], mem, filler);
+        return;
+    }
+#endif
+
+    xr_vector<CandidateDistance> candidates;
+    candidates.reserve(objects.size());
     const Fvector& my_pos = mem.object().Position();
-    for (u32 i = 0; i < (u32)objects.size(); ++i)
+    for (u32 i = 0; i < u32(objects.size()); ++i)
     {
-        const CVisualMemoryManager::CVisibleObject& vo = objects[i];
-        if (!vo.m_enabled)
-            continue;
-        tmp.push_back({my_pos.distance_to_sqr(vo.m_object_params.m_position), i});
+        const auto& object = objects[i];
+        if (object.m_enabled)
+            candidates.push_back({memory_candidate_distance(my_pos, object.m_object_params.m_position), i});
     }
 
-    if (tmp.empty())
-        return;
-
-    if (tmp.size() <= max_checks)
+    cap_memory_candidates(candidates, max_checks);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    if (prepared)
     {
-        for (const IdxDist& e : tmp)
-            process_visible_for_squad_enemy_filler(objects[e.idx], mem, filler);
-        return;
+        ++rankStats.compared;
+        const auto sameCandidate = [](const CandidateDistance& a, const CandidateDistance& b)
+        {
+            return a.index == b.index && memcmp(&a.distance, &b.distance, sizeof(float)) == 0;
+        };
+        rankStats.errors += !std::equal(candidates.begin(), candidates.end(),
+            prepared->begin(), prepared->end(), sameCandidate);
     }
-
-    std::nth_element(tmp.begin(), tmp.begin() + ptrdiff_t(max_checks), tmp.end(),
-        [](const IdxDist& a, const IdxDist& b) { return a.d < b.d; });
-    tmp.resize(max_checks);
-    for (const IdxDist& e : tmp)
-        process_visible_for_squad_enemy_filler(objects[e.idx], mem, filler);
+#endif
+    for (const auto& candidate : candidates)
+        process_visible_for_squad_enemy_filler(objects[candidate.index], mem, filler);
 }
 
 IC xr_vector<ALife::_OBJECT_ID> combat_member_ids(const CAgentMemberManager::MEMBER_STORAGE& members)
@@ -334,6 +504,17 @@ void CAgentEnemyManager::fill_enemies()
             return combat_member_ids(object().member().combat_members());
         }();
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+        MemoryRankBatch memoryBatch;
+        // Leave the first member for the game thread while later snapshots are ranked.
+        for (size_t i = 1; i < member_ids.size() && !memoryBatch.full(); ++i)
+        {
+            const auto* member = object().member().get_member(member_ids[i]);
+            if (member && member->m_object && !member->object().memory().enemy().objects().empty())
+                memoryBatch.push(member_ids[i], member->object().memory());
+        }
+#endif
+
         {
             ZoneNamedN(___tracy_fill_squads_loop, "agent_enemy/fill_from_squads/members_loop", true);
             xr_vector<ALife::_OBJECT_ID>::const_iterator I = member_ids.begin();
@@ -363,7 +544,11 @@ void CAgentEnemyManager::fill_enemies()
                     continue;
                 const CEnemyFiller filler(
                     &m_enemies, object().member().mask(&member_order->object()), &enemy_index);
-                fill_enemies_visual_nearest_capped(member_order->object().memory(), filler, AGENT_FILL_ENEMIES_MAX_VISIBLE_CHECKS);
+                fill_enemies_visual_nearest_capped(member_order->object().memory(), filler, AGENT_FILL_ENEMIES_MAX_VISIBLE_CHECKS
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+                    , memoryBatch, *I
+#endif
+                );
             }
         }
     }

@@ -295,6 +295,8 @@ public:
         u32 max_iteration_count = u32(-1), u32 max_visited_node_count = u32(-1)) const;
     u32 SearchNearestVertex(u32 vertex_id, const Fvector& target_position, float range) const;
 
+
+
     /** 33-level-path.md (plans/optimization_mt), M: what the last Search of the calling thread did (thread-local, written
         at its end) - for the [path-spike] line and the level_path/* metrics of xrGame without changing Search's signature.
         `seq` grows by one per Search of the thread: a caller compares it to tell whether its call reached Search. */
@@ -314,6 +316,32 @@ public:
         u32 pops{};
     };
     static const SearchStats& last_search_stats();
+
+#if XR_PERF_METRICS
+    struct PreparedSearch
+    {
+        const CLevelGraph* graph{};
+        u32 start{}, dest{};
+        float range{};
+        u32 iterations{}, limit{};
+        xr_vector<u32> reads;
+        xr_vector<u32> path;
+        SearchStats stats{};
+        bool complete{};
+        std::atomic<bool> ready{false};
+    };
+
+    struct PreparedSearchBatch
+    {
+        PreparedSearch* entries{};
+        size_t count{};
+        bool shadow{};
+        u32 compared{}, used{}, rejected{}, errors{};
+    };
+
+    void prepare_search(PreparedSearch& result) const;
+    static PreparedSearchBatch*& prepared_search_batch();
+#endif
 
     /** 33-level-path.md (plans/optimization_mt), sliced A*: a level A* in time slices. While a caller points
         search_slice() of its thread at one, each Search of the thread with `allow` set may stop once Ticks() passes

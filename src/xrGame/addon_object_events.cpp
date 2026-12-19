@@ -686,15 +686,28 @@ void EmitNetDestroy(const CGameObject* object)
 }
 } // namespace
 
-void ObjectHear(const CGameObject* object, u16 who_id, int sound_type, const Fvector& position, float power)
+void ObjectHear(const CGameObject* object, u16 who_id, int sound_type, const Fvector& position, float power,
+    const GwpValue* prepared, u32* mismatches, u32* compared)
 {
     // The Lua binders ignored sounds of dead listeners and own sounds.
     if (!IsActive(EGroup::Npc) || !object || who_id == object->ID() || !IsAlive(object))
         return;
+    if (prepared && !mismatches)
+    {
+        events::Emit(GW_EVENT_ID("npc_on_hear_callback"), prepared, 6);
+        return;
+    }
     // (obj, who_id, sound_type, dist_sqr, power, position). For plugins sound_type is the engine bit mask;
     // Lua subscribers get the name ("WPN_shoot", ...) through the Lua adapter set in axr_main.script (B3.5).
     const GwpValue args[] = { events::Object(object->ID()), events::Int(who_id), events::Int(sound_type),
         events::Number(position.distance_to_sqr(object->Position())), events::Number(power), events::Vec3(position) };
+    if (prepared && mismatches)
+    {
+        if (compared)
+            ++*compared;
+        if (memcmp(args, prepared, sizeof(args)) != 0)
+            ++*mismatches;
+    }
     events::Emit(GW_EVENT_ID("npc_on_hear_callback"), args, 6);
 }
 

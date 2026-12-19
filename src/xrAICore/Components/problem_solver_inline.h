@@ -389,12 +389,26 @@ TEMPLATE_SPECIALIZATION
 IC void CProblemSolverAbstract::solve()
 {
 #ifndef AI_COMPILER
+    solve_with<void>(nullptr);
+#endif
+}
+
+#ifndef AI_COMPILER
+TEMPLATE_SPECIALIZATION
+template <class Expansion>
+void CProblemSolverAbstract::solve_with(Expansion* expansion)
+{
     // Per-solve evaluator cache window: bump epoch so script evaluators re-read the world once for
     // this solve (actual() + Search) and reuse cached values across A* nodes. World is frozen here.
     ++g_ai_evaluator_solve_epoch;
     m_solution_changed = false;
 
-    if (actual())
+    if constexpr (std::is_void_v<Expansion>)
+    {
+        if (actual())
+            return;
+    }
+    else if (expansion->check_actual([this] { return actual(); }))
         return;
 
     m_actuality = true;
@@ -402,17 +416,26 @@ IC void CProblemSolverAbstract::solve()
     m_current_state.clear();
 
     ZoneScopedN("ai/problem_solver/search");
-    m_failed = !Search(reverse_search ? target_state() : current_state(),
+    m_failed = !search_with(reverse_search ? target_state() : current_state(),
         reverse_search ? current_state() : target_state(), m_solution, GraphEngineSpace::_solver_dist_type(-1), u32(-1),
-        g_ai_nested_planner_graph_search_max_nodes);
-#endif
+        g_ai_nested_planner_graph_search_max_nodes, expansion);
 }
+#endif
 
 #ifndef AI_COMPILER
 TEMPLATE_SPECIALIZATION
 IC bool CProblemSolverAbstract::Search(const CState& FromID, const CState& dest_vertex_id,
     xr_vector<_operator_id_type>& OutPath, GraphEngineSpace::_solver_dist_type max_range, u32 max_iteration_count,
     u32 max_visited_node_count) const
+{
+    return search_with<void>(FromID, dest_vertex_id, OutPath, max_range, max_iteration_count, max_visited_node_count, nullptr);
+}
+
+TEMPLATE_SPECIALIZATION
+template <class Expansion>
+bool CProblemSolverAbstract::search_with(const CState& FromID, const CState& dest_vertex_id,
+    xr_vector<_operator_id_type>& OutPath, GraphEngineSpace::_solver_dist_type max_range, u32 max_iteration_count,
+    u32 max_visited_node_count, Expansion* expansion) const
 {
     auto IsAccessible = [this](const CState& VertexID)
     {
@@ -570,6 +593,8 @@ IC bool CProblemSolverAbstract::Search(const CState& FromID, const CState& dest_
 
         const_iterator i, e;
         begin(CurrentNodeID, i, e);
+        if constexpr (!std::is_void_v<Expansion>)
+            expansion->prepare(CurrentNodeID, i, e);
 
         // F9: what depends on the current node only, out of the neighbour loop: its equivalence to the start and its
         // cost entry. The loop never writes the current node's entry (an equivalent neighbour is skipped below before
@@ -581,7 +606,25 @@ IC bool CProblemSolverAbstract::Search(const CState& FromID, const CState& dest_
         {
             // F9: the neighbour is copied out of m_temp only when the operator applied (IsAccessible looks at
             // m_applied alone), right away as before - nothing runs between value() and the copy
-            const CState& neighbor_value = value(CurrentNodeID, i, reverse_search);
+            const CState& neighbor_value = [&]() -> const CState&
+            {
+                if constexpr (!std::is_void_v<Expansion>)
+                {
+                    if (expansion->available())
+                    {
+                        const auto& result = expansion->next();
+                        if (!expansion->shadow)
+                        {
+                            m_applied = result.applied;
+                            return result.state;
+                        }
+                        const CState& original = value(CurrentNodeID, i, reverse_search);
+                        expansion->compare(result, m_applied, original);
+                        return original;
+                    }
+                }
+                return value(CurrentNodeID, i, reverse_search);
+            }();
             if (!IsAccessible(neighbor_value))
                 continue;
             const CState NeighborID = neighbor_value;

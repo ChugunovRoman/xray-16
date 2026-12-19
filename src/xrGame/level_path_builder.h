@@ -93,6 +93,10 @@ public:
         return true;
     }
 
+#if XR_PERF_METRICS
+    void remember_batch_request() const;
+#endif
+
     void register_to_process()
     {
         m_object->m_wait_for_distributed_computation = true;
@@ -107,6 +111,9 @@ public:
         if (m_deferred)
             return;
 
+#if XR_PERF_METRICS
+        remember_batch_request();
+#endif
         PERF_INC(path_builder_queued);
         Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(this, &CLevelPathBuilder::process));
     }

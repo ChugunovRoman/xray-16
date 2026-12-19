@@ -72,6 +72,12 @@ public:
     virtual ~CActionPlanner();
     virtual void setup(_object_type* object);
     virtual void update();
+
+protected:
+    template <class Solve>
+    void update_using(Solve&& solvePlan);
+
+public:
     virtual void finalize();
     IC COperator& action(const _action_id_type& action_id);
     IC CConditionEvaluator& evaluator(const _condition_type& evaluator_id);

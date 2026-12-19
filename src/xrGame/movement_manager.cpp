@@ -30,6 +30,12 @@
 // Lain: added
 #include "steering_behaviour.h"
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#include "xrCore/Threading/TaskManager.hpp"
+#include <mutex>
+#include <xmmintrin.h>
+#endif
+
 using namespace MovementManager;
 
 // 33-level-path.md (plans/optimization_mt), temporary console switches (not saved), 0 = as before; read by
@@ -435,6 +441,156 @@ u32 s_level_path_spike_lines = 0;
 u32 s_level_path_spike_dropped = 0;
 } // namespace
 
+#if XR_PERF_METRICS
+#if defined(XR_ARCHITECTURE_X64)
+namespace
+{
+constexpr size_t MaxPreparedPaths = 32;
+struct PathRequest
+{
+    u32 start, dest;
+    float range;
+    u32 iterations, limit;
+};
+
+struct PathBatch
+{
+    std::mutex mutex;
+    xr_vector<PathRequest> pending;
+    u32 pendingFrame = u32(-1);
+    CLevelGraph::PreparedSearch jobs[MaxPreparedPaths];
+    Task* tasks[MaxPreparedPaths]{};
+    size_t executors[MaxPreparedPaths]{};
+    bool shadow = strstr(Core.Params, "-path_shadow") != nullptr;
+    bool enabled = shadow || strstr(Core.Params, "-path_batch") != nullptr;
+    CLevelGraph::PreparedSearchBatch view;
+    u32 frames{}, submitted{}, completed{}, remote{}, compared{}, used{}, rejected{}, errors{};
+    u64 searchTicks{};
+};
+
+PathBatch& path_batch()
+{
+    static PathBatch batch;
+    return batch;
+}
+
+void begin_path_batch()
+{
+    ZoneScopedN("PathBuilderBatch/launch");
+    auto& batch = path_batch();
+    std::lock_guard lock(batch.mutex);
+    if (!TaskScheduler || batch.pendingFrame != Device.dwFrame || batch.pending.empty() || !ai().get_level_graph())
+        return;
+
+    const auto* graph = &ai().level_graph();
+    auto& view = batch.view;
+    view = { batch.jobs, batch.pending.size(), batch.shadow };
+    const unsigned fpControl = _mm_getcsr() & 0xffc0u;
+    for (size_t i = 0; i < view.count; ++i)
+    {
+        const auto request = batch.pending[i];
+        auto& job = batch.jobs[i];
+        job.graph = graph;
+        job.start = request.start;
+        job.dest = request.dest;
+        job.range = request.range;
+        job.iterations = request.iterations;
+        job.limit = request.limit;
+        job.complete = false;
+        job.stats = {};
+        job.ready.store(false, std::memory_order_relaxed);
+        batch.tasks[i] = &TaskScheduler->AddTask([work = &job, executor = &batch.executors[i], fpControl]
+        {
+            *executor = TaskManager::GetCurrentWorkerID();
+            if ((_mm_getcsr() & 0xffc0u) == fpControl)
+                work->graph->prepare_search(*work);
+            work->ready.store(true, std::memory_order_release);
+        });
+    }
+    batch.pending.clear();
+}
+
+void end_path_batch()
+{
+    ZoneScopedN("PathBuilderBatch/join");
+    auto& batch = path_batch();
+    auto& view = batch.view;
+    for (size_t i = 0; i < view.count; ++i)
+    {
+        TaskScheduler->Wait(*batch.tasks[i]);
+        ++batch.submitted;
+        batch.remote += batch.executors[i] != TaskManager::GetCurrentWorkerID();
+        batch.completed += batch.jobs[i].complete;
+        batch.searchTicks += batch.jobs[i].stats.ticks;
+    }
+    batch.compared += view.compared;
+    batch.used += view.used;
+    batch.rejected += view.rejected;
+    batch.errors += view.errors;
+    view = {};
+    if (++batch.frames >= 32 || batch.errors)
+    {
+        Msg("* [path_batch] shadow=%d frames=%u submitted=%u remote=%u completed=%u compared=%u used=%u rejected=%u errors=%u worker_ms=%.3f",
+            int(batch.shadow), batch.frames, batch.submitted, batch.remote, batch.completed, batch.compared, batch.used,
+            batch.rejected, batch.errors, xray::perf::TicksToMilliseconds(batch.searchTicks));
+        batch.frames = batch.submitted = batch.remote = batch.completed = batch.compared = batch.used = batch.rejected =
+            batch.errors = 0;
+        batch.searchTicks = 0;
+    }
+}
+} // namespace
+#endif
+
+void CLevelPathBuilder::remember_batch_request() const
+{
+#if defined(XR_ARCHITECTURE_X64)
+    auto& batch = path_batch();
+    if (!batch.enabled || (!batch.shadow && ai_level_path_budget_us > 0) || m_start_vertex_id == m_dest_vertex_id)
+        return;
+
+    const auto* evaluator = m_object->level_path().evaluator();
+    if (!evaluator)
+        return;
+    std::lock_guard lock(batch.mutex);
+    if (batch.pendingFrame != Device.dwFrame)
+    {
+        batch.pendingFrame = Device.dwFrame;
+        batch.pending.clear();
+    }
+    auto enqueue = [&](u32 limit)
+    {
+        if (batch.pending.size() >= MaxPreparedPaths)
+            return;
+        const PathRequest input{ m_start_vertex_id, m_dest_vertex_id, evaluator->max_range,
+            evaluator->max_iteration_count, limit };
+        const auto sameRequest = [&](const PathRequest& old)
+        {
+            return old.start == input.start && old.dest == input.dest && old.range == input.range &&
+                old.iterations == input.iterations && old.limit == input.limit;
+        };
+        if (std::none_of(batch.pending.begin(), batch.pending.end(), sameRequest))
+            batch.pending.push_back(input);
+    };
+
+    enqueue(evaluator->max_visited_node_count);
+    extern int ai_obstacle_path_visited_cap;
+    if (ai_obstacle_path_visited_cap > 0 && u32(ai_obstacle_path_visited_cap) < evaluator->max_visited_node_count)
+        enqueue(u32(ai_obstacle_path_visited_cap));
+#endif
+}
+
+void ScheduleLevelPathBatch()
+{
+#if defined(XR_ARCHITECTURE_X64)
+    auto& batch = path_batch();
+    if (!batch.enabled || (!batch.shadow && ai_level_path_budget_us > 0))
+        return;
+    Device.seqParallel.insert(Device.seqParallel.begin(), fastdelegate::FastDelegate0<>(&begin_path_batch));
+    Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(&end_path_batch));
+#endif
+}
+#endif
+
 void CLevelPathBuilder::process()
 {
     ZoneScopedN("level_path_build");
@@ -513,7 +669,17 @@ void CLevelPathBuilder::process()
     CLevelGraph::SearchSlice* const outer_slice = thread_slice;
     thread_slice = sliced ? &slice : nullptr;
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    auto& prepared = CLevelGraph::prepared_search_batch();
+    auto* const previous = prepared;
+    auto& batch = path_batch();
+    if (batch.view.count && (batch.shadow || budget_us == 0))
+        prepared = &batch.view;
+#endif
     m_object->build_level_path();
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    prepared = previous;
+#endif
 
     thread_slice = outer_slice;
     const u64 ticks = xray::perf::Ticks() - search_t0;

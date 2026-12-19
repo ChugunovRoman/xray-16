@@ -10,6 +10,7 @@
 
 class CGameObject;
 class IGameObject;
+struct GwpValue;
 
 namespace gw::addons::objevents
 {
@@ -120,7 +121,8 @@ void ObjectUse(const CGameObject* object, const IGameObject* user);  // alive NP
 void ObjectNetSpawn(const CGameObject* object);                      // npc (alive) / monster, after the Lua binder
 void ObjectNetDestroy(const CGameObject* object);                    // npc, before the Lua binder
 // npc_on_hear_callback: for stalkers and monsters (like the Lua binders). sound_type: the engine bit mask.
-void ObjectHear(const CGameObject* object, u16 who_id, int sound_type, const Fvector& position, float power);
+void ObjectHear(const CGameObject* object, u16 who_id, int sound_type, const Fvector& position, float power,
+    const GwpValue* prepared = nullptr, u32* mismatches = nullptr, u32* compared = nullptr);
 bool WantsHear(); // the event is sent by the engine and has subscribers: queue sounds even without a Lua slot
 
 // Group lifecycle (B-4): the actor binder. The first argument of these events is the Lua actor binder, which the

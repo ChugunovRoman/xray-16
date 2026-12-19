@@ -12,6 +12,9 @@
 #endif
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #include "addon_object_events.h"
+#include "addon_event_bus.h"
+#include <chrono>
+#include "xrCore/Threading/TaskManager.hpp"
 #include "script_entity.h"
 #include "CustomMonster.h"
 #include "xrEngine/Feel_Vision.h"
@@ -771,7 +774,99 @@ void CScriptEntity::sound_callback(
 CEntity* CScriptEntity::GetCurrentEnemy() { return (0); }
 CEntity* CScriptEntity::GetCurrentCorpse() { return (0); }
 int CScriptEntity::get_enemy_strength() { return (0); }
-void CScriptEntity::process_sound_callbacks()
+namespace
+{
+struct HearInput
+{
+    u16 id;
+    Fvector listener;
+    CScriptEntity::CSavedSound sound;
+};
+struct HearOutput { GwpValue args[6]; };
+xr_vector<HearInput> hearInputs;
+xr_vector<HearOutput> hearOutputs;
+xr_vector<size_t> hearOffsets;
+bool hearShadow = false;
+u32 hearMatches = 0, hearMismatch = 0, hearCompared = 0;
+using HearClock = std::chrono::steady_clock;
+HearClock::time_point prepareBegin, prepareEnd;
+struct HearStats
+{
+    u32 frames{}, inputs{}, matched{}, compared{}, errors{};
+    double snapshot{}, worker{}, overlap{}, wait{};
+};
+HearStats hearStats;
+double HearMs(HearClock::duration d)
+{
+    return std::chrono::duration<double, std::milli>(d).count();
+}
+
+void PrepareHearing()
+{
+    ZoneScopedN("hearing/prepare");
+    prepareBegin = HearClock::now();
+    using namespace gw::addons;
+    hearOutputs.resize(hearInputs.size());
+    for (size_t i = 0; i < hearInputs.size(); ++i)
+    {
+        const auto& input = hearInputs[i];
+        const auto& s = input.sound;
+        hearOutputs[i] = { { events::Object(input.id), events::Int(s.m_game_object_id), events::Int(s.m_sound_type),
+            events::Number(s.m_position.distance_to_sqr(input.listener)), events::Number(s.m_sound_power),
+            events::Vec3(s.m_position) } };
+    }
+    prepareEnd = HearClock::now();
+}
+}
+
+void CScriptEntity::RunGcWithHearing()
+{
+    static const bool shadow = strstr(Core.Params, "-hear_shadow") != nullptr;
+    static const bool enabled = shadow || strstr(Core.Params, "-hear_prepare") != nullptr;
+    hearOffsets.clear();
+    if (!enabled || !TaskScheduler || s_sound_callback_queue.size() < 128)
+    {
+        Level().script_gc();
+        return;
+    }
+    hearShadow = shadow;
+    hearMatches = hearMismatch = hearCompared = 0;
+    const auto start = HearClock::now();
+    {
+        ZoneScopedN("hearing/snapshot");
+        hearInputs.clear();
+        for (u16 id : s_sound_callback_queue)
+        {
+            hearOffsets.push_back(hearInputs.size());
+            auto* obj = Level().Objects.net_Find(id);
+            auto* npc = obj ? obj->cast_custom_monster() : nullptr;
+            if (!npc || npc->getDestroy())
+                continue;
+            const auto& sounds = static_cast<CScriptEntity&>(*npc).m_saved_sounds;
+            for (size_t i = 0; i < _min(sounds.size(), SCRIPT_ENTITY_SOUND_CALLBACKS_PER_UPDATE); ++i)
+                hearInputs.push_back({ id, npc->Position(), sounds[i] });
+        }
+        hearOffsets.push_back(hearInputs.size());
+    }
+    Task& task = TaskScheduler->AddTask([] { PrepareHearing(); });
+    TaskScheduler->WakeAllWorkers();
+    const auto gcBegin = HearClock::now();
+    Level().script_gc();
+    const auto gcEnd = HearClock::now();
+    {
+        ZoneScopedN("hearing/wait");
+        TaskScheduler->Wait(task);
+    }
+    hearStats.wait += HearMs(HearClock::now() - gcEnd);
+    hearStats.snapshot += HearMs(gcBegin - start);
+    hearStats.worker += HearMs(prepareEnd - prepareBegin);
+    const auto left = prepareBegin > gcBegin ? prepareBegin : gcBegin;
+    const auto right = prepareEnd < gcEnd ? prepareEnd : gcEnd;
+    if (right > left)
+        hearStats.overlap += HearMs(right - left);
+}
+
+void CScriptEntity::process_sound_callbacks(size_t queueIndex)
 {
     NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::ScriptEntityProcessSoundCallbacks);
     if (m_saved_sounds.empty())
@@ -800,8 +895,26 @@ void CScriptEntity::process_sound_callbacks()
             {
                 NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::ScriptEntitySoundPluginEvent);
                 const CSavedSound& saved_sound = m_saved_sounds[i];
+                // Lua and earlier listeners can change either position or even replace the source.
+                const GwpValue* prepared = nullptr;
+                if (queueIndex + 1 < hearOffsets.size() && hearOffsets[queueIndex] + i < hearOffsets[queueIndex + 1])
+                {
+                    const size_t slot = hearOffsets[queueIndex] + i;
+                    const auto& in = hearInputs[slot];
+                    const auto& s = in.sound;
+                    if (listener.ID() == in.id && s.m_game_object_id == saved_sound.m_game_object_id &&
+                        s.m_sound_type == saved_sound.m_sound_type &&
+                        !memcmp(&s.m_sound_power, &saved_sound.m_sound_power, sizeof(float)) &&
+                        !memcmp(&s.m_position, &saved_sound.m_position, sizeof(Fvector)) &&
+                        !memcmp(&in.listener, &listener.Position(), sizeof(Fvector)))
+                    {
+                        prepared = hearOutputs[slot].args;
+                        ++hearMatches;
+                    }
+                }
                 gw::addons::objevents::ObjectHear(&listener, saved_sound.m_game_object_id, saved_sound.m_sound_type,
-                    saved_sound.m_position, saved_sound.m_sound_power);
+                    saved_sound.m_position, saved_sound.m_sound_power, prepared, hearShadow ? &hearMismatch : nullptr,
+                    hearShadow ? &hearCompared : nullptr);
             }
         }
     }
@@ -856,7 +969,7 @@ void CScriptEntity::ProcessQueuedSoundCallbacks()
             continue;
         }
         entity.m_sound_callbacks_queued = false;
-        entity.process_sound_callbacks();
+        entity.process_sound_callbacks(i);
         ++processed;
         // More than SCRIPT_ENTITY_SOUND_CALLBACKS_PER_UPDATE saved: the rest in the next frame, as in UpdateCL.
         // A callback may also have queued this NPC again already
@@ -867,4 +980,21 @@ void CScriptEntity::ProcessQueuedSoundCallbacks()
         }
     }
     PERF_ADD(game_hear_npcs, processed);
+    if (!hearOffsets.empty())
+    {
+        auto& stats = hearStats;
+        ++stats.frames;
+        stats.inputs += static_cast<u32>(hearInputs.size());
+        stats.matched += hearMatches;
+        stats.errors += hearMismatch;
+        stats.compared += hearCompared;
+        if (stats.frames >= 64 || hearMismatch)
+        {
+            Msg("* [hearing] frames=%u inputs=%u matched=%u compared=%u errors=%u snapshot=%.3f worker=%.3f overlap=%.3f wait=%.3f",
+                stats.frames, stats.inputs, stats.matched, stats.compared, stats.errors, stats.snapshot, stats.worker,
+                stats.overlap, stats.wait);
+            stats = {};
+        }
+        hearOffsets.clear();
+    }
 }

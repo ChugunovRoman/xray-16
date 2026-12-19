@@ -20,6 +20,8 @@
 #include "Missile.h"
 #include "ai_monster_space.h"
 #include <atomic>
+#include "xrCore/Threading/TaskManager.hpp"
+#include <chrono>
 
 using namespace ObjectHandlerSpace;
 
@@ -638,12 +640,127 @@ void CObjectHandlerPlanner::remove_item(CInventoryItem* inventory_item)
     remove_operators(&inventory_item->object());
 }
 
+#ifdef XR_PERF_METRICS
+namespace
+{
+using PlannerClock = std::chrono::steady_clock;
+struct PlannerTotals
+{
+    u32 calls{}, searches{}, nodes{}, batches{}, remote{}, operators{}, errors{};
+    double solveUs{}, actualUs{}, expandUs{}, waitUs{};
+    u32 current{};
+};
+thread_local PlannerTotals plannerTotals;
+
+// During expansion both lanes only read the current node and operator definitions.
+// Join before any evaluator, weight calculation or change to the search frontier.
+struct WeaponExpansion
+{
+    using State = GraphEngineSpace::CWorldState;
+    struct Result
+    {
+        State state;
+        bool applied{};
+    };
+    bool shadow;
+    bool parallel;
+    xr_vector<Result> results;
+    size_t cursor{};
+    bool available() const { return cursor < results.size(); }
+    const Result& next() { return results[cursor++]; }
+    void compare(const Result& result, bool applied, const State& original)
+    {
+        if (result.applied != applied || (applied && !(result.state == original)))
+        {
+            ++plannerTotals.errors;
+            Msg("! [weapon_plan] mismatch frame=%u slot=%u", Device.dwFrame, u32(cursor - 1));
+        }
+    }
+
+    template <class Check>
+    bool check_actual(Check check)
+    {
+        ZoneScopedN("ObjectHandler/actual");
+        const auto start = PlannerClock::now();
+        const bool current = check();
+        plannerTotals.actualUs += std::chrono::duration<double, std::micro>(PlannerClock::now() - start).count();
+        plannerTotals.current += current;
+        return current;
+    }
+
+    template <class Iterator>
+    void prepare(const State& node, Iterator first, Iterator last)
+    {
+        ZoneScopedN("ProcessParallelSequence/weapon_expand");
+        ++plannerTotals.nodes;
+        const size_t count = last - first;
+        cursor = results.size();
+        if (!parallel || !TaskScheduler || count < 16)
+            return;
+        const auto start = PlannerClock::now();
+        results.resize(count);
+        cursor = 0;
+        auto expand = [&](size_t begin, size_t end)
+        {
+            for (size_t j = begin; j < end; ++j)
+            {
+                auto& out = results[j];
+                const GraphEngineSpace::CWorldOperator& op = *first[j].m_operator;
+                out.applied = op.applicable_reverse(op.effects(), op.conditions(), node) &&
+                    op.apply_reverse(node, op.effects(), out.state, op.conditions());
+            }
+        };
+        size_t executor = 0;
+        Task& task = TaskScheduler->AddTask([&]
+        {
+            ZoneScopedN("ProcessParallelSequence/weapon_worker");
+            executor = TaskManager::GetCurrentWorkerID();
+            expand(count / 2, count);
+        });
+        expand(0, count / 2);
+        const auto wait = PlannerClock::now();
+        TaskScheduler->Wait(task);
+        const auto done = PlannerClock::now();
+        ++plannerTotals.batches;
+        plannerTotals.operators += u32(count);
+        plannerTotals.remote += executor != TaskManager::GetCurrentWorkerID();
+        plannerTotals.expandUs += std::chrono::duration<double, std::micro>(done - start).count();
+        plannerTotals.waitUs += std::chrono::duration<double, std::micro>(done - wait).count();
+    }
+};
+}
+#endif
+
 void CObjectHandlerPlanner::update()
 {
     ZoneScopedN("CObjectHandlerPlanner::update");
 #ifdef LOG_ACTION
     if ((psAI_Flags.test(aiGOAPObject) && !m_use_log) || (!psAI_Flags.test(aiGOAPObject) && m_use_log))
         set_use_log(!!psAI_Flags.test(aiGOAPObject));
+#endif
+#ifdef XR_PERF_METRICS
+    static const bool shadow = strstr(Core.Params, "-weapon_shadow") != nullptr;
+    static const bool parallel = shadow || strstr(Core.Params, "-weapon_batch") != nullptr;
+    static const bool measure = parallel || strstr(Core.Params, "-weapon_profile") != nullptr;
+    if (measure && xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler)
+    {
+        update_using([this]
+        {
+            const auto start = PlannerClock::now();
+            WeaponExpansion expansion{ shadow, parallel, {} };
+            solve_with(&expansion);
+            auto& t = plannerTotals;
+            t.solveUs += std::chrono::duration<double, std::micro>(PlannerClock::now() - start).count();
+            t.searches += m_solution_changed;
+            if (++t.calls == 32768)
+            {
+                Msg("* [weapon_plan] calls=%u searches=%u nodes=%u batches=%u remote=%u operators=%u errors=%u solve_us=%.1f expand_us=%.1f wait_us=%.1f actual_us=%.1f current=%u",
+                    t.calls, t.searches, t.nodes, t.batches, t.remote, t.operators, t.errors, t.solveUs, t.expandUs, t.waitUs, t.actualUs, t.current);
+                t = {};
+            }
+        });
+        return;
+    }
 #endif
     inherited::update();
 }

@@ -1795,6 +1795,12 @@ void CAI_Stalker::UpdateCL()
                 VERIFY(I == Device.seqParallel.end());
 #endif
                 Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(this, &CAI_Stalker::update_object_handler));
+#ifdef XR_PERF_METRICS
+                extern void QueueObjectHandlerAim(u16, const Fvector&);
+                // Only speculate for recent full picks. A cold shooter always uses the normal path.
+                if (m_pick_time && Device.dwTimeGlobal - m_pick_time <= 500u)
+                    QueueObjectHandlerAim(ID(), eye_matrix.k);
+#endif
             }
             else
             {

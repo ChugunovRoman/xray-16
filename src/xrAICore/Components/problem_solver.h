@@ -162,6 +162,17 @@ public:
         GraphEngineSpace::_solver_dist_type max_range, u32 max_iteration_count, u32 max_visited_node_count) const;
 #endif
     IC void solve();
+
+protected:
+#ifndef AI_COMPILER
+    template <class Expansion>
+    void solve_with(Expansion* expansion);
+    template <class Expansion>
+    bool search_with(const CState& from, const CState& dest, xr_vector<_operator_id_type>& path,
+        GraphEngineSpace::_solver_dist_type range, u32 iterations, u32 nodes, Expansion* expansion) const;
+#endif
+
+public:
     IC const xr_vector<_operator_id_type>& solution() const;
     virtual void clear();
 };

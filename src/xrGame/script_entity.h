@@ -110,7 +110,8 @@ public:
     virtual CEntity* GetCurrentEnemy();
     virtual CEntity* GetCurrentCorpse();
     virtual int get_enemy_strength();
-    void process_sound_callbacks();
+    void process_sound_callbacks(size_t queueIndex);
+    static void RunGcWithHearing();
     // plans/optimization_mt/06-framemove-offload.md, B5: the sound callbacks of the NPCs that heard something always
     // run here, on the game logic thread (CLevel::OnGameLogicFrame, right after SoundEvent_Dispatch), not in
     // CCustomMonster::UpdateCL on main. Same rate: a frame whose UpdateCL the NPC skips (the UpdateCL LOD, processing

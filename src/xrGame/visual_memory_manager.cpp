@@ -38,6 +38,10 @@
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #endif // MASTER_GOLD
 
+#if XR_PERF_METRICS
+#include "xrCore/Threading/TaskManager.hpp"
+#endif
+
 void SetActorVisibility(u16 who, float value);
 
 struct SRemoveOfflinePredicate
@@ -850,6 +854,18 @@ squad_mask_type CVisualMemoryManager::mask() const
     return (m_stalker->agent_manager().member().mask(m_stalker));
 }
 
+#if XR_PERF_METRICS
+namespace
+{
+struct MemoryExpiryStats
+{
+    u32 batches{}, remote{}, compared{}, used{}, fallback{}, errors{};
+    u64 waitTicks{};
+};
+thread_local MemoryExpiryStats expiryStats;
+}
+#endif
+
 void CVisualMemoryManager::update(float time_delta)
 {
     START_PROFILE("Memory Manager/visuals/update")
@@ -877,6 +893,38 @@ void CVisualMemoryManager::update(float time_delta)
     squad_mask_type mask = this->mask();
     m_visible_objects.clear();
 
+#if XR_PERF_METRICS
+    static const bool shadowExpiry = strstr(Core.Params, "-memory_shadow") != nullptr;
+    static const bool batchExpiry = shadowExpiry || strstr(Core.Params, "-memory_batch") != nullptr;
+    Task* expiryTask = nullptr;
+    thread_local xr_vector<u32> expired;
+    struct ExpiryJob
+    {
+        const VISIBLES* records;
+        xr_vector<u32>* result;
+        size_t split;
+        u32 now;
+        u32 stillVisible;
+        size_t executor{};
+    };
+    ExpiryJob expiry{m_objects, &expired, 0, Device.dwTimeGlobal, current_state().m_still_visible_time};
+    if (batchExpiry && TaskScheduler && m_stalker && m_objects->size() >= 64)
+    {
+        expiry.split = m_objects->size() / 2;
+        // The sensory read below only copies the feel-vision list. The game thread remains
+        // the owner of squad memory and the other half of the expiry pass touches disjoint records.
+        expiryTask = &TaskScheduler->AddTask([work = &expiry]
+        {
+            ZoneScopedN("MemoryBatch/expiry");
+            work->executor = TaskManager::GetCurrentWorkerID();
+            work->result->clear();
+            for (size_t i = work->split; i < work->records->size(); ++i)
+                if ((*work->records)[i].m_level_time + work->stillVisible < work->now)
+                    work->result->push_back(u32(i));
+        });
+    }
+#endif
+
     START_PROFILE("Memory Manager/visuals/update/feel_vision_get")
     if (m_object)
         m_object->feel_vision_get(m_visible_objects);
@@ -889,11 +937,65 @@ void CVisualMemoryManager::update(float time_delta)
 
     START_PROFILE("Memory Manager/visuals/update/make_invisible")
     {
-        xr_vector<CVisibleObject>::iterator I = m_objects->begin();
-        xr_vector<CVisibleObject>::iterator E = m_objects->end();
-        for (; I != E; ++I)
-            if ((*I).m_level_time + current_state().m_still_visible_time < Device.dwTimeGlobal)
-                (*I).visible(mask, false);
+        const auto isExpired = [&](size_t i)
+        {
+            return (*m_objects)[i].m_level_time + current_state().m_still_visible_time < Device.dwTimeGlobal;
+        };
+        size_t first = 0;
+#if XR_PERF_METRICS
+        if (expiryTask)
+        {
+            for (; first < expiry.split; ++first)
+                if (isExpired(first))
+                    (*m_objects)[first].visible(mask, false);
+
+            auto& stats = expiryStats;
+            const auto waitStart = xray::perf::Ticks();
+            TaskScheduler->Wait(*expiryTask);
+            stats.waitTicks += xray::perf::Ticks() - waitStart;
+            ++stats.batches;
+            stats.remote += expiry.executor != TaskManager::GetCurrentWorkerID();
+
+            if (expiry.now != Device.dwTimeGlobal || expiry.stillVisible != current_state().m_still_visible_time)
+                ++stats.fallback;
+            else if (shadowExpiry)
+            {
+                size_t prepared = 0;
+                for (size_t i = expiry.split; i < m_objects->size(); ++i)
+                {
+                    if (isExpired(i))
+                    {
+                        if (prepared >= expired.size() || expired[prepared] != i)
+                        {
+                            ++stats.errors;
+                            break;
+                        }
+                        ++prepared;
+                    }
+                }
+                stats.errors += prepared != expired.size();
+                ++stats.compared;
+            }
+            else
+            {
+                for (const u32 i : expired)
+                    (*m_objects)[i].visible(mask, false);
+                first = m_objects->size();
+                ++stats.used;
+            }
+
+            if (stats.batches >= 128 || stats.errors)
+            {
+                Msg("* [memory_expiry] shadow=%d batches=%u remote=%u compared=%u used=%u fallback=%u errors=%u wait_ms=%.3f",
+                    int(shadowExpiry), stats.batches, stats.remote, stats.compared, stats.used, stats.fallback,
+                    stats.errors, xray::perf::TicksToMilliseconds(stats.waitTicks));
+                stats = {};
+            }
+        }
+#endif
+        for (; first < m_objects->size(); ++first)
+            if (isExpired(first))
+                (*m_objects)[first].visible(mask, false);
     }
     STOP_PROFILE
 

@@ -62,6 +62,13 @@ IC _object_type& CPlanner::object() const
 TEMPLATE_SPECIALIZATION
 void CPlanner::update()
 {
+    update_using([this] { this->solve(); });
+}
+
+TEMPLATE_SPECIALIZATION
+template <class Solve>
+void CPlanner::update_using(Solve&& solvePlan)
+{
 #if XR_PERF_METRICS
     // 24-critical-path.md, M8: CStalkerCombatPlanner / CStalkerDangerPlanner::update tag the planner update they call
     // (PERF_AI_PLANNER). The tag is taken here: the planners nested in this one see None and time nothing, so the
@@ -76,7 +83,7 @@ void CPlanner::update()
         xray::perf::ScopedTime perf_solve(
             perf_role ? ai_planner_stage_perf_metric(perf_role, 0) : xray::perf::Metric::Count, perf_role != 0);
 #endif
-        this->solve();
+        solvePlan();
     }
     m_solving = false;
 

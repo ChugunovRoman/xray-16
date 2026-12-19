@@ -227,11 +227,26 @@ thread_local CLevelGraph::SearchSlice* tls_search_slice = nullptr;
 
 std::atomic<u32> s_level_graph_generation{0};
 
+template <bool Prepare>
+bool search_accessible(const CLevelGraph& graph, u32 vertex, xr_vector<u32>* reads)
+{
+    if constexpr (Prepare)
+    {
+        if (!graph.valid_vertex_id(vertex))
+            return false;
+        reads->push_back(vertex);
+        return true;
+    }
+    else
+        return graph.is_accessible(vertex);
+}
+
 // Skip the loop for identical endpoints, masked vertices or a destination with no way in from this start.
 // Returns 1 = found, 0 = not found (out_path set as the old code did), -1 = the loop has to run (out_path untouched)
+template <bool Prepare = false>
 int search_begin(const CLevelGraph& graph, const LevelGraph::CLevelGraphManager& vertices, SearchRun& run,
     u32 generation, u64 mask_signature, u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>& out_path,
-    float max_range, u32 max_iteration_count, u32 max_visited_node_count)
+    float max_range, u32 max_iteration_count, u32 max_visited_node_count, xr_vector<u32>* reads = nullptr)
 {
     run.open.clear();
     run.nodes.begin();
@@ -254,7 +269,8 @@ int search_begin(const CLevelGraph& graph, const LevelGraph::CLevelGraphManager&
         return 1;
     }
 
-    if (!graph.is_accessible(start_vertex_id) || !graph.is_accessible(dest_vertex_id) ||
+    if (!search_accessible<Prepare>(graph, start_vertex_id, reads) ||
+        !search_accessible<Prepare>(graph, dest_vertex_id, reads) ||
         vertices.excludes_start(start_vertex_id, dest_vertex_id))
     {
         out_path.clear();
@@ -273,7 +289,9 @@ int search_begin(const CLevelGraph& graph, const LevelGraph::CLevelGraphManager&
 // the A* loop on the state of run, see CLevelGraph::Search. deadline != 0: every 64 pops the loop checks Ticks() and,
 // once past it, stops before the next pop with the counters saved in run (SearchEnd::aside, out_path untouched).
 // Only the loop head can stop it, so a continued run makes the very steps a whole one makes
-SearchEnd search_loop(const CLevelGraph& graph, SearchRun& run, xr_vector<u32>& out_path, u64 deadline)
+template <bool Prepare = false>
+SearchEnd search_loop(const CLevelGraph& graph, SearchRun& run, xr_vector<u32>& out_path, u64 deadline,
+    xr_vector<u32>* reads = nullptr)
 {
     using CLevelVertex = CLevelGraph::CLevelVertex;
     SearchNodeTable& nodes = run.nodes;
@@ -305,6 +323,12 @@ SearchEnd search_loop(const CLevelGraph& graph, SearchRun& run, xr_vector<u32>& 
     u32 pops = 0;
     while (!open.empty() && max_iteration_count > 0)
     {
+        if constexpr (Prepare)
+        {
+            // Bound speculative work even on an unreachable goal.
+            if (reads->size() >= 4096 || pops >= 4096)
+                return SearchEnd::aside;
+        }
         if (deadline && (pops & 63) == 63 && xray::perf::Ticks() >= deadline)
         {
             run.iterations_left = max_iteration_count;
@@ -363,7 +387,7 @@ SearchEnd search_loop(const CLevelGraph& graph, SearchRun& run, xr_vector<u32>& 
                 continue;
 
             const u32 neighbor_id = node->link(neighbor_index);
-            if (!graph.is_accessible(neighbor_id))
+            if (!search_accessible<Prepare>(graph, neighbor_id, reads))
                 continue;
 
             CLevelVertex* neighbor = graph.vertex(neighbor_id);
@@ -1110,6 +1134,33 @@ bool CLevelGraph::search_put_aside()
 // same access mask by m_mask_signature - continues it. Nothing else feeds the A*, so the continued search pops,
 // opens and pushes exactly what the whole one would: the same visited count and the same path, only later. No slot
 // free: the search runs to the end, as before.
+#if XR_PERF_METRICS
+CLevelGraph::PreparedSearchBatch*& CLevelGraph::prepared_search_batch()
+{
+    thread_local PreparedSearchBatch* batch{};
+    return batch;
+}
+
+void CLevelGraph::prepare_search(PreparedSearch& result) const
+{
+    ZoneScopedN("PathBuilderBatch/search");
+    SearchRun& run = tls_search_run;
+    result.reads.clear();
+    result.path.clear();
+    const u64 start = xray::perf::Ticks();
+    const int head = search_begin<true>(*this, *m_nodes, run, m_search_generation, 0, result.start, result.dest,
+        result.path, result.range, result.iterations, result.limit, &result.reads);
+    const auto end = head < 0 ? search_loop<true>(*this, run, result.path, 0, &result.reads) :
+        (head ? SearchEnd::found : SearchEnd::failed);
+    result.complete = end != SearchEnd::aside;
+    result.stats.visited = run.nodes.size();
+    result.stats.pops = run.pops;
+    result.stats.cap_hit = run.cap_hit;
+    result.stats.success = end == SearchEnd::found;
+    result.stats.ticks = xray::perf::Ticks() - start;
+}
+#endif
+
 bool CLevelGraph::Search(u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>& out_path, float max_range,
     u32 max_iteration_count, u32 max_visited_node_count) const
 {
@@ -1135,11 +1186,42 @@ bool CLevelGraph::Search(u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>
         return false;
     }
 
+#if XR_PERF_METRICS
+    PreparedSearchBatch* const batch = prepared_search_batch();
+    const PreparedSearch* prepared = nullptr;
+    if (batch && (!sliced || batch->shadow))
+    {
+        for (size_t i = 0; i < batch->count; ++i)
+        {
+            const auto& job = batch->entries[i];
+            if (job.graph != this || job.start != start_vertex_id || job.dest != dest_vertex_id ||
+                job.range != max_range || job.iterations != max_iteration_count || job.limit != max_visited_node_count)
+                continue;
+            if (!job.ready.load(std::memory_order_acquire) || !job.complete ||
+                !std::all_of(job.reads.begin(), job.reads.end(), [this](u32 vertex) { return is_accessible(vertex); }))
+            {
+                ++batch->rejected;
+                break;
+            }
+            prepared = &job;
+            break;
+        }
+    }
+#endif
     SearchRun* run = &tls_search_run;
     SearchEnd end = SearchEnd::failed;
     bool resumed = false;
     bool no_slot = false;
     u32 dropped = 0;
+#if XR_PERF_METRICS
+    if (prepared && !batch->shadow)
+    {
+        ++batch->used;
+        out_path.assign(prepared->path.begin(), prepared->path.end());
+        end = prepared->stats.success ? SearchEnd::found : SearchEnd::failed;
+    }
+    else
+#endif
     if (!sliced)
     {
         const int head = search_begin(*this, *m_nodes, *run, m_search_generation, 0, start_vertex_id, dest_vertex_id,
@@ -1248,8 +1330,6 @@ bool CLevelGraph::Search(u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>
 
     const u32 visited = run->nodes.size();
     const bool result = end == SearchEnd::found;
-    ZoneValue(visited);
-
     stats.visited = visited;
     stats.ticks = ticks;
     stats.success = result;
@@ -1257,6 +1337,28 @@ bool CLevelGraph::Search(u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>
     stats.put_aside = end == SearchEnd::aside;
     stats.slice = slice_number;
     stats.pops = run->pops;
+
+#if XR_PERF_METRICS
+    if (prepared && !batch->shadow)
+    {
+        stats.visited = prepared->stats.visited;
+        stats.pops = prepared->stats.pops;
+        stats.cap_hit = prepared->stats.cap_hit;
+    }
+    else if (prepared && end != SearchEnd::aside)
+    {
+        ++batch->compared;
+        if (stats.success != prepared->stats.success || stats.visited != prepared->stats.visited ||
+            stats.pops != prepared->stats.pops || stats.cap_hit != prepared->stats.cap_hit || out_path != prepared->path)
+        {
+            ++batch->errors;
+            Msg("! [path_batch] mismatch start=%u dest=%u limit=%u", start_vertex_id, dest_vertex_id,
+                max_visited_node_count);
+        }
+    }
+#endif
+
+    ZoneValue(stats.visited);
 
 #if XR_PERF_METRICS
     // level_path/astar_us (calls = A* calls, a slice each), astar_calls, astar_fail, astar_cap_hit, astar_max_us and
@@ -1271,9 +1373,9 @@ bool CLevelGraph::Search(u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>
         xray::perf::AddTimeSlow(xray::perf::Metric::level_path_astar_us, ticks);
         PERF_INC(level_path_astar_calls);
         PERF_ADD_IF(end == SearchEnd::failed, level_path_astar_fail, 1);
-        PERF_ADD_IF(end != SearchEnd::aside && run->cap_hit, level_path_astar_cap_hit, 1);
+        PERF_ADD_IF(end != SearchEnd::aside && stats.cap_hit, level_path_astar_cap_hit, 1);
         PERF_INC(level_path_fast_storage);
-        xray::perf::UpdateMax(xray::perf::Metric::level_path_astar_visited_max, static_cast<s64>(visited));
+        xray::perf::UpdateMax(xray::perf::Metric::level_path_astar_visited_max, static_cast<s64>(stats.visited));
         xray::perf::UpdateMax(xray::perf::Metric::level_path_astar_max_us,
             static_cast<s64>(xray::perf::TicksToMilliseconds(ticks) * 1000.0));
         PERF_ADD_IF(end == SearchEnd::aside, level_path_astar_put_aside, 1);
@@ -1281,7 +1383,7 @@ bool CLevelGraph::Search(u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>
         PERF_ADD_IF(no_slot, level_path_astar_no_slot, 1);
         PERF_ADD_IF(dropped != 0, level_path_astar_dropped, dropped);
         if (end != SearchEnd::aside)
-            xray::perf::UpdateMax(xray::perf::Metric::level_path_astar_pops_max, static_cast<s64>(run->pops));
+            xray::perf::UpdateMax(xray::perf::Metric::level_path_astar_pops_max, static_cast<s64>(stats.pops));
         if (end != SearchEnd::aside && slice_number > 1)
         {
             xray::perf::UpdateMax(xray::perf::Metric::level_path_astar_slices_max, static_cast<s64>(slice_number));
