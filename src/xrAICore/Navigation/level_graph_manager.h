@@ -10,6 +10,11 @@ class CLevelGraphManager
     size_t m_vertex_count;
     bool m_compatibility_mode{};
 
+    // Sorted by destination. The second ID is the only possible start other
+    // than the destination itself, or the destination if it has no incoming links.
+    xr_vector<std::pair<u32, u32>> m_entry_limits;
+    void index_entries();
+
 private:
     template <typename OldNodes>
     CLevelVertex* convert_nodes(IReader* stream, size_t vertex_count, xrAI_Versions version)
@@ -78,7 +83,10 @@ public:
             FATAL("Unsupported level graph version.");
             NODEFAULT;
         } // switch (version)
+        index_entries();
     }
+
+    [[nodiscard]] bool excludes_start(u32 start, u32 dest) const;
 
     ~CLevelGraphManager()
     {

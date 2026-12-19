@@ -99,13 +99,12 @@ private:
     void Blending(SCalculateData& cd);
     bool blend_collide(
         ik_goal_matrix& m, const SCalculateData& cd, const ik_goal_matrix& m0, const ik_goal_matrix& m1) const;
-    bool SetGoalToLimb(const SCalculateData& cd);
     void CalculateBones(SCalculateData& cd);
-    Matrix& Goal(Matrix& gl, const Fmatrix& xm, const SCalculateData& cd);
+    void Goal(Matrix& gl, const Fmatrix& xm, const SCalculateData& cd, Fmatrix& ihip);
     Fmatrix& GetHipInvert(Fmatrix& ihip, const SCalculateData& cd);
 
     float SwivelAngle(const Fmatrix& ihip, const SCalculateData& cd);
-    void GetKnee(Fvector& knee, const SCalculateData& cd) const;
+    void GetKnee(Fvector& knee, const Fvector& goal) const;
     void GetPickDir(Fvector& v, SCalculateData& cd) const;
     void ToeTimeDiff(Fvector& v, const SCalculateData& cd) const;
     void ToeTimeDiffPredict(Fvector& v) const;

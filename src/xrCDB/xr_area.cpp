@@ -71,6 +71,12 @@ CObjectSpace::SNearestCacheKey CObjectSpace::make_cache_key(const Fvector& point
 int CObjectSpace::GetNearest(xr_vector<ISpatial*>& q_spatial, xr_vector<IGameObject*>& q_nearest, const Fvector& point,
     float range, IGameObject* ignore_object)
 {
+    return GetNearestImpl(q_nearest, point, range, ignore_object, false, &q_spatial);
+}
+
+int CObjectSpace::GetNearestImpl(xr_vector<IGameObject*>& q_nearest, const Fvector& point, float range,
+    IGameObject* ignore_object, bool first_only, xr_vector<ISpatial*>* scratch)
+{
     ZoneScoped;
     SpatialCaller spatial_caller(SpatialQueryCaller::nearest);
 
@@ -85,12 +91,16 @@ int CObjectSpace::GetNearest(xr_vector<ISpatial*>& q_spatial, xr_vector<IGameObj
         {
             PERF_INC(nearest_cache_hit);
             // Cache hit: validate ids, filter ignore_object per-query.
-            q_nearest.reserve(it->second.object_ids.size());
+            if (!first_only)
+                q_nearest.reserve(it->second.object_ids.size());
             for (u16 id : it->second.object_ids)
             {
                 IGameObject* O = m_validate_object(id);
-                if (O && O != ignore_object)
-                    q_nearest.push_back(O);
+                if (!O || O == ignore_object)
+                    continue;
+                q_nearest.push_back(O);
+                if (first_only)
+                    break;
             }
             return static_cast<int>(q_nearest.size());
         }
@@ -101,7 +111,9 @@ int CObjectSpace::GetNearest(xr_vector<ISpatial*>& q_spatial, xr_vector<IGameObj
         PERF_INC(nearest_cache_miss);
     }
 
-    // Cache miss: query spatial DB.
+    // Always fill the whole cache entry, including ignored objects. Other queries in
+    // this cell can need the rest of the list or use a different ignore_object.
+    auto& q_spatial = scratch ? *scratch : r_spatial;
     q_spatial.clear();
     Fsphere Q;
     Q.set(point, range);
@@ -112,7 +124,8 @@ int CObjectSpace::GetNearest(xr_vector<ISpatial*>& q_spatial, xr_vector<IGameObj
     // Collect ALL matching objects (no ignore_object filter) so the cache stores the full set.
     xr_vector<u16> all_ids;
     all_ids.reserve(q_spatial.size());
-    q_nearest.reserve(q_spatial.size());
+    if (!first_only)
+        q_nearest.reserve(q_spatial.size());
     for (auto& it : q_spatial)
     {
         IGameObject* O = it->dcast_GameObject();
@@ -122,7 +135,7 @@ int CObjectSpace::GetNearest(xr_vector<ISpatial*>& q_spatial, xr_vector<IGameObj
         if (!Q.intersect(mS))
             continue;
         all_ids.push_back(O->ID());
-        if (O != ignore_object)
+        if (O != ignore_object && (!first_only || q_nearest.empty()))
             q_nearest.push_back(O);
     }
 
@@ -167,7 +180,7 @@ void CObjectSpace::NextCacheFrame()
 int CObjectSpace::GetNearest(
     xr_vector<IGameObject*>& q_nearest, const Fvector& point, float range, IGameObject* ignore_object)
 {
-    return (GetNearest(r_spatial, q_nearest, point, range, ignore_object));
+    return GetNearestImpl(q_nearest, point, range, ignore_object, false);
 }
 
 //----------------------------------------------------------------------

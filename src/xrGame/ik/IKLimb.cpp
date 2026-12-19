@@ -178,16 +178,15 @@ float CIKLimb::SwivelAngle(const Fmatrix& ihip, const SCalculateData& cd)
     return m_limb.KneeAngle(cast_fp(foot), cast_fp(knee));
 }
 
-void CIKLimb::GetKnee(Fvector& knee, const SCalculateData& cd) const
+void CIKLimb::GetKnee(Fvector& knee, const Fvector& goal) const
 {
     const Fvector hip = Kinematics()->LL_GetTransform(m_bones[0]).c;
     knee = Kinematics()->LL_GetTransform(m_bones[1]).c;
     const Fvector foot = Kinematics()->LL_GetTransform(m_bones[2]).c;
-    Fmatrix goal;
     Fvector p0;
     p0.sub(foot, hip);
     Fvector p1;
-    p1.sub(cd.goal(goal).c, hip);
+    p1.sub(goal, hip);
     float mp0 = p0.magnitude();
     if (fis_zero(mp0))
         return;
@@ -204,30 +203,29 @@ void CIKLimb::GetKnee(Fvector& knee, const SCalculateData& cd) const
     knee.add(hip);
 }
 
-bool CIKLimb::SetGoalToLimb(const SCalculateData& cd)
+void CIKLimb::Solve(SCalculateData& cd)
 {
 #ifdef IK_DBG_STATE_SEQUENCE
     m_dbg_matrises.next_goal(cd);
 #endif
 
+    // SetGoal only changes the solver. Reuse this limb's transforms until the first bone callback.
+    Fmatrix goal, ihip;
+    cd.goal(goal);
     Matrix gl;
-    Fmatrix goal;
+    Goal(gl, goal, cd, ihip);
 #ifdef DEBUG
-    return !!m_limb.SetGoal(Goal(gl, cd.goal(goal), cd), ph_dbg_draw_mask.test(phDbgIKLimits));
+    const bool limits = ph_dbg_draw_mask.test(phDbgIKLimits);
 #else
-    return !!m_limb.SetGoal(Goal(gl, cd.goal(goal), cd), FALSE);
+    constexpr bool limits = false;
 #endif
-}
-
-void CIKLimb::Solve(SCalculateData& cd)
-{
-    if (!SetGoalToLimb(cd))
+    if (!m_limb.SetGoal(gl, limits))
         return;
 
     float x[7];
 
     Fvector pos;
-    GetKnee(pos, cd);
+    GetKnee(pos, goal.c);
 
 #ifdef DEBUG
     if (ph_dbg_draw_mask.test(phDbgDrawIKGoal))
@@ -237,8 +235,6 @@ void CIKLimb::Solve(SCalculateData& cd)
         DBG_DrawPoint(dbg_pos, 0.02f, color_xrgb(255, 255, 255));
     }
 #endif
-    Fmatrix ihip;
-    GetHipInvert(ihip, cd);
     ihip.transform_tiny(pos);
     xm2im.transform_tiny(pos);
 
@@ -1116,7 +1112,7 @@ Fmatrix& CIKLimb::GetHipInvert(Fmatrix& ihip, const SCalculateData& cd)
     return ihip;
 }
 
-Matrix& CIKLimb::Goal(Matrix& gl, const Fmatrix& xm, const SCalculateData& cd)
+void CIKLimb::Goal(Matrix& gl, const Fmatrix& xm, const SCalculateData& cd, Fmatrix& ihip)
 {
 #ifdef DEBUG
     const Fmatrix& obj = *cd.m_obj;
@@ -1147,12 +1143,10 @@ Matrix& CIKLimb::Goal(Matrix& gl, const Fmatrix& xm, const SCalculateData& cd)
     }
 #endif
 
-    Fmatrix H;
-    GetHipInvert(H, cd);
+    GetHipInvert(ihip, cd);
     Fmatrix G;
-    G.mul_43(H, xm);
+    G.mul_43(ihip, xm);
     XM2IM(G, gl);
-    return gl;
 }
 
 void CIKLimb::CalculateBones(SCalculateData& cd)
@@ -1163,9 +1157,9 @@ void CIKLimb::CalculateBones(SCalculateData& cd)
     ssaved_callback sv1(K->LL_GetBoneInstance(m_bones[1]));
     ssaved_callback sv2(K->LL_GetBoneInstance(m_bones[2]));
 
-    K->LL_GetBoneInstance(m_bones[0]).set_callback(bctCustom, BonesCallback0, &cd, TRUE);
-    K->LL_GetBoneInstance(m_bones[1]).set_callback(bctCustom, BonesCallback1, &cd, TRUE);
-    K->LL_GetBoneInstance(m_bones[2]).set_callback(bctCustom, BonesCallback2, &cd, TRUE);
+    sv0._bi.set_callback(bctCustom, BonesCallback0, &cd, TRUE);
+    sv1._bi.set_callback(bctCustom, BonesCallback1, &cd, TRUE);
+    sv2._bi.set_callback(bctCustom, BonesCallback2, &cd, TRUE);
 
     CBoneData& BD = K->LL_GetData(m_bones[0]);
     K->Bone_Calculate(&BD, &K->LL_GetTransform(BD.GetParentID()));

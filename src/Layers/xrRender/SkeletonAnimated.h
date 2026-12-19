@@ -95,6 +95,7 @@ private:
     // Device.dwTimeGlobal of the last UpdateTracks. Written under the model lock, read before it too (the early-out).
     std::atomic<u32> Update_LastTime{0};
 
+    bool m_has_addon_bones{true};
     CBlendInstance* blend_instances{};
 
     struct SMotionsSlot

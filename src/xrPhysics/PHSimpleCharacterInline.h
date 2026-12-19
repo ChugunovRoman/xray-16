@@ -36,12 +36,11 @@ void CPHSimpleCharacter::UpdateDynamicDamage(dContact* c, u16 obj_material_idx, 
 {
     // if(ph_world ->IsFreezed())
     // return;
-    const dReal* vel = dBodyGetLinearVel(m_body);
+    // ODE returns lvel and copies the entire dMass (including the inertia tensor).
+    // Only the scalar mass is used here, and only for approaching contacts.
+    const dReal* vel = m_body->lvel;
     dReal c_vel;
-    dMass m;
-    dBodyGetMass(b, &m);
-
-    const dReal* obj_vel = dBodyGetLinearVel(b);
+    const dReal* obj_vel = b->lvel;
     const dReal* norm = c->geom.normal;
     dReal norm_vel = dDOT(vel, norm);
     dReal norm_obj_vel = dDOT(obj_vel, norm);
@@ -49,6 +48,7 @@ void CPHSimpleCharacter::UpdateDynamicDamage(dContact* c, u16 obj_material_idx, 
     if ((bo1 && norm_vel > norm_obj_vel) || (!bo1 && norm_obj_vel > norm_vel))
         return;
 
+    const dMass& m = b->mass;
     dVector3 Pc = {vel[0] * m_mass + obj_vel[0] * m.mass, vel[1] * m_mass + obj_vel[1] * m.mass,
         vel[2] * m_mass + obj_vel[2] * m.mass};
     // dVectorMul(Vc,1.f/(m_mass+m.mass));

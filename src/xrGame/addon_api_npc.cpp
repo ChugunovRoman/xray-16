@@ -1,5 +1,7 @@
 #include "StdAfx.h"
 
+#include <string_view>
+
 // Plugin API, groups "npc" (what an NPC knows) and "script" (calling Lua from a plugin).
 // The npc functions go through CScriptGameObject, the object Lua sees, so a plugin gets exactly the values of
 // npc:best_enemy(), npc:best_danger(), npc:memory_time(...) - including their filters of dead or unloaded objects.
@@ -1390,7 +1392,16 @@ struct ScriptFunction
     u64 errors = 0;
     u64 ticks = 0; // CPU::QPC ticks inside the Lua call, nested script_call of it included
 };
-xr_unordered_map<xr_string, ScriptFunction>* g_script_functions = nullptr; // function name -> function
+// A plugin passes a borrowed name. Keep owning keys in the map, but avoid
+// allocating a temporary xr_string on every call to an already known function.
+struct ScriptNameHash
+{
+    using is_transparent = void;
+    size_t operator()(std::string_view name) const noexcept { return std::hash<std::string_view>{}(name); }
+};
+
+using ScriptFunctions = xr_unordered_map<xr_string, ScriptFunction, ScriptNameHash, std::equal_to<>>;
+ScriptFunctions* g_script_functions = nullptr;
 u32 g_script_stats_since_ms = 0; // Device.dwTimeGlobal of the last reset of the counters
 
 void ResetScriptCache()
@@ -1409,7 +1420,12 @@ void ResetScriptCache()
 ScriptFunction& FunctionEntry(pcstr name)
 {
     if (!g_script_functions)
-        g_script_functions = xr_new<xr_unordered_map<xr_string, ScriptFunction>>();
+        g_script_functions = xr_new<ScriptFunctions>();
+#if defined(__cpp_lib_generic_unordered_lookup)
+    const auto it = g_script_functions->find(std::string_view(name));
+    if (it != g_script_functions->end())
+        return it->second;
+#endif
     return (*g_script_functions)[name];
 }
 

@@ -868,8 +868,12 @@ void CMovementManager::move_along_path_body(
     {
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementNearestQuery);
         PERF_SCOPE(mv_nearest); // 26-framemove-game-next.md, M3: movement/*
-        Level().ObjectSpace.GetNearest(m_nearest_objects, dest_position,
-            DISTANCE_PHISICS_ENABLE_CHARACTERS + (movement_control->IsCharacterEnabled() ? 0.5f : 0.f), &object());
+        // With no skip budget try_position_skip returns before inspecting any bodies.
+        // Keep the full list for contact diagnostics and every potential skip decision.
+        const bool first_only = (!try_skip_on || !m_try_skip_left) && !npc_cpp_profile::enabled();
+        Level().ObjectSpace.GetNearestImpl(m_nearest_objects, dest_position,
+            DISTANCE_PHISICS_ENABLE_CHARACTERS + (movement_control->IsCharacterEnabled() ? 0.5f : 0.f), &object(),
+            first_only);
     }
     else
     {

@@ -1131,7 +1131,9 @@ void CRenderDevice::OnWindowActivate(SDL_Window* window, bool activated)
         {
             app_inactive_time_start = TimerMM.GetElapsed_ms();
             seqAppDeactivate.Process();
-            TaskScheduler->Pause(true);
+            // With rs_always_active the frame still submits work while unfocused.
+            // Parking the pool would make the submitting threads drain it in Wait().
+            TaskScheduler->Pause(!b_is_Active);
         }
     }
 }

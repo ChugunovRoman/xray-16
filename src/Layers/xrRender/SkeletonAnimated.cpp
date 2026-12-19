@@ -1086,10 +1086,18 @@ void CKinematicsAnimated::Depart()
     inherited::Depart();
 }
 
+static bool is_addon_bone(const CBoneData* bone)
+{
+    const char* name = bone->name.c_str();
+    return name && strstr(name, "addon_");
+}
+
 void CKinematicsAnimated::IBoneInstances_Create()
 {
     inherited::IBoneInstances_Create();
     u32 size = bones->size();
+    // Bone names are fixed when the shared skeleton is loaded. Pool reuse keeps the same skeleton.
+    m_has_addon_bones = std::any_of(bones->begin(), bones->end(), is_addon_bone);
     blend_instances = xr_alloc<CBlendInstance>(size);
     for (u32 i = 0; i < size; i++)
         blend_instances[i].construct();
@@ -1672,15 +1680,42 @@ void CKinematicsAnimated::BuildBoneMatrix(
     // CKey				R						[MAX_CHANNELS][MAX_BLENDED];	//all keys
     // float				BA						[MAX_CHANNELS][MAX_BLENDED];	//all factors
     // int				b_counts				[MAX_CHANNELS]	= {0,0,0,0}; //channel counts
-    SKeyTable keys;
-
-    if (bd->name.c_str() && strstr(bd->name.c_str(), "addon_"))
+    const u16 id = bd->GetSelfID();
+#ifndef DEBUG
+    const auto& blends = LL_GetBlendInstance(id).blend_vector();
+    const u32 count = blends.size();
+#endif
+    if ((m_has_addon_bones || (*bones)[id] != bd) && is_addon_bone(bd))
     {
+        SKeyTable keys;
         LL_BuldBoneMatrixAddonDequatize(bd, channel_mask, keys);
         LL_BoneMatrixBuildAddon(bi, bd, parent, keys);
     }
+#ifndef DEBUG
+    else if ((channel_mask & 1) && (count == 1 || count == 2) && blends[0]->channel == 0 &&
+        (count == 1 || blends[1]->channel == 0) && channels.rule(0).extern_ != animation::add)
+    {
+        // MixChannels copies channel zero unchanged. Keep the exact interpolation
+        // and parent product, but avoid building four channels and additive base keys.
+        CKey result;
+        const auto& first = *blends[0];
+        Dequantize(result, first, *LL_GetMotion(first.motionID, id));
+        if (count == 2)
+        {
+            const auto& second = *blends[1];
+            CKey keys[2];
+            keys[0] = result;
+            Dequantize(keys[1], second, *LL_GetMotion(second.motionID, id));
+            MixInterlerp(result, keys, blends.begin(), count);
+        }
+        Fmatrix local;
+        local.mk_xform(result.Q, result.T);
+        bi.mTransform.mul_43(*parent, local);
+    }
+#endif
     else
     {
+        SKeyTable keys;
         LL_BuldBoneMatrixDequatize(bd, channel_mask, keys);
         LL_BoneMatrixBuild(bi, parent, keys);
     }

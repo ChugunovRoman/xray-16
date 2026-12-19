@@ -1186,18 +1186,16 @@ bool CAI_Stalker::TrySkipUpdateCLLod()
 
     // A fight: the target, the hit reaction, the shots and the recoil need every frame (and the fight is what the
     // player looks at, at any distance)
-    bool fight = memory().enemy().selected() != nullptr;
-    if (!fight)
-    {
-        const u32 last_hit = memory().hit().last_hit_time();
-        fight = last_hit && Device.dwTimeGlobal - last_hit < UCL_LOD_RECENT_HIT_MS;
-    }
-    if (!fight)
-        fight = weapon_shot_effector().IsActive();
+    // Near stalkers take the combat branch unconditionally. Both tiers use the same
+    // enemy and hit timestamp below, before any callbacks can change them.
+    const CEntityAlive* enemy = memory().enemy().selected();
+    const u32 last_hit = memory().hit().last_hit_time();
+    bool use_combat_tier = near_tier || enemy ||
+        (last_hit && Device.dwTimeGlobal - last_hit < UCL_LOD_RECENT_HIT_MS) || weapon_shot_effector().IsActive();
     // The weapon in the hands: firing - a fight; switching, reloading - its state machine runs from the UpdateCL of
     // the weapon, keep the owner (and the hands) in step with it
     bool weapon_busy = false;
-    if (!fight)
+    if (!use_combat_tier)
     {
         CInventoryItem* active_item = inventory().ActiveItem();
         CWeapon* weapon = active_item ? active_item->cast_weapon() : nullptr;
@@ -1206,7 +1204,7 @@ bool CAI_Stalker::TrySkipUpdateCLLod()
             const u32 state = weapon->GetState();
             if (state == CWeapon::eFire || state == CWeapon::eFire2 || state == CWeapon::eMisfire ||
                 state == CWeapon::eMagEmpty)
-                fight = true;
+                use_combat_tier = true;
             else if (state != CWeapon::eIdle && state != CWeapon::eHidden)
                 weapon_busy = true;
             else if (weapon->GetNextState() != state)
@@ -1241,7 +1239,7 @@ bool CAI_Stalker::TrySkipUpdateCLLod()
     bool combat_tier = false;
     bool seen_far = false; // K8a: taken by the combat tier while on screen
     bool actor_far = false; // npc_ucl_lod_combat_actor_dist: taken while the actor is its enemy
-    if (near_tier || fight)
+    if (use_combat_tier)
     {
         // The combat tier (F2): a near or fighting stalker the player does not see - not drawn in the main pass last
         // frame (the render flags of the previous frame; no second viewport), not drawn in shadows or lights while
@@ -1255,9 +1253,7 @@ bool CAI_Stalker::TrySkipUpdateCLLod()
         bool combat_ok = false;
         if (combat_interval || measure)
         {
-            const CEntityAlive* enemy = memory().enemy().selected();
             const CActor* actor = Actor();
-            const u32 last_hit = memory().hit().last_hit_time();
             const bool svp = Device.m_SecondViewport.IsSVPActive();
             if (svp || rendered_in_main_pass())
             {

@@ -223,15 +223,24 @@ void CIKLimbsController::ShiftObject(const SCalculateData cd[max_size])
 
     const float y_shift = _object_shift.shift();
     const u16 bones_count = skeleton_animated->LL_BoneCount();
+    if (!bones_count)
+        return;
+
+    // CKinematics stores one contiguous array for the lifetime of this pose.
+    // Callbacks must see all model transforms shifted, but only earlier render transforms shifted.
+    CBoneInstance* const bones = &skeleton_animated->LL_GetBoneInstance(0);
     for (u16 i = 0; i < bones_count; ++i)
-        skeleton_animated->LL_GetTransform(i).c.y += y_shift;
+    {
+        VERIFY(&bones[i] == &skeleton_animated->LL_GetBoneInstance(i));
+        bones[i].mTransform.c.y += y_shift;
+    }
 
     for (u16 i = 0; i < bones_count; ++i)
     {
-        CBoneInstance& bi = skeleton_animated->LL_GetBoneInstance(i);
-        if (bi.callback())
-            bi.callback()(&bi);
-        skeleton_animated->LL_GetTransform_R(i).c.y += y_shift;
+        CBoneInstance& bi = bones[i];
+        if (const auto callback = bi.callback())
+            callback(&bi);
+        bi.mRenderTransform.c.y += y_shift;
     }
     //	skeleton_animated->LL_GetTransform(root).c.y += _object_shift.shift();
     //	skeleton_animated->Bone_Calculate(&BD, &Fidentity );
@@ -256,8 +265,11 @@ void CIKLimbsController::Calculate()
     for (i = b; e != i; ++i)
     {
         i->SetOwnRandom(own_random);
-        cd[i - b] = SCalculateData(*i, obj);
-        LimbCalculate(cd[i - b]);
+        // The array already default-initialized the full state, including the goal matrices.
+        auto& data = cd[i - b];
+        data.m_limb = &*i;
+        data.m_obj = &obj;
+        LimbCalculate(data);
     }
 
     IKinematics* K = m_object->Visual()->dcast_PKinematics();

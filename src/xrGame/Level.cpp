@@ -1706,7 +1706,9 @@ void EarlyKick(size_t first)
     // splits in Wait and can wrap its 4096-slot task ring before the roots finish.
     // Flat jobs have no children. Bound total submissions between joins, including
     // completed jobs, so even a whole frame run by main keeps its handles valid.
-    constexpr size_t models_per_task = 4;
+    // Batches already overlap the next chunk of UpdateCL. Amortize the enqueue
+    // and wakeup cost without accumulating models across chunk boundaries.
+    constexpr size_t models_per_task = 8;
     constexpr size_t tasks_per_wave = 256;
     EarlyModel* const models = s_early_models.data();
     const size_t end = s_early_models.size();

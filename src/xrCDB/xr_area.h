@@ -83,6 +83,11 @@ private:
 
     static SNearestCacheKey make_cache_key(const Fvector& point, float range);
 
+    // Movement can stop at the first valid neighbour. Public GetNearest always returns the full list.
+    friend class CMovementManager;
+    int GetNearestImpl(xr_vector<IGameObject*>& nearest, const Fvector& point, float range, IGameObject* ignore,
+        bool first_only, xr_vector<ISpatial*>* scratch = nullptr);
+
 public:
     // Runtime-tunable spatial query cache settings (registered as CCC vars in xrEngine).
     // Written from console thread, read from main thread. On x86-64 aligned int/float

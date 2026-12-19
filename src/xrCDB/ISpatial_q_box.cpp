@@ -45,11 +45,28 @@ public:
 
     // Keep the original center +/- radius operations, including rounding at
     // touching faces. The fourth lane holds the radius and is never tested.
-    ICF bool intersects(__m128 center, __m128 radius) const
+    ICF unsigned outside_axes(__m128 center, __m128 radius) const
     {
         const __m128 before = _mm_cmplt_ps(_mm_add_ps(center, radius), bmin);
         const __m128 after = _mm_cmplt_ps(bmax, _mm_sub_ps(center, radius));
-        return (_mm_movemask_ps(_mm_or_ps(before, after)) & 7) == 0;
+        return _mm_movemask_ps(_mm_or_ps(before, after)) & 7;
+    }
+
+    ICF unsigned child_mask(const Fvector& center, float child_radius) const
+    {
+        // Each axis has just two possible child centers. Keep both rounded operations of
+        // the node test. Folding center +/- r +/- 2r together can lose touching faces.
+        const __m128 c = _mm_set_ps(0.f, center.z, center.y, center.x);
+        const __m128 r = _mm_set1_ps(child_radius);
+        const __m128 extent = _mm_set1_ps(2 * child_radius);
+        const unsigned low = outside_axes(_mm_sub_ps(c, r), extent);
+        const unsigned high = outside_axes(_mm_add_ps(c, r), extent);
+
+        // Octant bits 0,1,2 select the high half of x,y,z (c_spatial_offset).
+        // A failed low test requires that bit set. A failed high test requires it clear.
+        static constexpr u8 require_high[] = {0xff, 0xaa, 0xcc, 0x88, 0xf0, 0xa0, 0xc0, 0x80};
+        static constexpr u8 require_low[] = {0xff, 0x55, 0x33, 0x11, 0x0f, 0x05, 0x03, 0x01};
+        return require_high[low] & require_low[high];
     }
     xr_vector<ISpatial*>* out;
 
@@ -70,10 +87,13 @@ public:
 
     void walk(ISpatial_NODE* N, Fvector& n_C, float n_R)
     {
-        // node AABB
-        if (!intersects(_mm_set_ps(0.f, n_C.z, n_C.y, n_C.x), _mm_set1_ps(2 * n_R)))
-            return;
+        if (!outside_axes(_mm_set_ps(0.f, n_C.z, n_C.y, n_C.x), _mm_set1_ps(2 * n_R)))
+            visit(N, n_C, n_R);
+    }
 
+private:
+    void visit(ISpatial_NODE* N, const Fvector& n_C, float n_R)
+    {
         // test items
         for (size_t i = 0; i < N->items.size(); ++i)
         {
@@ -84,7 +104,7 @@ public:
             static_assert(sizeof(Fsphere) == sizeof(__m128) && offsetof(Fsphere, R) == 3 * sizeof(float));
             __m128 sphere;
             std::memcpy(&sphere, &sd.sphere, sizeof(sphere));
-            if (!intersects(sphere, _mm_shuffle_ps(sphere, sphere, _MM_SHUFFLE(3, 3, 3, 3))))
+            if (outside_axes(sphere, _mm_shuffle_ps(sphere, sphere, _MM_SHUFFLE(3, 3, 3, 3))))
                 continue;
 
             out->push_back(N->items[i]);
@@ -92,15 +112,15 @@ public:
                 return;
         }
 
-        // recurse
-        float c_R = n_R / 2;
-        for (u32 octant = 0; octant < 8; octant++)
+        const float c_R = n_R / 2;
+        const unsigned children = child_mask(n_C, c_R);
+        for (u32 octant = 0; octant < 8; ++octant)
         {
-            if (0 == N->children[octant])
+            if (!N->children[octant] || !(children & (1u << octant)))
                 continue;
             Fvector c_C;
             c_C.mad(n_C, c_spatial_offset[octant], c_R);
-            walk(N->children[octant], c_C, c_R);
+            visit(N->children[octant], c_C, c_R);
             if constexpr (b_first)
             {
                 if (!out->empty())

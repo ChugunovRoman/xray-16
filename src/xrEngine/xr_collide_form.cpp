@@ -11,6 +11,12 @@
 #include "Include/xrRender/Kinematics.h"
 #include "xrCore/Animation/Bone.hpp"
 
+// The rejection test uses the same division and separate multiply/add as scalar Pick2.
+#if defined(XR_ARCHITECTURE_X64) && !defined(__FMA__) && !defined(__AVX2__) && !defined(__FAST_MATH__)
+#include <emmintrin.h>
+#define XR_SKELETON_SSE2_PICK
+#endif
+
 #ifdef DEBUG
 IC float DET(const Fmatrix& a)
 {
@@ -131,6 +137,32 @@ IC bool RAYvsOBB(const Fmatrix& IM, const Fvector& b_hsize, const Fvector& S, co
     IM.transform_tiny(SL, S);
     IM.transform_dir(DL, D);
 
+#ifdef XR_SKELETON_SSE2_PICK
+    // Evaluate Pick2's three candidate planes together on SSE2. Only reject misses.
+    // Keep the original Pick2 for entry coordinates, ties, inside hits and signed zeros.
+    const __m128 s = _mm_set_ps(0.f, SL.z, SL.y, SL.x);
+    const __m128 d = _mm_set_ps(1.f, DL.z, DL.y, DL.x);
+    const __m128 hi = _mm_set_ps(0.f, b_hsize.z, b_hsize.y, b_hsize.x);
+    const __m128 lo = _mm_sub_ps(_mm_setzero_ps(), hi);
+    const __m128 below = _mm_cmplt_ps(s, lo);
+    const __m128 outside = _mm_or_ps(below, _mm_cmpgt_ps(s, hi));
+    if (_mm_movemask_ps(outside) && !_mm_movemask_ps(_mm_cmpeq_ps(d, _mm_setzero_ps())))
+    {
+        const __m128 plane = _mm_or_ps(_mm_and_ps(below, lo), _mm_andnot_ps(below, hi));
+        const __m128 t = _mm_div_ps(_mm_sub_ps(plane, s), d);
+        const __m128 times = _mm_or_ps(_mm_and_ps(outside, t), _mm_andnot_ps(outside, _mm_set1_ps(-1.f)));
+        const __m128 xy = _mm_max_ss(times, _mm_shuffle_ps(times, times, _MM_SHUFFLE(1, 1, 1, 1)));
+        const __m128 xyz = _mm_max_ss(xy, _mm_shuffle_ps(times, times, _MM_SHUFFLE(2, 2, 2, 2)));
+        const __m128 last = _mm_shuffle_ps(xyz, xyz, _MM_SHUFFLE(0, 0, 0, 0));
+        if (_mm_cvtss_f32(last) < 0.f)
+            return false;
+        const __m128 point = _mm_add_ps(s, _mm_mul_ps(last, d));
+        const __m128 miss = _mm_or_ps(_mm_cmplt_ps(point, lo), _mm_cmpgt_ps(point, hi));
+        // Pick2 only checks the other two coordinates. Never veto a tied candidate.
+        if (_mm_movemask_ps(_mm_and_ps(miss, _mm_cmplt_ps(times, last))) & 7)
+            return false;
+    }
+#endif
     // Actual test
     Fbox::ERP_Result rp_res = E.Pick2(SL, DL, PL);
     if ((rp_res == Fbox::rpOriginOutside) || (!bCull && (rp_res == Fbox::rpOriginInside)))
@@ -200,13 +232,9 @@ void CCF_Skeleton::BuildState()
         }
     }
 
-    for (auto I = elements.begin(); I != elements.end(); ++I)
+    const auto update = [&](SElement* I, const SBoneShape& shape, const Fmatrix& Mbone)
     {
-        if (!I->valid())
-            continue;
-        SBoneShape& shape = K->LL_GetData(I->elem_id).shape;
         Fmatrix ME, T, TW;
-        const Fmatrix& Mbone = K->LL_GetTransform(I->elem_id);
 
         VERIFY2(DET(Mbone) > EPS,
             (make_string("0 scale bone matrix, %d \n", I->elem_id) + dbg_object_full_dump_string(owner)).c_str());
@@ -260,6 +288,40 @@ void CCF_Skeleton::BuildState()
             c_cylinder.m_radius = C.m_radius;
         }
         break;
+        }
+    };
+
+    // Resolve a small group of inputs before doing the transforms so independent
+    // bone loads can overlap. References never outlive this locked pose update.
+    constexpr size_t batchSize = 8;
+    struct BoneInput
+    {
+        const SBoneShape* shape;
+        const Fmatrix* transform;
+    };
+    BoneInput inputs[batchSize];
+    for (size_t base = 0; base < elements.size(); base += batchSize)
+    {
+        const size_t count = std::min(batchSize, elements.size() - base);
+        for (size_t i = 0; i < count; ++i)
+        {
+            const auto& element = elements[base + i];
+            if (!element.valid())
+            {
+                inputs[i].shape = nullptr;
+                continue;
+            }
+            const auto id = element.elem_id;
+            inputs[i] = { &K->LL_GetData(id).shape, &K->LL_GetTransform(id) };
+#ifdef XR_SKELETON_SSE2_PICK
+            _mm_prefetch(reinterpret_cast<const char*>(inputs[i].shape), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(inputs[i].transform), _MM_HINT_T0);
+#endif
+        }
+        for (size_t i = 0; i < count; ++i)
+        {
+            if (inputs[i].shape)
+                update(&elements[base + i], *inputs[i].shape, *inputs[i].transform);
         }
     }
 }

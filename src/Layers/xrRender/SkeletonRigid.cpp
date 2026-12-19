@@ -613,11 +613,14 @@ void CKinematics::CalculateBonesNewTransforms(
     }
 }
 
-void CKinematics::CLBone(const CBoneData* bd, CBoneInstance& bi, const Fmatrix* parent, u8 channel_mask /*= (1<<0)*/)
+// Bone_GetAnimPos only consumes the local transform. Its scratch copies must still
+// run the same visibility, overwrite and callback logic as a live pose.
+static IC bool calculate_bone_transform(CKinematics& model, const CBoneData* bd, CBoneInstance& bi,
+    const Fmatrix* parent, u8 channel_mask)
 {
     u16 SelfID = bd->GetSelfID();
 
-    if (LL_GetBoneVisible(SelfID))
+    if (model.LL_GetBoneVisible(SelfID))
     {
         if (bi.callback_overwrite())
         {
@@ -626,7 +629,7 @@ void CKinematics::CLBone(const CBoneData* bd, CBoneInstance& bi, const Fmatrix* 
         }
         else
         {
-            BuildBoneMatrix(bd, bi, parent, channel_mask);
+            model.BuildBoneMatrix(bd, bi, parent, channel_mask);
 #ifndef MASTER_GOLD
             R_ASSERT2(_valid(bi.mTransform), "anim kils bone matrix");
 #endif // #ifndef MASTER_GOLD
@@ -638,8 +641,15 @@ void CKinematics::CLBone(const CBoneData* bd, CBoneInstance& bi, const Fmatrix* 
 #endif // #ifndef MASTER_GOLD
             }
         }
-        bi.mRenderTransform.mul_43(bi.mTransform, bd->m2b_transform);
+        return true;
     }
+    return false;
+}
+
+void CKinematics::CLBone(const CBoneData* bd, CBoneInstance& bi, const Fmatrix* parent, u8 channel_mask /*= (1<<0)*/)
+{
+    if (calculate_bone_transform(*this, bd, bi, parent, channel_mask))
+        bi.mRenderTransform.mul_43(bi.mTransform, bd->m2b_transform);
 }
 
 void CKinematics::Bone_GetAnimPos(Fmatrix& pos, u16 id, u8 mask_channel, bool ignore_callbacks)
@@ -682,7 +692,7 @@ void CKinematics::BoneChain_Calculate(const CBoneData* bd, CBoneInstance& bi, u8
         bi.reset_callback();
     if (SelfID == LL_GetBoneRoot())
     {
-        CLBone(bd, bi, &Fidentity, mask_channel);
+        calculate_bone_transform(*this, bd, bi, &Fidentity, mask_channel);
         return;
     }
     u16 ParentID = bd->GetParentID();
@@ -690,6 +700,6 @@ void CKinematics::BoneChain_Calculate(const CBoneData* bd, CBoneInstance& bi, u8
     CBoneData* ParrentDT = &LL_GetData(ParentID);
     CBoneInstance parrent_bi = LL_GetBoneInstance(ParentID);
     BoneChain_Calculate(ParrentDT, parrent_bi, mask_channel, ignore_callbacks);
-    CLBone(bd, bi, &parrent_bi.mTransform, mask_channel);
+    calculate_bone_transform(*this, bd, bi, &parrent_bi.mTransform, mask_channel);
 }
 } // namespace xray::render::RENDER_NAMESPACE

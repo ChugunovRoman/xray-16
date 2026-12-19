@@ -55,13 +55,21 @@ public:
     static constexpr u32 initial_bits = 17;
     static constexpr u32 max_bits = 30;
 
-    void begin()
+    void insert_start(u32 id)
     {
+        // A sliced search can leave the scratch table without a buffer. Allocate it
+        // only if we actually have to expand vertices.
         if (m_slots.empty())
         {
             m_bits = initial_bits;
             m_slots.assign(size_t(1) << m_bits, SearchNode{0, 0, 0.f, 0, 0});
         }
+        bool found;
+        insert(find_or_slot(id, found), id, 0.f, id);
+    }
+
+    void begin()
+    {
         if (++m_stamp == 0) // wrapped: forget every slot once
         {
             for (SearchNode& slot : m_slots)
@@ -219,11 +227,11 @@ thread_local CLevelGraph::SearchSlice* tls_search_slice = nullptr;
 
 std::atomic<u32> s_level_graph_generation{0};
 
-// the head of a search: runs nothing when the answer is known at once (the same vertex, an inaccessible end).
+// Skip the loop for identical endpoints, masked vertices or a destination with no way in from this start.
 // Returns 1 = found, 0 = not found (out_path set as the old code did), -1 = the loop has to run (out_path untouched)
-int search_begin(const CLevelGraph& graph, SearchRun& run, u32 generation, u64 mask_signature, u32 start_vertex_id,
-    u32 dest_vertex_id, xr_vector<u32>& out_path, float max_range, u32 max_iteration_count,
-    u32 max_visited_node_count)
+int search_begin(const CLevelGraph& graph, const LevelGraph::CLevelGraphManager& vertices, SearchRun& run,
+    u32 generation, u64 mask_signature, u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>& out_path,
+    float max_range, u32 max_iteration_count, u32 max_visited_node_count)
 {
     run.open.clear();
     run.nodes.begin();
@@ -246,7 +254,8 @@ int search_begin(const CLevelGraph& graph, SearchRun& run, u32 generation, u64 m
         return 1;
     }
 
-    if (!graph.is_accessible(start_vertex_id) || !graph.is_accessible(dest_vertex_id))
+    if (!graph.is_accessible(start_vertex_id) || !graph.is_accessible(dest_vertex_id) ||
+        vertices.excludes_start(start_vertex_id, dest_vertex_id))
     {
         out_path.clear();
         return 0;
@@ -257,10 +266,7 @@ int search_begin(const CLevelGraph& graph, SearchRun& run, u32 generation, u64 m
 
     run.open.push_back({0.f, start_vertex_id});
     std::push_heap(run.open.begin(), run.open.end(), MinHeapByFirstCmp());
-    {
-        bool found;
-        run.nodes.insert(run.nodes.find_or_slot(start_vertex_id, found), start_vertex_id, 0.f, start_vertex_id);
-    }
+    run.nodes.insert_start(start_vertex_id);
     return -1;
 }
 
@@ -403,6 +409,48 @@ SearchEnd search_loop(const CLevelGraph& graph, SearchRun& run, xr_vector<u32>& 
     return SearchEnd::failed;
 }
 } // namespace
+
+void LevelGraph::CLevelGraphManager::index_entries()
+{
+    // Count distinct incoming neighbours, ignoring self loops. Outgoing links are not
+    // necessarily reciprocal, even for vertices at the same grid position.
+    constexpr u32 none = u32(-1);
+    constexpr u32 multiple = u32(-2);
+    xr_vector<u32> incoming(m_vertex_count, none);
+    for (u32 from = 0; from < m_vertex_count; ++from)
+    {
+        for (int side = 0; side < 4; ++side)
+        {
+            const u32 to = m_nodes[from].link(side);
+            if (to >= m_vertex_count || to == from)
+                continue;
+
+            u32& prev = incoming[to];
+            if (prev == none)
+                prev = from;
+            else if (prev != from)
+                prev = multiple;
+        }
+    }
+
+    // Keep only destinations whose entire set of possible starts is proven to
+    // contain at most two vertices. Access masks can remove links, never add them.
+    for (u32 to = 0; to < m_vertex_count; ++to)
+    {
+        const u32 prev = incoming[to];
+        if (prev == none)
+            m_entry_limits.emplace_back(to, to);
+        else if (prev != multiple && (incoming[prev] == to || incoming[prev] == none))
+            m_entry_limits.emplace_back(to, prev);
+    }
+}
+
+bool LevelGraph::CLevelGraphManager::excludes_start(u32 start, u32 dest) const
+{
+    const auto it = std::lower_bound(m_entry_limits.begin(), m_entry_limits.end(), dest,
+        [](const auto& entry, u32 id) { return entry.first < id; });
+    return it != m_entry_limits.end() && it->first == dest && start != dest && start != it->second;
+}
 
 CLevelGraph::CLevelGraph(const char* fileName)
     : m_level_id(GameGraph::_LEVEL_ID(-1))
@@ -1094,8 +1142,8 @@ bool CLevelGraph::Search(u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>
     u32 dropped = 0;
     if (!sliced)
     {
-        const int head = search_begin(*this, *run, m_search_generation, 0, start_vertex_id, dest_vertex_id, out_path,
-            max_range, max_iteration_count, max_visited_node_count);
+        const int head = search_begin(*this, *m_nodes, *run, m_search_generation, 0, start_vertex_id, dest_vertex_id,
+            out_path, max_range, max_iteration_count, max_visited_node_count);
         end = head >= 0 ? (head ? SearchEnd::found : SearchEnd::failed) : search_loop(*this, *run, out_path, 0);
     }
     else
@@ -1130,7 +1178,7 @@ bool CLevelGraph::Search(u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>
         }
         else
         {
-            const int head = search_begin(*this, *run, m_search_generation, signature, start_vertex_id,
+            const int head = search_begin(*this, *m_nodes, *run, m_search_generation, signature, start_vertex_id,
                 dest_vertex_id, out_path, max_range, max_iteration_count, max_visited_node_count);
             if (head >= 0)
                 end = head ? SearchEnd::found : SearchEnd::failed;
