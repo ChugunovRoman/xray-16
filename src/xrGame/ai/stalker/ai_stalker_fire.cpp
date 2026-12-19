@@ -940,6 +940,75 @@ struct ObjectHandlerStats
 };
 thread_local ObjectHandlerStats ohStats;
 
+#if XR_PERF_METRICS
+struct FirePickStats
+{
+    u32 picks{}, rays{}, precise{}, preciseHits{};
+    u64 total{}, gather{}, statics{}, order{}, exact{};
+};
+thread_local FirePickStats firePickStats;
+thread_local FirePickStats* firePickSample{};
+
+struct FirePickPhase
+{
+    u64* ticks{};
+    u64 start{};
+
+    explicit FirePickPhase(u64 FirePickStats::*phase)
+    {
+        if (firePickSample)
+        {
+            ticks = &(firePickSample->*phase);
+            start = xray::perf::Ticks();
+        }
+    }
+
+    ~FirePickPhase()
+    {
+        if (ticks)
+            *ticks += xray::perf::Ticks() - start;
+    }
+};
+
+struct FirePickSampleScope
+{
+    FirePickStats* previous = firePickSample;
+    u64 start{};
+
+    FirePickSampleScope()
+    {
+        static const bool enabled = strstr(Core.Params, "-ff_profile") != nullptr;
+        thread_local u32 count{};
+        firePickSample = nullptr;
+        if (enabled && xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler &&
+            (++count & 15u) == 0)
+        {
+            firePickSample = &firePickStats;
+            start = xray::perf::Ticks();
+        }
+    }
+
+    ~FirePickSampleScope()
+    {
+        if (firePickSample)
+        {
+            auto& stats = *firePickSample;
+            stats.total += xray::perf::Ticks() - start;
+            if (++stats.picks == 256)
+            {
+                const auto ms = [](u64 ticks) { return xray::perf::TicksToMilliseconds(ticks); };
+                Msg("* [ff_profile] picks=%u rays=%u precise=%u hits=%u total_ms=%.3f gather_ms=%.3f "
+                    "static_ms=%.3f order_ms=%.3f exact_ms=%.3f",
+                    stats.picks, stats.rays, stats.precise, stats.preciseHits, ms(stats.total), ms(stats.gather),
+                    ms(stats.statics), ms(stats.order), ms(stats.exact));
+                stats = {};
+            }
+        }
+        firePickSample = previous;
+    }
+};
+#endif
+
 struct stalker_ff_context
 {
     xr_vector<ISpatial*> spatial;
@@ -973,6 +1042,9 @@ void stalker_ff_gather(
     ctx.actor_index = u32(-1);
     PERF_INC(npc_ff_checks);
     PERF_SCOPE(npc_ff_gather); // 24-critical-path.md, M11: the spatial part of npc/ff/pick
+#if XR_PERF_METRICS
+    FirePickPhase profile(&FirePickStats::gather);
+#endif
 
     Fvector axis = direction;
     const float length = axis.magnitude();
@@ -1104,6 +1176,10 @@ void stalker_ff_ray(CAI_Stalker* self, const collide::ray_defs& ray, collide::rq
     auto* prepared = ctx.prepared;
     ctx.prepared = nullptr;
     PERF_INC(npc_ff_rays);
+#if XR_PERF_METRICS
+    if (firePickSample)
+        ++firePickSample->rays;
+#endif
 
     // G2b: how far this ray sees objects and the level geometry - up to the cut, or its full length when it crosses
     // the actor's sphere behind the cut
@@ -1128,6 +1204,9 @@ void stalker_ff_ray(CAI_Stalker* self, const collide::ray_defs& ray, collide::rq
     // Keep range intact for the actor exception, candidate spheres and precise object queries below.
     {
         PERF_SCOPE(npc_ff_static);
+#if XR_PERF_METRICS
+        FirePickPhase profile(&FirePickStats::statics);
+#endif
         // A negative threshold lets even zero power through, so there is no safe static cutoff.
         if (ray.flags != CDB::OPT_CULL || params.m_power_threshold < 0.f ||
             !stalker_ff_clipped_hits(*self, ray, range, static_hits))
@@ -1146,33 +1225,38 @@ void stalker_ff_ray(CAI_Stalker* self, const collide::ray_defs& ray, collide::rq
         ++ohStats.rejected;
         prepared = nullptr;
     }
-    u32 skipped = 0;
-    if (prepared && !ctx.shadow)
     {
-        skipped = prepared->skipped;
-        ctx.entries.swap(prepared->entries);
-        ++ohStats.used;
-    }
-    else
-    {
-        ObjectHandlerBatch::gather(ctx.candidates, ray.start, ray.dir, ray.range, range, ctx.entries, skipped);
-        if (prepared)
+#if XR_PERF_METRICS
+        FirePickPhase profile(&FirePickStats::order);
+#endif
+        u32 skipped = 0;
+        if (prepared && !ctx.shadow)
         {
+            skipped = prepared->skipped;
+            ctx.entries.swap(prepared->entries);
             ++ohStats.used;
-            const auto equalEntry = [](const stalker_ff_entry& a, const stalker_ff_entry& b)
+        }
+        else
+        {
+            ObjectHandlerBatch::gather(ctx.candidates, ray.start, ray.dir, ray.range, range, ctx.entries, skipped);
+            if (prepared)
             {
-                return a.index == b.index && a.t == b.t;
-            };
-            if (skipped != prepared->skipped ||
-                !std::equal(ctx.entries.begin(), ctx.entries.end(), prepared->entries.begin(), prepared->entries.end(),
-                    equalEntry))
-            {
-                ++ohStats.errors;
-                Msg("! [oh_batch] mismatch frame=%u npc=%u", Device.dwFrame, self->ID());
+                ++ohStats.used;
+                const auto equalEntry = [](const stalker_ff_entry& a, const stalker_ff_entry& b)
+                {
+                    return a.index == b.index && a.t == b.t;
+                };
+                if (skipped != prepared->skipped ||
+                    !std::equal(ctx.entries.begin(), ctx.entries.end(), prepared->entries.begin(), prepared->entries.end(),
+                        equalEntry))
+                {
+                    ++ohStats.errors;
+                    Msg("! [oh_batch] mismatch frame=%u npc=%u", Device.dwFrame, self->ID());
+                }
             }
         }
+        PERF_ADD(npc_ff_cut_skipped, skipped);
     }
-    PERF_ADD(npc_ff_cut_skipped, skipped);
 
     ctx.pending.clear();
     const u32 static_count = u32(static_hits.r_count());
@@ -1192,7 +1276,19 @@ void stalker_ff_ray(CAI_Stalker* self, const collide::ray_defs& ray, collide::rq
             PERF_ADD_IF(ctx.entries[entry_next].t + stalker_ff_order_margin >= ctx.cut, npc_ff_precise_behind, 1);
             ++entry_next;
             PERF_INC(npc_ff_precise_rays);
-            Level().ObjectSpace.RayQuery(ctx.object_hits, cform, ray);
+            {
+#if XR_PERF_METRICS
+                FirePickPhase profile(&FirePickStats::exact);
+#endif
+                Level().ObjectSpace.RayQuery(ctx.object_hits, cform, ray);
+            }
+#if XR_PERF_METRICS
+            if (firePickSample)
+            {
+                ++firePickSample->precise;
+                firePickSample->preciseHits += !ctx.object_hits.r_results().empty();
+            }
+#endif
             for (const collide::rq_result& hit : *ctx.object_hits.r_get())
             {
                 const auto where = std::upper_bound(ctx.pending.begin() + pending_next, ctx.pending.end(), hit.range,
@@ -1516,6 +1612,9 @@ void CAI_Stalker::update_can_kill_info()
 
     // 22-game-thread.md, step 1b: npc/ff/pick - the time of the cast picks
     PERF_SCOPE(npc_ff_pick);
+#if XR_PERF_METRICS
+    FirePickSampleScope profile;
+#endif
     // 24-critical-path.md, M11: the same time by the caller that paid for the pick of this frame
     PERF_SCOPE_IF(xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler, npc_ff_pick_oh);
     PERF_SCOPE_IF(xray::perf::TlFfCaller() == xray::perf::ff_caller::Think, npc_ff_pick_think);
