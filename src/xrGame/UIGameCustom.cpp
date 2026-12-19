@@ -4,6 +4,7 @@
 #include "Level.h"
 #include "ui/UIXmlInit.h"
 #include "xrUICore/Static/UIStatic.h"
+#include "xrUICore/XML/UITextureMaster.h"
 #include "xrEngine/Render.h"
 #include "Common/object_broker.h"
 
@@ -15,6 +16,9 @@
 #include "ui/UIHudStatesWnd.h"
 #include "Actor.h"
 #include "bodycam_motion.h"
+#include "addon_slots.h"
+#include "xrUICore/FontManager/FontManager.h"
+#include "xrUICore/ui_base.h"
 #include "xrScriptEngine/script_engine.hpp"
 #include "Inventory.h"
 #include "MutantEvolution.h"
@@ -351,6 +355,43 @@ void CUIGameCustom::UnLoad()
     xr_delete(m_pMessagesWnd);
 }
 
+// The Lua HUD is mounted after the loading screen closes. Resolve its fonts and textures
+// during level loading, before the first visible frame. The slot is available
+// earlier than the console flag set by the actor binder.
+static void PreloadAureliusResources()
+{
+    const auto* hud = gw::slots::FindSlot("ui.hud");
+    if (!hud || hud->active >= hud->providers.size() || hud->active_provider().id != "aurelius")
+        return;
+
+    CUIXml xml;
+    if (!xml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, "gw_aurelius_hud.xml", false) || !xml.GetRoot())
+        return;
+
+    // Use the effective XML (including overrides) and the widgets' usual resource caches.
+    constexpr char prefix[] = "ui\\gw_aurelius\\";
+    CUIStaticItem item;
+    for (auto* node = xml.GetRoot()->FirstChildElement(); node; node = node->NextSiblingElement())
+    {
+        const auto* text = node->FirstChildElement("text");
+        const auto* name = text ? xml.ReadAttrib(text, "font", nullptr) : nullptr;
+        if (name && !strncmp(name, "aurelius_", 9) && pSettings->section_exist(name))
+            UI().Font().GetCustomFont(name);
+
+        // Only warm direct DDS files with the default shader. Leave custom shaders,
+        // movies, atlas entries and missing resources to normal widget creation.
+        const auto* texture = node->FirstChildElement("texture");
+        const auto* file = texture ? xml.Read(texture, nullptr) : nullptr;
+        if (!file || strncmp(file, prefix, sizeof(prefix) - 1) || xml.ReadAttrib(texture, "shader", nullptr) ||
+            CUITextureMaster::ItemExist(file))
+            continue;
+
+        string_path path;
+        if (FS.exist(path, "$game_textures$", file, ".dds") && !FS.exist(path, "$game_textures$", file, ".ogm"))
+            CUITextureMaster::InitTexture(file, &item);
+    }
+}
+
 void CUIGameCustom::Load()
 {
     if (!g_pGameLevel)
@@ -372,6 +413,7 @@ void CUIGameCustom::Load()
     UIMainIngameWnd->Init();
     R_ASSERT(!m_pMessagesWnd);
     m_pMessagesWnd = xr_new<CUIMessagesWindow>();
+    PreloadAureliusResources();
     Init(0);
     Init(1);
     Init(2);

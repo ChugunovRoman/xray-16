@@ -9,6 +9,7 @@
 
 #include "pch.hpp"
 #include "UITextureMaster.h"
+#include "xrEngine/device.h"
 #include "xrUICore/XML/xrUIXmlParser.h"
 #include "Static/UIStaticItem.h"
 #include "uiabstract.h"
@@ -24,6 +25,15 @@ xr_map<sh_pair, ui_shader> CUITextureMaster::m_shaders;
 
 namespace
 {
+// Direct DDS files have no atlas rectangle. Share only the default HUD shader.
+xr_map<shared_str, ui_shader> hudShaders;
+
+bool HudLoading()
+{
+    // Client sync builds the UI before the load screen is registered.
+    return !g_loading_events.empty() || load_screen_renderer.IsActive();
+}
+
 // id -> the owner of the file that gave it (ParseShTexInfo with an owner: ui\textures_descr\ by UICore)
 xr_map<xr_string, xr_string> ui_texture_descr_owners;
 
@@ -55,10 +65,18 @@ void CUITextureMaster::FreeTexInfo()
 {
     m_textures.clear();
     ui_texture_descr_owners.clear();
+    hudShaders.clear();
     FreeCachedShaders();
 }
 
-void CUITextureMaster::FreeCachedShaders() { m_shaders.clear(); }
+void CUITextureMaster::FreeCachedShaders()
+{
+    m_shaders.clear();
+    // The periodic purge can run during precache or while waiting for input.
+    // FreeTexInfo still releases everything unconditionally on a UI reset.
+    if (!hudShaders.empty() && !HudLoading())
+        hudShaders.clear();
+}
 void CUITextureMaster::ParseShTexInfo(pcstr path, pcstr xml_file, pcstr owner)
 {
     CUIXml xml;
@@ -178,7 +196,24 @@ bool CUITextureMaster::InitTexture(const shared_str& texture_name, CUIStaticItem
         return true;
     }
 
+    constexpr char prefix[] = "ui\\gw_aurelius\\";
+    const bool hud = !strncmp(texture_name.c_str(), prefix, sizeof(prefix) - 1) &&
+        shader_name.c_str() && !strcmp(shader_name.c_str(), "hud" DELIMITER "default");
+    if (hud)
+    {
+        const auto entry = hudShaders.find(texture_name);
+        if (entry != hudShaders.end())
+        {
+            // Match CreateShader: invalidate both the old size and the UV rectangle.
+            tc->SetShader(entry->second);
+            tc->uFlags.set(CUIStaticItem::flValidSize, FALSE);
+            return false;
+        }
+    }
+
     tc->CreateShader(texture_name.c_str(), shader_name.c_str());
+    if (hud && HudLoading() && tc->GetShader()->inited())
+        hudShaders.emplace(texture_name, tc->GetShader());
     return false;
 }
 

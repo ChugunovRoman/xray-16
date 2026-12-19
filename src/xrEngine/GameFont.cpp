@@ -483,9 +483,10 @@ void CGameFont::Initialize2(pcstr name, pcstr shader, pcstr style, u32 size)
                 Style.strike = 1;
         }
     }
+    // Keep a stable backing store while packing glyphs, but only clear rows
+    // we will upload. Clearing a full 4096 x 4096 bitmap costs 64 MiB per font.
     xr_vector<u32> FontBitmap;
-    const u32 bitmapSize = TextureDimension * TextureDimension;
-    FontBitmap.assign(bitmapSize, 0);
+    FontBitmap.reserve(TextureDimension * TextureDimension);
 
     int ppi = 96;
     float res_scale = 1.0f;
@@ -669,6 +670,10 @@ void CGameFont::Initialize2(pcstr name, pcstr shader, pcstr style, u32 size)
         CurrentRowHeight = std::max(CurrentRowHeight, TargetY2 - TargetY);
         R_ASSERT2(TargetY2 <= TextureDimension, "Font too large, or dimension texture is too small");
 
+        const size_t required = size_t(TargetY2) * TextureDimension;
+        if (FontBitmap.size() < required)
+            FontBitmap.resize(required, 0u);
+
         const u32 TargetYSaved = TargetY;
         if (glyphRows <= (u32)FontSizeInPixels)
             TargetY = TargetY + (u32)(FontSizeInPixels - (float)glyphRows);
@@ -837,6 +842,8 @@ void CGameFont::Initialize2(pcstr name, pcstr shader, pcstr style, u32 size)
         Data.Name, fHeight, FontSizeInPixels, ppi, res_scale, ppi_scale, TextureDimension, TargetDemensionY, TargetY2);
     R_ASSERT2(TargetDemensionY <= TextureDimension, "Font too large, or dimension texture is too small");
 
+    // The texture height is rounded up. Keep all padding transparent, even for an empty charmap.
+    FontBitmap.resize(size_t(TargetDemensionY) * TextureDimension, 0u);
     pFontRender->CreateFontAtlas(TextureDimension, TargetDemensionY, textureName, FontBitmap.data());
 
     pFontRender->Initialize(shader, textureName);

@@ -569,9 +569,15 @@ public:
     // (IGame_Persistent::LoadEnd runs it before the level counts as loaded) or the console
     virtual void Execute(LPCSTR args)
     {
-        pcstr where = args && args[0] ? args :
-            (g_pGameLevel && g_pGamePersistent && !g_pGamePersistent->IsLoaded() ? "load end" : "console");
-        full_memory_stats(where);
+        if ((!args || !args[0]) && g_pGameLevel && g_pGamePersistent && !g_pGamePersistent->IsLoaded())
+        {
+            // LoadEnd runs on the first visible frame. Keep the regular memory and
+            // pacing report without walking the address space and shared pools.
+            // RenderEnd already compacts memory at the end of precaching.
+            stat_memory_line("load end");
+            return;
+        }
+        full_memory_stats(args && args[0] ? args : "console");
     }
 };
 
