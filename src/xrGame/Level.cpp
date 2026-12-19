@@ -3046,6 +3046,12 @@ void CLevel::OnRender()
 {
     ZoneScoped;
 
+    // RunBonesPrepass skips loading frames, so it never consumes the previous
+    // render's notes. Start a fresh list before any pass submits this frame.
+    // Keep the last precache render for both EarlyBegin and the first prepass.
+    if (Device.dwPrecacheFrame || load_screen_renderer.IsActive())
+        s_bones_prepass_noted_count.store(0, std::memory_order_relaxed);
+
     GEnv.Render->BeforeWorldRender();
 
 #ifdef DEBUG
