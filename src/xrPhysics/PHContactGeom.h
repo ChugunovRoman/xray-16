@@ -1,7 +1,7 @@
 #pragma once
 
 #include "ExtendedGeom.h"
-#include "ode/ode/src/collision_kernel.h"
+#include "ode/ode/src/collision_transform.h"
 
 // Internal to xrPhysics. Read the same fields as dGeomGetClass / dGeomGetData
 // without crossing the ODE DLL boundary at every contact. As in retrieveGeom,
@@ -10,7 +10,7 @@ IC dxGeomUserData* ContactGeomData(dGeomID geom)
 {
     VERIFY(geom);
     if (geom->type == dGeomTransformClass)
-        geom = dGeomTransformGetGeom(geom);
+        geom = static_cast<dxGeomTransform*>(geom)->obj;
     VERIFY(geom);
     return static_cast<dxGeomUserData*>(geom->data);
 }

@@ -13,6 +13,10 @@
 #include "PHStepDefer.h"
 #include "PHCharacter.h"
 #include <atomic>
+#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
+#include <xmmintrin.h>
+#include "ode/ode/src/collision_kernel.h"
+#endif
 #ifdef DEBUG
 #include "debug_output.h"
 #endif
@@ -477,8 +481,25 @@ void CPHObject::CollideDynamicsBroadphase()
 void CPHObject::CollideDynamicsNarrow()
 {
     // Match legacy per-object q_box loop: skip partner once it already ran CollideClearDirty this step.
-    for (CPHObject* obj2 : m_collide_dyn_candidates)
+    for (auto it = m_collide_dyn_candidates.begin(), end = m_collide_dyn_candidates.end(); it != end; ++it)
     {
+#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
+        // Warm the next character's ODE space while testing the current pair.
+        // Never carry a flag or geom across NearCallback: read both again on that pair's turn.
+        if (it + 1 != end)
+        {
+            CPHObject* next = *(it + 1);
+            if (next->m_flags.test(st_dirty) && next->CastType() == tpCharacter)
+            {
+                if (dGeomID geom = next->dSpacedGeom())
+                {
+                    _mm_prefetch(reinterpret_cast<const char*>(geom), _MM_HINT_T0);
+                    _mm_prefetch(reinterpret_cast<const char*>(&geom->aabb), _MM_HINT_T0);
+                }
+            }
+        }
+#endif
+        CPHObject* obj2 = *it;
         if (!obj2->m_flags.test(st_dirty))
             continue;
         NearCallback(this, obj2, dSpacedGeom(), obj2->dSpacedGeom());

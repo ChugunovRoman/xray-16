@@ -6,6 +6,7 @@
 #include "tri-colliderknoopc/dTriCylinder.h"
 
 #include "xrPhysics/ode_include.h"
+#include "ode/ode/src/collision_kernel.h"
 
 // given a pointer `p' to a dContactGeom, return the dContactGeom at
 // p + skip bytes.
@@ -1111,9 +1112,11 @@ int dCollideCylS(dxGeom* o1, dxGeom* o2, int flags, dContactGeom* contact, int s
     VERIFY(skip >= (int)sizeof(dContactGeom));
     VERIFY(dGeomGetClass(o2) == dSphereClass);
     VERIFY(dGeomGetClass(o1) == dCylinderClassUser);
-    const dReal* p1 = dGeomGetPosition(o1);
-    const dReal* p2 = dGeomGetPosition(o2);
-    const dReal* R = dGeomGetRotation(o1);
+    // These are the same pointers as dGeomGetPosition/Rotation, including the
+    // temporary world transform installed by ODE for this collision.
+    const dReal* p1 = o1->pos;
+    const dReal* p2 = o2->pos;
+    const dReal* R = o1->R;
     dVector3 p, normalC, normal;
     const dReal* normalR = 0;
     dReal cylRadius;
@@ -1279,8 +1282,8 @@ int dCollideCylCyl(dxGeom* o1, dxGeom* o2, int flags, dContactGeom* contact, int
     dReal cylLength1, cylLength2;
     dGeomCylinderGetParams(o1, &cylRadius1, &cylLength1);
     dGeomCylinderGetParams(o2, &cylRadius2, &cylLength2);
-    int num = dCylCyl(dGeomGetPosition(o1), dGeomGetRotation(o1), cylRadius1, cylLength1, dGeomGetPosition(o2),
-        dGeomGetRotation(o2), cylRadius2, cylLength2, normal, &depth, &code, flags & NUMC_MASK, contact, skip);
+    int num = dCylCyl(o1->pos, o1->R, cylRadius1, cylLength1, o2->pos, o2->R, cylRadius2, cylLength2, normal,
+        &depth, &code, flags & NUMC_MASK, contact, skip);
 
     for (int i = 0; i < num; ++i)
     {
@@ -1554,8 +1557,8 @@ static void dCylinderAABB(dxGeom* geom, dReal aabb[6])
 {
     dReal radius, lz;
     dGeomCylinderGetParams(geom, &radius, &lz);
-    const dReal* R = dGeomGetRotation(geom);
-    const dReal* pos = dGeomGetPosition(geom);
+    const dReal* R = geom->R;
+    const dReal* pos = geom->pos;
 
     dReal xrange = REAL(0.5) * dFabs(R[1] * lz) + (dSqrt(R[0] * R[0] + R[2] * R[2]) * radius);
 

@@ -51,23 +51,6 @@ struct ODETransformCollideDepthScope {
 //****************************************************************************
 // dxGeomTransform class
 
-struct dxGeomTransform : public dxGeom {
-  dxGeom *obj;		// object that is being transformed
-  int cleanup;		// 1 to destroy obj when destroyed
-  int infomode;		// 1 to put Tx geom in dContactGeom g1
-
-  // cached final object transform (body tx + relative tx). this is set by
-  // computeAABB(), and it is valid while the AABB is valid.
-  dVector3 final_pos;
-  dMatrix3 final_R;
-
-  dxGeomTransform (dSpaceID space);
-  ~dxGeomTransform();
-  void computeAABB();
-  void computeFinalTx();
-};
-
-
 dxGeomTransform::dxGeomTransform (dSpaceID space) : dxGeom (space,1)
 {
   type = dGeomTransformClass;
@@ -126,7 +109,7 @@ void dxGeomTransform::computeFinalTx()
 //****************************************************************************
 // collider function:
 // this collides a transformed geom with another geom. the other geom can
-// also be a transformed geom, but this case is not handled specially.
+// also be a transformed geom.
 
 int dCollideTransform (dxGeom *o1, dxGeom *o2, int flags,
 		       dContactGeom *contact, int skip)
@@ -155,6 +138,40 @@ int dCollideTransform (dxGeom *o1, dxGeom *o2, int flags,
   dUASSERT (tr->obj->body==0,
 	    "GeomTransform encapsulated object must not be attached "
 	    "to a body");
+
+  // A clean transform already has its world position. Sphere tests need
+  // only the two centers and radii, so leave both child geoms untouched.
+  if (tr->obj->type == dSphereClass && !(tr->gflags & GEOM_AABB_BAD)) {
+    if (o2->type == dSphereClass) {
+      contact->g1 = tr->obj;
+      contact->g2 = o2;
+      int n = dCollideSpheres (tr->final_pos,dGeomSphereGetRadius(tr->obj),
+                               o2->pos,dGeomSphereGetRadius(o2),contact);
+      if (n && tr->infomode) contact->g1 = tr;
+      return n;
+    }
+    if (o2->type == dGeomTransformClass && ode_transform_collide_depth() < 96) {
+      dxGeomTransform *other = static_cast<dxGeomTransform*>(o2);
+      dxGeom *second = other->obj;
+      if (second && second->type == dSphereClass && second != tr->obj &&
+          !second->parent_space && !second->body && !(other->gflags & GEOM_AABB_BAD)) {
+        // dCollide(sphere,transform) reverses the arguments. Keep that order
+        // for the contact point and the default normal at coincident centers.
+        contact->g1 = second;
+        contact->g2 = tr->obj;
+        int n = dCollideSpheres (other->final_pos,dGeomSphereGetRadius(second),
+                                 tr->final_pos,dGeomSphereGetRadius(tr->obj),contact);
+        if (n) {
+          contact->normal[0] = -contact->normal[0];
+          contact->normal[1] = -contact->normal[1];
+          contact->normal[2] = -contact->normal[2];
+          contact->g1 = tr->infomode ? tr : tr->obj;
+          contact->g2 = other->infomode ? other : second;
+        }
+        return n;
+      }
+    }
+  }
 
   // backup the relative pos and R pointers of the encapsulated geom object,
   // and the body pointer
