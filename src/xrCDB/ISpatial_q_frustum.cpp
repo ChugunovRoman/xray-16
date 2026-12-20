@@ -129,14 +129,16 @@ public:
 
     static constexpr size_t MinReusableItems = 8;
 
-    template <bool shadow>
+    template <bool shadow, bool track = false>
     static void captureTree(const ISpatial_NODE& node, const Fvector& center, float radius,
-        ISpatial_DB::FireConeTree& tree)
+        ISpatial_DB::FireConeTree& tree, u32 octant = 0)
     {
         const auto index = u32(tree.nodes.size());
         const u32 count = shadow || node.items.size() >= MinReusableItems ? u32(node.items.size()) : 0;
         tree.nodes.push_back({center, radius, u32(tree.items.size()), count, 0});
-        if (node.items.size() >= MinReusableItems)
+        if constexpr (track)
+            tree.branches.push_back({&node, node.fireRevision.load(std::memory_order_acquire), octant, 0});
+        else if (node.items.size() >= MinReusableItems)
             tree.lookup.emplace_back(reinterpret_cast<uintptr_t>(&node), index);
         for (size_t i = 0; i < count; ++i)
         {
@@ -144,6 +146,8 @@ public:
             const bool collidable = (data.type & STYPE_COLLIDEABLE) != 0;
             tree.items.push_back({collidable ? data.sphere : Fsphere{}, collidable});
             tree.handles.push_back(node.items[i]);
+            if constexpr (track)
+                tree.branches[index].collidables += collidable;
         }
         const float childRadius = radius / 2;
         for (size_t i = 0; i < 8; ++i)
@@ -152,7 +156,10 @@ public:
                 continue;
             Fvector childCenter;
             childCenter.mad(center, c_spatial_offset[i], childRadius);
-            captureTree<shadow>(*node.children[i], childCenter, childRadius, tree);
+            const auto child = u32(tree.nodes.size());
+            captureTree<shadow, track>(*node.children[i], childCenter, childRadius, tree, u32(i));
+            if constexpr (track)
+                tree.branches[index].collidables += tree.branches[child].collidables;
         }
         // Keep ancestors for their plane masks, but omit branches with no reusable items.
         if (!shadow && !count && tree.nodes.size() == index + 1)
@@ -168,6 +175,7 @@ public:
         const auto& node = tree.nodes[index];
         if (!visibleNode<true>(node.center, node.radius, planes))
             return node.next;
+        const u32 first = u32(result.ordered.size());
         // A fully contained subtree has no remaining planes. The live walk cannot reuse it.
         if (!shadow && !planes)
             return node.next;
@@ -189,7 +197,67 @@ public:
         u32 child = index + 1;
         while (child < node.next)
             child = prepareNode<shadow>(tree, result, child, planes);
+        if constexpr (shadow)
+            if (!tree.branches.empty())
+                result.ranges[index] = {first, u32(result.ordered.size())};
         return node.next;
+    }
+
+    struct BranchStats
+    {
+        u32 queries{}, skipped{}, dirty{}, fallback{}, reused{}, emitted{};
+    };
+
+    void walkBranches(ISpatial_NODE* node, Fvector center, float radius, u32 planes, u32 index,
+        const ISpatial_DB::FireConeTree& tree, const ISpatial_DB::FireConeResult& prepared, BranchStats& stats)
+    {
+        if (index >= tree.nodes.size() || tree.branches[index].address != node)
+        {
+            ++stats.fallback;
+            traverse<true>(node, center, radius, planes);
+            return;
+        }
+
+        const auto& branch = tree.branches[index];
+        const auto& old = tree.nodes[index];
+        if (branch.revision < ISpatial_NODE::FireWriter &&
+            node->fireRevision.load(std::memory_order_acquire) == branch.revision)
+        {
+            // The read lock pins membership and order. The generation covers
+            // all descendant bounds and collision flags since capture.
+            const auto [begin, end] = prepared.ranges[index];
+            for (u32 i = begin; i < end; ++i)
+                out->push_back(tree.handles[prepared.ordered[i]]);
+            ++stats.skipped;
+            stats.reused += branch.collidables;
+            stats.emitted += end - begin;
+            return;
+        }
+
+        ++stats.dirty;
+        if (!visibleNode<true>(center, radius, planes))
+            return;
+        for (size_t i = 0; i < node->items.size(); ++i)
+        {
+            const auto& data = node->itemData(i);
+            if ((data.type & STYPE_COLLIDEABLE) && visible<true>(data.sphere, planes))
+                out->push_back(node->items[i]);
+        }
+
+        // Match by octant, never by ordinal among nonempty children.
+        u32 child = index + 1;
+        const float half = radius / 2;
+        for (u32 i = 0; i < 8; ++i)
+        {
+            if (!node->children[i])
+                continue;
+            while (child < old.next && tree.branches[child].octant < i)
+                child = tree.nodes[child].next;
+            const bool found = child < old.next && tree.branches[child].octant == i;
+            Fvector c;
+            c.mad(center, c_spatial_offset[i], half);
+            walkBranches(node->children[i], c, half, planes, found ? child : u32(-1), tree, prepared, stats);
+        }
     }
 
     struct Validation
@@ -452,6 +520,7 @@ static bool capture_full_fire_tree()
 void ISpatial_DB::capture_fire_cone_tree(FireConeTree& tree)
 {
     ZoneScopedN("FriendlyFireCandidates/sequence_capture");
+    tree.branches.clear();
     tree.nodes.clear();
     tree.items.clear();
     tree.handles.clear();
@@ -460,7 +529,12 @@ void ISpatial_DB::capture_fire_cone_tree(FireConeTree& tree)
         auto lock = SpatialLockShared(rw);
         if (m_root)
         {
-            if (capture_full_fire_tree())
+            static const bool skip = strstr(Core.Params, "-ff_node_skip") &&
+                (strstr(Core.Params, "-oh_recent_verify") || strstr(Core.Params, "-oh_recent_batch")) &&
+                !strstr(Core.Params, "-ff_candidates_early") && !strstr(Core.Params, "-oh_deps");
+            if (skip)
+                frustum_walker::captureTree<true, true>(*m_root, m_center, m_bounds, tree);
+            else if (capture_full_fire_tree())
                 frustum_walker::captureTree<true>(*m_root, m_center, m_bounds, tree);
             else
                 frustum_walker::captureTree<false>(*m_root, m_center, m_bounds, tree);
@@ -478,7 +552,9 @@ void ISpatial_DB::prepare_fire_cone(const FireConeTree& tree, const CFrustum& fr
     if (!tree.nodes.empty())
     {
         frustum_walker walker(nullptr, STYPE_COLLIDEABLE, &frustum);
-        if (capture_full_fire_tree())
+        if (!tree.branches.empty())
+            result.ranges.assign(tree.nodes.size(), {0, 0});
+        if (!tree.branches.empty() || capture_full_fire_tree())
             walker.prepareNode<true>(tree, result, 0, frustum.getMask());
         else
             walker.prepareNode<false>(tree, result, 0, frustum.getMask());
@@ -493,6 +569,7 @@ u32 ISpatial_DB::q_prepared_fire_cone(xr_vector<ISpatial*>& result, xr_vector<IS
     SpatialIncDb(db_index, xray::perf::Metric::spatial_q_frustum_db0, xray::perf::Metric::spatial_q_frustum_db1);
     PERF_SCOPE(spatial_q_frustum_time);
     frustum_walker::Validation validation;
+    frustum_walker::BranchStats stats;
     {
         auto lock = SpatialLockShared(rw);
         ScopeStatTimer scope(Stats.Query, query_stats_lock);
@@ -500,10 +577,36 @@ u32 ISpatial_DB::q_prepared_fire_cone(xr_vector<ISpatial*>& result, xr_vector<IS
         if (reference)
             reference->clear();
         frustum_walker walker(&result, STYPE_COLLIDEABLE, &frustum);
-        walker.walkPrepared(m_root, m_center, m_bounds, frustum.getMask(), tree, prepared, reference, validation);
+        if (!tree.branches.empty())
+        {
+            walker.walkBranches(m_root, m_center, m_bounds, frustum.getMask(), 0, tree, prepared, stats);
+            validation.reused = stats.reused;
+            if (reference)
+            {
+                frustum_walker serial(reference, STYPE_COLLIDEABLE, &frustum);
+                serial.walk(m_root, m_center, m_bounds, frustum.getMask());
+            }
+        }
+        else
+            walker.walkPrepared(m_root, m_center, m_bounds, frustum.getMask(), tree, prepared, reference, validation);
     }
     PERF_ADD(spatial_q_frustum_results, result.size());
-    if (reference)
+    if (!tree.branches.empty())
+    {
+        static thread_local frustum_walker::BranchStats totals;
+        totals.skipped += stats.skipped;
+        totals.dirty += stats.dirty;
+        totals.fallback += stats.fallback;
+        totals.reused += stats.reused;
+        totals.emitted += stats.emitted;
+        if (++totals.queries == 256)
+        {
+            Msg("* [ff_nodes] queries=256 skipped=%u dirty=%u fallback=%u covered=%u emitted=%u",
+                totals.skipped, totals.dirty, totals.fallback, totals.reused, totals.emitted);
+            totals = {};
+        }
+    }
+    else if (reference)
     {
         static thread_local frustum_walker::Validation totals;
         totals.reused += validation.reused;

@@ -2281,6 +2281,8 @@ static u32 collect_fire_candidates(const xr_vector<ISpatial*>& spatial, xr_vecto
 // collision form, the stalker itself left out) whose bounding sphere touches the cone around the aim direction.
 // With the cut (G2b) the cone ends at the cut and the actor is added wherever it is (each ray tests its sphere)
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+static bool recentQuery(const CAI_Stalker*, const Fvector&, const Fvector&, float, float, const CFrustum&,
+    stalker_ff_context&);
 static u64 depQueryStart(const CAI_Stalker* owner);
 static void depQueryEnd(u64 start, const Fvector&, const Fvector&, float, float, const xr_vector<ISpatial*>&);
 #endif
@@ -2306,7 +2308,12 @@ void stalker_ff_gather(
     const bool objectHandler = xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler;
     auto* early = objectHandler && EarlyFireCandidates::Enabled() ? &EarlyFireCandidates::Get() : nullptr;
     const auto* prepared = early ? early->find(self->ID(), position, direction, distance, cut) : nullptr;
-    if (prepared)
+    if (objectHandler && recentQuery(self, position, direction, distance, cut, frustum, ctx))
+    {
+        actor = Actor();
+        ctx.actor_index = collect_fire_candidates(ctx.spatial, ctx.candidates, self, actor, ctx.apply_cut);
+    }
+    else if (prepared)
     {
         SpatialCallerDefault spatial_caller(SpatialQueryCaller::ray);
         early->collect(*prepared, frustum, ctx);
@@ -3047,6 +3054,231 @@ bool depEnabled()
 }
 
 #if defined(XR_ARCHITECTURE_X64)
+// The owner collects only stalkers that queued ObjectHandler and made a
+// full pick recently. Refresh the actual aim after the last UpdateCL.
+class RecentFire
+{
+    static constexpr u32 lanes = 4;
+    struct Shooter
+    {
+        u16 id;
+        CAI_Stalker* owner;
+    };
+    struct Job
+    {
+        Shooter shooter;
+        const CInventoryItem* item;
+        const CEntityAlive* enemy;
+        DepRay ray;
+        ISpatial_DB::FireConeResult result;
+    };
+    struct Batch
+    {
+        ISpatial_DB::FireConeTree tree;
+        xr_vector<Job> jobs;
+        std::atomic<u32> completed[lanes]{};
+        std::atomic<bool> stop{false};
+        unsigned fp{};
+    };
+
+    xr_vector<Shooter> recent;
+    std::array<u32, 65536> slots{};
+    std::shared_ptr<Batch> batch;
+    u32 frame{};
+    bool collecting{};
+    struct Stats
+    {
+        u32 frames{}, listed{}, queued{}, queries{}, absent{}, stale{}, late{}, ready{}, reused{}, compared{}, errors{};
+        u64 inputs{}, snapshot{}, submit{}, validate{}, retire{};
+    } stats;
+
+public:
+    static bool verify()
+    {
+        static const bool enabled = strstr(Core.Params, "-oh_recent_verify") != nullptr;
+        return enabled;
+    }
+
+    static bool enabled()
+    {
+        static const bool on = (verify() || strstr(Core.Params, "-oh_recent_batch") != nullptr) &&
+            !EarlyFireCandidates::Enabled() && !depEnabled();
+        return on;
+    }
+
+    static RecentFire& get()
+    {
+        static RecentFire instance;
+        return instance;
+    }
+
+    // Only the owner accesses the index. The previous game thread has joined.
+    void reset()
+    {
+        const u64 start = xray::perf::Ticks();
+        if (batch)
+        {
+            batch->stop.store(true, std::memory_order_relaxed);
+            batch.reset();
+        }
+        for (const auto& entry : recent)
+            slots[entry.id] = 0;
+        recent.clear();
+        frame = Device.dwFrame;
+        collecting = !Device.Paused();
+        stats.retire += xray::perf::Ticks() - start;
+        if (stats.frames >= 64 || stats.errors)
+        {
+            const auto us = [](u64 value) { return xray::perf::TicksToMilliseconds(value) * 1000.; };
+            Msg("* [oh_recent] verify=%u frames=%u listed=%u queued=%u queries=%u absent=%u stale=%u late=%u "
+                "ready=%u reused=%u compared=%u errors=%u inputs_us=%.3f snapshot_us=%.3f submit_us=%.3f "
+                "validate_us=%.3f retire_us=%.3f", u32(verify()), stats.frames, stats.listed, stats.queued,
+                stats.queries, stats.absent, stats.stale, stats.late, stats.ready, stats.reused, stats.compared,
+                stats.errors, us(stats.inputs), us(stats.snapshot), us(stats.submit), us(stats.validate), us(stats.retire));
+            stats = {};
+        }
+    }
+
+    void remember(CAI_Stalker& npc)
+    {
+        if (collecting && frame == Device.dwFrame)
+            recent.push_back({npc.ID(), &npc});
+    }
+
+    void drop(CAI_Stalker& npc)
+    {
+        slots[npc.ID()] = 0;
+        if (collecting)
+            for (auto& shooter : recent)
+                if (shooter.owner == &npc)
+                    shooter.owner = nullptr;
+    }
+
+    void launch()
+    {
+        if (!collecting || frame != Device.dwFrame)
+            return;
+        collecting = false;
+        if (recent.empty() || !TaskScheduler || !TaskScheduler->GetPoolWorkersCount())
+            return;
+        ZoneScopedN("ObjectHandler/after_UpdateCL");
+        const auto start = xray::perf::Ticks();
+        ++stats.frames;
+        stats.listed += u32(recent.size());
+        auto work = std::make_shared<Batch>();
+        work->fp = _mm_getcsr() & 0xffc0u;
+        work->jobs.reserve(recent.size());
+        for (const auto& shooter : recent)
+        {
+            auto* npc = shooter.owner;
+            if (!npc || slots[shooter.id] || Level().Objects.net_Find(shooter.id) != npc ||
+                npc->getDestroy() || !npc->g_Alive() || mutant_evolution::controlled_stalker(*npc))
+                continue;
+            auto* item = npc->inventory().ActiveItem();
+            if (!smart_cast<CWeapon*>(item))
+                continue; // never speculate through the mutating missile branch
+            const auto stance = npc->movement().body_state();
+            if (stance != eBodyStateCrouch && stance != eBodyStateStand)
+                continue;
+            DepRay ray;
+            npc->CAI_Stalker::g_fireParams(nullptr, ray.origin, ray.direction);
+            if (!_valid(ray.origin) || !_valid(ray.direction) || fis_zero(ray.direction.square_magnitude()))
+                continue;
+            const auto* enemy = npc->memory().enemy().selected();
+            ray.range = npc->start_pick_distance();
+            ray.cut = fire_pick_cut(enemy, ray.origin, ray.direction);
+            work->jobs.push_back({shooter, item, enemy, ray, {}});
+            slots[shooter.id] = u32(work->jobs.size());
+        }
+        const u64 captured = xray::perf::Ticks();
+        stats.inputs += captured - start;
+        if (work->jobs.empty())
+            return;
+        stats.queued += u32(work->jobs.size());
+        g_pGamePersistent->SpatialSpace.capture_fire_cone_tree(work->tree);
+        const u64 copied = xray::perf::Ticks();
+        stats.snapshot += copied - captured;
+        batch = work;
+        // A late worker retains its own snapshot. No waits, no reuse of result
+        // buffers across frames, no dereference of entity pointers by workers.
+        for (u32 lane = 0; lane < lanes && lane < work->jobs.size(); ++lane)
+        {
+            TaskScheduler->AddTask([work, lane]
+            {
+                ZoneScopedN("ObjectHandler/prepare_cones");
+                if (xray::perf::CurrentThreadKind() != xray::perf::ThreadKind::Worker ||
+                    (_mm_getcsr() & 0xffc0u) != work->fp)
+                    return;
+                for (u32 i = lane; i < work->jobs.size() && !work->stop.load(std::memory_order_relaxed); i += lanes)
+                {
+                    auto& job = work->jobs[i];
+                    const auto& r = job.ray;
+                    const auto cone = make_fire_cone(r.origin, r.direction, r.range, r.cut);
+                    ISpatial_DB::prepare_fire_cone(work->tree, cone, job.result);
+                    work->completed[lane].store(i + 1, std::memory_order_release);
+                }
+            });
+        }
+        stats.submit += xray::perf::Ticks() - copied;
+    }
+
+    bool query(const CAI_Stalker* npc, const DepRay& ray, const CFrustum& cone, stalker_ff_context& ctx)
+    {
+        if (collecting || frame != Device.dwFrame)
+            return false;
+        ++stats.queries;
+        const u32 slot = slots[npc->ID()];
+        if (!batch || !slot || slot > batch->jobs.size())
+        {
+            ++stats.absent;
+            return false;
+        }
+        const auto& job = batch->jobs[slot - 1];
+        if (job.shooter.owner != npc || job.item != npc->inventory().ActiveItem() ||
+            job.enemy != npc->memory().enemy().selected() || !job.ray.same(ray) ||
+            (_mm_getcsr() & 0xffc0u) != batch->fp)
+        {
+            ++stats.stale;
+            return false;
+        }
+        if (batch->completed[(slot - 1) % lanes].load(std::memory_order_acquire) < slot)
+        {
+            ++stats.late;
+            return false;
+        }
+
+        // Traverse the current tree. Only matching node masks, handles and
+        // bit-identical spheres can reuse classifications. Never emit old handles.
+        const u64 start = xray::perf::Ticks();
+        SpatialCallerDefault spatial_caller(SpatialQueryCaller::ray);
+        ++stats.ready;
+        stats.reused += g_pGamePersistent->SpatialSpace.q_prepared_fire_cone(ctx.spatial,
+            verify() ? &ctx.referenceSpatial : nullptr, cone, batch->tree, job.result);
+        if (verify())
+        {
+            ++stats.compared;
+            if (ctx.spatial != ctx.referenceSpatial)
+            {
+                ++stats.errors;
+                Msg("! [oh_recent] mismatch frame=%u npc=%u", frame, u32(npc->ID()));
+            }
+            ctx.spatial.swap(ctx.referenceSpatial);
+            ctx.referenceSpatial.clear();
+        }
+        stats.validate += xray::perf::Ticks() - start;
+        return true;
+    }
+};
+#endif
+
+
+#if defined(XR_ARCHITECTURE_X64)
+static bool recentQuery(const CAI_Stalker* npc, const Fvector& position, const Fvector& direction,
+    float distance, float cut, const CFrustum& cone, stalker_ff_context& ctx)
+{
+    return RecentFire::enabled() && RecentFire::get().query(npc, {position, direction, distance, cut}, cone, ctx);
+}
+
 // The task only sees copied cones and immutable spatial data. No worker
 // dereferences an object handle or publishes a result into gameplay.
 struct DepBatch
@@ -3176,6 +3408,10 @@ static void depQueryEnd(u64 start, const Fvector& position, const Fvector& direc
 
 void OhDepFrame()
 {
+#if defined(XR_ARCHITECTURE_X64)
+    if (RecentFire::enabled())
+        RecentFire::get().reset();
+#endif
     if (!depEnabled())
         return;
     if (deps.sampled && deps.phases == 4 && deps.called)
@@ -3238,6 +3474,10 @@ void OhDepQueue(CAI_Stalker& npc, DepCache read)
 
 void OhDepDrop(CAI_Stalker& npc)
 {
+#if defined(XR_ARCHITECTURE_X64)
+    if (RecentFire::enabled())
+        RecentFire::get().drop(npc);
+#endif
     if (deps.sampled && depIndex[npc.ID()])
     {
         auto& e = deps.entries[depIndex[npc.ID()] - 1];
@@ -3248,6 +3488,10 @@ void OhDepDrop(CAI_Stalker& npc)
 
 void OhDepStage(u32 index)
 {
+#if defined(XR_ARCHITECTURE_X64)
+    if (index == 0 && RecentFire::enabled())
+        RecentFire::get().launch();
+#endif
     if (!deps.sampled || deps.phases != index || deps.frame != Device.dwFrame)
         return;
     ++deps.phases;
@@ -3347,6 +3591,8 @@ static void depPick(u64 start, const Fvector& position, const Fvector& direction
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
 void CAI_Stalker::queue_weapon_ray_geometry()
 {
+    if (RecentFire::enabled())
+        RecentFire::get().remember(*this);
     const bool geometry = WeaponRayGeometry::Enabled();
     const bool earlyCandidates = EarlyFireCandidates::Enabled();
     if (!geometry && !earlyCandidates)

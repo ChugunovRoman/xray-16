@@ -310,8 +310,20 @@ void CGameObject::processing_deactivate()
         g_pGameLevel->Objects.o_sleep(this);
 }
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+static bool trackFireNodes()
+{
+    static const bool enabled = strstr(Core.Params, "-ff_node_skip") != nullptr;
+    return enabled;
+}
+#endif
+
 void CGameObject::setEnabled(bool _enabled)
 {
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    const bool collidable = (spatial.type & STYPE_COLLIDEABLE) != 0;
+    ISpatial_NODE::FireWrite change(trackFireNodes() && collidable != (_enabled && CForm) ? spatial.node_ptr : nullptr);
+#endif
     if (_enabled)
     {
         Props.bEnabled = 1;
@@ -1369,6 +1381,9 @@ void CGameObject::spatial_unregister() { SpatialBase::spatial_unregister(); }
 
 void CGameObject::spatial_refresh_bounds()
 {
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    ISpatial_NODE::FireWrite change(trackFireNodes() ? spatial.node_ptr : nullptr);
+#endif
     Center(spatial.sphere.P);
     spatial.sphere.R = Radius();
 }

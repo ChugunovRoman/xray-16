@@ -205,6 +205,32 @@ public:
     ISpatial_NODE* children[8]; // children nodes
     xr_vector<ISpatial*> items; // own items
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    // Bounds can change without taking the DB write lock. Keep the active
+    // writer count and generation in one word so a mid-write snapshot is unusable.
+    static constexpr u64 FireWriter = u64(1) << 48;
+
+    void markFirePath(u64 delta)
+    {
+        for (auto* node = this; node; node = node->parent)
+            node->fireRevision.fetch_add(delta, std::memory_order_acq_rel);
+    }
+
+    struct FireWrite
+    {
+        ISpatial_NODE* node;
+        explicit FireWrite(ISpatial_NODE* owner) : node(owner)
+        {
+            if (node)
+                node->markFirePath(FireWriter);
+        }
+        ~FireWrite()
+        {
+            if (node)
+                node->markFirePath(1 - FireWriter);
+        }
+    };
+#endif
     void _init(ISpatial_NODE* _parent);
     void _remove(ISpatial* S);
     void _insert(ISpatial* S);
@@ -227,6 +253,10 @@ private:
     // owns this member for its entire lifetime. Only its address is cached:
     // moving inside a node or changing the type mask needs no invalidation.
     xr_vector<SpatialData*> item_data;
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    friend class ISpatial_DB;
+    std::atomic<u64> fireRevision{};
+#endif
 
     SpatialData& itemData(size_t index) const
     {
@@ -359,6 +389,13 @@ public:
             Fsphere sphere;
             bool collidable;
         };
+        struct Branch
+        {
+            const ISpatial_NODE* address;
+            u64 revision;
+            u32 octant, collidables;
+        };
+        xr_vector<Branch> branches;
         xr_vector<Node> nodes;
         xr_vector<Item> items;
         xr_vector<ISpatial*> handles;
@@ -370,6 +407,8 @@ public:
         xr_vector<u32> planes;
         xr_vector<u8> accepted;
         xr_vector<u32> ordered;
+        // Half-open ranges in ordered, indexed by snapshot node.
+        xr_vector<std::pair<u32, u32>> ranges;
     };
 
     void capture_fire_cone_tree(FireConeTree& tree);

@@ -164,6 +164,10 @@ void SpatialBase::spatial_updatesector_internal(IRender_Sector::sector_id_t sect
 //////////////////////////////////////////////////////////////////////////
 void ISpatial_NODE::_init(ISpatial_NODE* _parent)
 {
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    // Pooled nodes retain their address across reuse.
+    fireRevision.fetch_add(1, std::memory_order_relaxed);
+#endif
     parent = _parent;
     children[0] = children[1] = children[2] = children[3] = children[4] = children[5] = children[6] = children[7] =
         NULL;
@@ -178,6 +182,11 @@ void ISpatial_NODE::_insert(ISpatial* S)
     items.push_back(S);
     item_data.push_back(&data);
     data.space->Stats.ObjectCount++;
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    static const bool track = strstr(Core.Params, "-ff_node_skip") != nullptr;
+    if (track)
+        markFirePath(1);
+#endif
 }
 
 void ISpatial_NODE::_remove(ISpatial* S)
@@ -196,6 +205,11 @@ void ISpatial_NODE::_remove(ISpatial* S)
     item_data.erase(item_data.begin() + (it - items.begin()));
     items.erase(it);
     S->GetSpatialData().space->Stats.ObjectCount--;
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    static const bool track = strstr(Core.Params, "-ff_node_skip") != nullptr;
+    if (track)
+        markFirePath(1);
+#endif
 }
 
 //////////////////////////////////////////////////////////////////////////
