@@ -2,6 +2,7 @@
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #include "IGame_Level.h"
 #include "xr_collide_form.h"
+#include <atomic>
 #include "xr_object.h"
 #include "xrCDB/xr_area.h"
 #include "Common/LevelStructure.hpp"
@@ -273,11 +274,144 @@ struct SkeletonRayProfile
 };
 } // namespace
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+namespace xray::ray_poses
+{
+u32 trial(u32 frame)
+{
+    static const char* const flag = strstr(Core.Params, "-oh_pose_cycle");
+    static const bool enabled = flag && strstr(Core.Params, "-game_join_stats") &&
+        strstr(Core.Params, "-oh_build_poses") && strstr(Core.Params, "-oh_pose_fast");
+    if (!enabled)
+        return 0;
+
+    // Balance three adjacent frames without using the game's random generator.
+    // Vary the permutation to avoid locking an arm to a periodic AI update.
+    static const u32 seed = u32(atoi(flag + sizeof("-oh_pose_cycle") - 1));
+    u32 group = frame / 3 + seed;
+    group = (group ^ (group >> 16)) * 0x7feb352du;
+    group = (group ^ (group >> 15)) * 0x846ca68bu;
+    group ^= group >> 16;
+    return 1 + (group % 3 + (frame % 3) * (1 + (group >> 31))) % 3;
+}
+
+namespace
+{
+struct Cell
+{
+    std::mutex guard;
+    std::atomic<u64> token{};
+    uintptr_t key{};
+    CCF_Skeleton* form{};
+    CCF_Skeleton::RaySnapshot shape;
+};
+
+Cell& cell(uintptr_t key)
+{
+    static Cell table[4096];
+    return table[((key >> 4) ^ (key >> 16)) & 4095];
+}
+
+bool fastEnabled()
+{
+    static const bool enabled = strstr(Core.Params, "-oh_pose_fast") && strstr(Core.Params, "-oh_build_poses");
+    if (!enabled)
+        return false;
+    const u32 arm = trial(Device.dwFrame);
+    return arm == 0 || arm == 3;
+}
+
+// BuildState is the sole writer of the primitive array. Both stamping and
+// validation hold m_skeletonQueryCS. Aliases only force a full comparison.
+std::atomic<u64>& revision(const CCF_Skeleton* form)
+{
+    static std::atomic<u64> versions[16384]{};
+    const auto key = reinterpret_cast<uintptr_t>(form);
+    return versions[((key >> 4) ^ (key >> 18)) & 16383];
+}
+
+thread_local u32 fastCount{}, fallbackCount{}, errors{};
+std::atomic<u64> window{}, cost{};
+std::atomic<u32> published{}, collisions{}, busy{};
+}
+
+void begin(u32 frame)
+{
+    // One producer of windows, possibly many concurrent skeleton builders.
+    static u32 generation{};
+    window.store(0, std::memory_order_release);
+    cost = 0;
+    published = 0;
+    collisions = 0;
+    busy = 0;
+    if (!++generation)
+        ++generation;
+    window.store((u64(generation) << 32) | frame, std::memory_order_release);
+}
+
+Report finish()
+{
+    const auto token = window.exchange(0, std::memory_order_acq_rel);
+    Report report{token, cost.load(), published.load(), collisions.load(), busy.load(), fastCount, fallbackCount, errors};
+    fastCount = fallbackCount = errors = 0;
+    return report;
+}
+
+// Called under m_skeletonQueryCS, after the last primitive has been updated.
+// The reader never locks a skeleton. Contention only loses speculation.
+static void publish(u64 token, uintptr_t key, CCF_Skeleton* form, const CCF_Skeleton::ElementVec& elements,
+    const Fsphere& local, const Fmatrix& transform)
+{
+    const auto start = xray::perf::Ticks();
+    auto& slot = cell(key);
+    std::unique_lock lock(slot.guard, std::try_to_lock);
+    if (!lock || window.load(std::memory_order_acquire) != token)
+    {
+        ++busy;
+        return;
+    }
+    if (slot.token.load(std::memory_order_relaxed) == token && slot.key != key)
+        ++collisions;
+    slot.key = key;
+    slot.form = form;
+    slot.shape.frame = u32(token);
+    slot.shape.source = form;
+    slot.shape.revision = fastEnabled() ? revision(form).load(std::memory_order_relaxed) : 0;
+    transform.transform_tiny(slot.shape.bounds.P, local.P);
+    slot.shape.bounds.R = local.R;
+    slot.shape.elements = elements;
+    slot.token.store(token, std::memory_order_release);
+    ++published;
+    cost.fetch_add(xray::perf::Ticks() - start, std::memory_order_relaxed);
+}
+
+CCF_Skeleton* take(u64 token, uintptr_t key, CCF_Skeleton::RaySnapshot& out)
+{
+    auto& slot = cell(key);
+    if (!token || slot.token.load(std::memory_order_acquire) != token)
+        return nullptr;
+    std::unique_lock lock(slot.guard, std::try_to_lock);
+    if (!lock || slot.token.load(std::memory_order_relaxed) != token || slot.key != key)
+        return nullptr;
+    // Retain capacity on the builder. The worker pays for private storage
+    // and can outlive the next frame without pinning a cache entry.
+    out = slot.shape;
+    slot.token.store(0, std::memory_order_release);
+    return slot.form;
+}
+}
+#endif
+
 void CCF_Skeleton::BuildState()
 {
     // Time every build, including the ones outside the sampled queries.
     auto* profile = SkeletonRayProfile::active() ? &SkeletonRayProfile::get() : nullptr;
     const u64 entered = profile ? xray::perf::Ticks() : 0;
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    // Invalidate even outside the publishing window and on same-frame mask changes.
+    if (xray::ray_poses::fastEnabled())
+        xray::ray_poses::revision(this).fetch_add(1, std::memory_order_relaxed);
+#endif
     dwFrame = Device.dwFrame;
     IRenderVisual* pVisual = owner->Visual();
     IKinematics* K = PKinematics(pVisual);
@@ -402,6 +536,12 @@ void CCF_Skeleton::BuildState()
                 update(&elements[base + i], *inputs[i].shape, *inputs[i].transform);
         }
     }
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    const auto token = xray::ray_poses::window.load(std::memory_order_acquire);
+    if (token && u32(token) == dwFrame && dwFrameTL == dwFrame && !elements.empty() && elements.size() <= 64)
+        xray::ray_poses::publish(token, reinterpret_cast<uintptr_t>(static_cast<ISpatial*>(owner)), this,
+            elements, bv_sphere, L2W);
+#endif
     if (profile)
     {
         const u64 end = xray::perf::Ticks();
@@ -656,6 +796,10 @@ bool CCF_Skeleton::TryCaptureRay(const ray_defs& ray, RaySnapshot& out) const
         return false;
     out.elements = elements;
     out.frame = Device.dwFrame;
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    out.source = this;
+    out.revision = xray::ray_poses::fastEnabled() ? xray::ray_poses::revision(this).load(std::memory_order_relaxed) : 0;
+#endif
     return true;
 }
 
@@ -679,11 +823,45 @@ CCF_Skeleton::PreparedRayResult CCF_Skeleton::ConsumeRaySnapshot(const RaySnapsh
     std::unique_lock lock(m_skeletonQueryCS, std::try_to_lock);
     Fsphere bounds;
     if (!lock || ray.flags != CDB::OPT_CULL || snapshot.frame != Device.dwFrame ||
-        !GetCurrentRayBounds(bounds) || !same_skeleton_value(bounds.P, snapshot.bounds.P) ||
-        !same_skeleton_value(bounds.R, snapshot.bounds.R) ||
-        !std::equal(elements.begin(), elements.end(), snapshot.elements.begin(), snapshot.elements.end(),
-            same_skeleton_element))
+        !GetCurrentRayBounds(bounds))
         return PreparedRayResult::Stale;
+    if (!same_skeleton_value(bounds.P, snapshot.bounds.P) || !same_skeleton_value(bounds.R, snapshot.bounds.R))
+    {
+        // The owner can move after BuildState. The sphere only gates the
+        // narrow phase. Repeat that gate with the live transform, then require
+        // the actual world-space primitives to be identical as before.
+        static const bool recheck = strstr(Core.Params, "-oh_build_poses") != nullptr;
+        if (!recheck ||
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+            xray::ray_poses::trial(Device.dwFrame) == 1 ||
+#endif
+            !ray_hits_skeleton_bounds(bounds, ray))
+            return PreparedRayResult::Stale;
+    }
+    bool stamped = false;
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    if (snapshot.revision)
+    {
+        stamped = snapshot.source == this && elements.size() == snapshot.elements.size() &&
+            snapshot.revision == xray::ray_poses::revision(this).load(std::memory_order_relaxed);
+        if (stamped)
+            ++xray::ray_poses::fastCount;
+        else
+            ++xray::ray_poses::fallbackCount;
+    }
+#endif
+    if ((!stamped || shadow) && !std::equal(elements.begin(), elements.end(),
+            snapshot.elements.begin(), snapshot.elements.end(), same_skeleton_element))
+    {
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+        if (stamped)
+        {
+            ++xray::ray_poses::errors;
+            Msg("! [pose_revision] mismatch frame=%u", Device.dwFrame);
+        }
+#endif
+        return PreparedRayResult::Stale;
+    }
 
     result.r_clear();
     if (!shadow)

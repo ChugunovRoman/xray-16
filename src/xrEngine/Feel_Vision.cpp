@@ -7,6 +7,9 @@
 #include "IGame_Persistent.h"
 #include "xrCDB/Intersect.hpp"
 #include "xrCore/Profiling/PerfMetrics.hpp"
+#include "xrCore/Threading/TaskManager.hpp"
+#include <memory>
+#include <unordered_map>
 
 ENGINE_API float npc_perf_vision_cache_pos_slack_m = 0.55f;
 ENGINE_API int npc_perf_vision_rays_per_npc = 24;
@@ -14,10 +17,133 @@ ENGINE_API int npc_perf_vision_rays_per_npc = 24;
 namespace Feel
 {
 
+namespace
+{
+using Objects = xr_vector<IGameObject*>;
+
+void sort_unique(Objects& objects)
+{
+    std::sort(objects.begin(), objects.end());
+    objects.erase(std::unique(objects.begin(), objects.end()), objects.end());
+}
+
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+struct VisionWork
+{
+    Objects sorted, previous, added, removed;
+    Task* task{};
+    size_t sortedSize{};
+    bool published{}; // Only accessed under the vision lock.
+    bool remote{};
+    std::atomic_bool ready{false};
+};
+
+using WorkPtr = std::shared_ptr<VisionWork>;
+thread_local bool collecting = false;
+thread_local xr_vector<WorkPtr> submitted;
+std::mutex pendingLock;
+std::unordered_map<Vision*, WorkPtr> pending;
+std::atomic_bool active{false};
+bool verify = false;
+std::atomic_uint checked{}, applied{}, fallback{};
+
+// Callers hold the vision lock. Never wait here, including during parallel relcase.
+// A second query, clear or destruction cancels publication without touching the worker.
+WorkPtr take_work(Vision* owner, bool retain = false)
+{
+    if (!active.load(std::memory_order_acquire))
+        return {};
+    std::lock_guard guard(pendingLock);
+    const auto it = pending.find(owner);
+    if (it == pending.end())
+        return {};
+    if (retain)
+        return it->second;
+    WorkPtr result = std::move(it->second);
+    pending.erase(it);
+    return result;
+}
+
+WorkPtr resolve_work(Vision* owner, Objects& seen, bool retain = false)
+{
+    auto work = take_work(owner, retain);
+    if (!work)
+        return {};
+    if (work->published)
+        return work;
+    if (!work->ready.load(std::memory_order_acquire))
+    {
+        if (retain)
+            take_work(owner);
+        ++fallback;
+        if (!verify)
+            sort_unique(seen);
+        return {};
+    }
+    work->published = true;
+    if (!verify)
+        seen.swap(work->sorted);
+    else if (work->sorted != seen)
+        Msg("! [nonrt_vision] sort mismatch");
+    return work;
+}
+#endif
+} // namespace
+
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+void BeginNonRTVision()
+{
+    static const bool shadow = strstr(Core.Params, "-nonrt_verify") != nullptr;
+    static const bool enabled = shadow || strstr(Core.Params, "-nonrt_batch") ||
+        (!strstr(Core.Params, "-no_pseq_defaults") && !strstr(Core.Params, "-no_nonrt_batch"));
+    collecting = enabled && TaskScheduler && TaskScheduler->GetPoolWorkersCount();
+    if (collecting && !active.load())
+    {
+        verify = shadow;
+        active.store(true, std::memory_order_release);
+    }
+}
+
+void EndNonRTVision()
+{
+    if (!collecting)
+        return;
+    collecting = false;
+    static u32 frames, jobs, remote, early;
+    for (const auto& work : submitted)
+        early += work->ready.load(std::memory_order_acquire) && work->remote;
+    for (const auto& work : submitted)
+    {
+        TaskScheduler->Wait(*work->task);
+        // Task::IsFinished uses a relaxed load of the release completion counter.
+        std::atomic_thread_fence(std::memory_order_acquire);
+        remote += work->remote;
+        if (!verify)
+            PERF_ADD(vision_query_relevant, work->sortedSize);
+        ++jobs;
+    }
+    submitted.clear();
+    if (++frames % 64 == 0)
+    {
+        static const bool report = strstr(Core.Params, "-nonrt_verify") || strstr(Core.Params, "-nonrt_batch") ||
+            strstr(Core.Params, "-pseq_stats");
+        if (report)
+            Msg("* [nonrt_vision] jobs=%u remote=%u early=%u checked=%u applied=%u fallback=%u",
+                jobs, remote, early, checked.exchange(0), applied.exchange(0), fallback.exchange(0));
+        jobs = remote = early = 0;
+    }
+}
+#endif
+
 Vision::Vision(IGameObject const* owner)
     // The parallel relcase: the batch form only drops pointers from the own lists under m_vision_mtx (see there)
     : pure_relcase(&Vision::feel_vision_relcase, &Vision::feel_vision_relcase_batch, true), m_owner(owner) {}
-Vision::~Vision() {}
+Vision::~Vision()
+{
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    take_work(this);
+#endif
+}
 struct SFeelParam
 {
     Vision* parent;
@@ -63,6 +189,9 @@ void Vision::feel_vision_init_mesh_point(feel_visible_Item& item, bool with_last
 void Vision::feel_vision_clear()
 {
     std::lock_guard<std::recursive_mutex> lock(m_vision_mtx);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    take_work(this);
+#endif
     seen.clear();
     query.clear();
     diff.clear();
@@ -74,6 +203,9 @@ void Vision::feel_vision_clear()
 void Vision::feel_vision_relcase(IGameObject* object)
 {
     std::lock_guard<std::recursive_mutex> lock(m_vision_mtx);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    resolve_work(this, seen, true);
+#endif
     xr_vector<IGameObject*>::iterator Io;
     Io = std::find(seen.begin(), seen.end(), object);
     if (Io != seen.end())
@@ -152,6 +284,9 @@ void Vision::feel_vision_relcase_batch(const RelcaseBatch& batch)
 {
     PERF_SCOPE(relcase_cb_vision);
     std::lock_guard<std::recursive_mutex> lock(m_vision_mtx);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    resolve_work(this, seen, true);
+#endif
     const size_t query_size = query.size();
     PERF_INC(relcase_vision_scan);
     erase_batch_scan(seen, batch);
@@ -175,6 +310,9 @@ void Vision::feel_vision_relcase_batch(const RelcaseBatch& batch)
 void Vision::feel_vision_query(Fmatrix& mFull, Fvector& P)
 {
     std::lock_guard<std::recursive_mutex> lock(m_vision_mtx);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    take_work(this);
+#endif
     CFrustum Frustum;
     Frustum.CreateFromMatrix(mFull, FRUSTUM_P_LRTB | FRUSTUM_P_FAR);
 
@@ -198,13 +336,41 @@ void Vision::feel_vision_query(Fmatrix& mFull, Fvector& P)
         if (object && feel_vision_isRelevant(object))
             seen.push_back(object);
     }
-    if (seen.size() > 1)
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    if (collecting && seen.size() >= 128)
     {
-        std::sort(seen.begin(), seen.end());
-        xr_vector<IGameObject*>::iterator end = std::unique(seen.begin(), seen.end());
-        if (end != seen.end())
-            seen.erase(end, seen.end());
+        auto work = std::make_shared<VisionWork>();
+        work->sorted = seen;
+        work->previous = query;
+        const auto* owner = m_owner;
+        const auto caller = std::this_thread::get_id();
+        // Compare pointer values only. Relevance, NPC lifetime and visibility caches stay on the owner.
+        work->task = &TaskScheduler->AddTask([work, owner, caller] {
+            ZoneScopedN("NonRT/VisionSets");
+            work->remote = std::this_thread::get_id() != caller;
+            auto& current = work->sorted;
+            auto& old = work->previous;
+            sort_unique(current);
+            work->sortedSize = current.size();
+            std::set_difference(current.begin(), current.end(), old.begin(), old.end(), std::back_inserter(work->added));
+            std::set_difference(old.begin(), old.end(), current.begin(), current.end(), std::back_inserter(work->removed));
+            // The previous query excludes the owner. Keep it in sorted until the normal merge point.
+            const auto self = std::lower_bound(work->added.begin(), work->added.end(), owner);
+            if (self != work->added.end() && *self == owner)
+                work->added.erase(self);
+            work->ready.store(true, std::memory_order_release);
+        });
+        submitted.push_back(work);
+        {
+            std::lock_guard guard(pendingLock);
+            pending.emplace(this, work);
+        }
+        if (!verify)
+            return;
     }
+#endif
+    if (seen.size() > 1)
+        sort_unique(seen);
     PERF_ADD(vision_query_relevant, seen.size());
 }
 
@@ -229,13 +395,28 @@ void Vision::feel_vision_merge_after_frustum(IGameObject* parent)
     if (m_seen_merged)
         return;
 
-    // feel_vision_query leaves `seen` sorted and unique, relcase only erases; `query` is the previous `seen`.
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    // Between query and merge, relcase can only erase. A new query or clear cancels the entry.
+    // Equal lengths therefore prove both input lists are unchanged.
+    const auto work = resolve_work(this, seen);
+    const bool prepared = work && parent == m_owner && seen.size() == work->sortedSize &&
+        query.size() == work->previous.size() && !std::binary_search(query.begin(), query.end(), parent);
+#endif
     const auto self = std::lower_bound(seen.begin(), seen.end(), parent);
     if (self != seen.end() && *self == parent)
         seen.erase(self);
 
     diff.clear(); // A-B = objects, that are invisible
     m_diff_new.clear(); // B-A = objects, that become visible
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    if (prepared && !verify)
+    {
+        m_diff_new.swap(work->added);
+        diff.swap(work->removed);
+        ++applied;
+    }
+    else
+#endif
     {
         auto s = seen.cbegin();
         const auto s_end = seen.cend();
@@ -256,6 +437,15 @@ void Vision::feel_vision_merge_after_frustum(IGameObject* parent)
         m_diff_new.insert(m_diff_new.end(), s, s_end);
         diff.insert(diff.end(), q, q_end);
     }
+
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    if (prepared && verify)
+    {
+        ++checked;
+        if (m_diff_new != work->added || diff != work->removed)
+            Msg("! [nonrt_vision] delta mismatch");
+    }
+#endif
 
     if (!diff.empty())
     {

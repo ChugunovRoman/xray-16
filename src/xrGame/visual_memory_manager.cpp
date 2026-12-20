@@ -276,6 +276,7 @@ void CVisualMemoryManager::enable(const IGameObject* object, bool enable)
     VISIBLES::iterator J = std::find(m_objects->begin(), m_objects->end(), object_id(object));
     if (J == m_objects->end())
         return;
+    MemorySpace::note_candidate_write();
     (*J).m_enabled = enable;
 }
 
@@ -599,6 +600,7 @@ void CVisualMemoryManager::add_visible_object(
     //	STOP_PROFILE
 
     //	START_PROFILE("Memory Manager/visuals/update/add_visibles/fill")
+    MemorySpace::note_candidate_write();
     const squad_mask_type object_mask = known_mask ? *known_mask : mask();
     if (m_objects->end() == J)
     {
@@ -644,6 +646,7 @@ void CVisualMemoryManager::add_visible_object(const CVisibleObject visible_objec
     }
 
     VERIFY(m_objects);
+    MemorySpace::note_candidate_write();
     xr_vector<CVisibleObject>::iterator J =
         std::find(m_objects->begin(), m_objects->end(), object_id(visible_object.m_object));
     if (m_objects->end() != J)

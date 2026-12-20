@@ -529,9 +529,7 @@ void ISpatial_DB::capture_fire_cone_tree(FireConeTree& tree)
         auto lock = SpatialLockShared(rw);
         if (m_root)
         {
-            static const bool skip = strstr(Core.Params, "-ff_node_skip") &&
-                (strstr(Core.Params, "-oh_recent_verify") || strstr(Core.Params, "-oh_recent_batch")) &&
-                !strstr(Core.Params, "-ff_candidates_early") && !strstr(Core.Params, "-oh_deps");
+            static const bool skip = Spatial::trackFireBranches(Core.Params);
             if (skip)
                 frustum_walker::captureTree<true, true>(*m_root, m_center, m_bounds, tree);
             else if (capture_full_fire_tree())
@@ -591,7 +589,8 @@ u32 ISpatial_DB::q_prepared_fire_cone(xr_vector<ISpatial*>& result, xr_vector<IS
             walker.walkPrepared(m_root, m_center, m_bounds, frustum.getMask(), tree, prepared, reference, validation);
     }
     PERF_ADD(spatial_q_frustum_results, result.size());
-    if (!tree.branches.empty())
+    static const bool report = Spatial::reportFirePipeline(Core.Params);
+    if (!tree.branches.empty() && report)
     {
         static thread_local frustum_walker::BranchStats totals;
         totals.skipped += stats.skipped;

@@ -4,6 +4,25 @@
 
 namespace XRay::Engine
 {
+#if XR_PERF_METRICS
+// Diagnostic only. In each triplet, compare serial, listener order and order + decay
+// in a permuted sequence independent of the simulation's random stream.
+inline u32 SoundTrial(u32 frame)
+{
+    static const char* const flag = strstr(Core.Params, "-sound_job_cycle");
+    static const bool enabled = flag && strstr(Core.Params, "-game_join_stats") &&
+        strstr(Core.Params, "-sound_job_order") && !strstr(Core.Params, "-oh_pose_cycle");
+    if (!enabled)
+        return 0;
+    static const u32 seed = u32(atoi(flag + sizeof("-sound_job_cycle") - 1));
+    u32 group = frame / 3 + seed;
+    group = (group ^ (group >> 16)) * 0x7feb352du;
+    group = (group ^ (group >> 15)) * 0x846ca68bu;
+    group ^= group >> 16;
+    return 1 + (group % 3 + (frame % 3) * (1 + (group >> 31))) % 3;
+}
+#endif
+
 void PreRenderThread();
 void GameThread();
 

@@ -368,11 +368,28 @@ public:
     size_t           id    { size_t(-1) };
 } static thread_local s_tl_worker;
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+namespace
+{
+// Keep an ID, never a TLS address across a custom worker unregister. A stale hint
+// is harmless: stealing an ordinary queued task is always legal for pool workers.
+bool preferGameQueue{};
+std::atomic_size_t gameQueueHint{size_t(-1)};
+}
+#endif
+
 TaskManager::TaskManager()
 {
     ZoneScoped;
     // main (registered below) + the pool + the custom threads
 #if XR_PERF_METRICS
+#if defined(XR_ARCHITECTURE_X64)
+    preferGameQueue = Core.Params && (strstr(Core.Params, "-enemy_hint") ||
+        (!strstr(Core.Params, "-no_enemy_hint") && (strstr(Core.Params, "-enemy_batch") ||
+            strstr(Core.Params, "-enemy_verify") ||
+            (!strstr(Core.Params, "-no_pseq_defaults") && !strstr(Core.Params, "-no_enemy_batch")))));
+    gameQueueHint.store(size_t(-1), std::memory_order_relaxed);
+#endif
     profilePoseQueue = Core.Params && strstr(Core.Params, "-oh_queue_profile");
 #endif
     workers.reserve(OTHER_THREADS_COUNT + PoolThreadsCount() + CUSTOM_THREADS_RESERVE);
@@ -529,6 +546,34 @@ void TaskManager::TaskWorkerStart()
 
 Task* TaskManager::TryToSteal() const
 {
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    if (preferGameQueue && poolWait.pool && gameQueueHint.load(std::memory_order_relaxed) != size_t(-1))
+    {
+        const auto id = gameQueueHint.exchange(size_t(-1), std::memory_order_acquire);
+        if (id != size_t(-1))
+        {
+            for (auto* other : workers)
+            {
+                if (other->id != id || other == &s_tl_worker)
+                    continue;
+                ++s_tl_worker.stealAttempts;
+                PERF_INC(task_steal_attempt);
+                if (auto* task = other->steal())
+                {
+                    ++s_tl_worker.stealSuccess;
+                    PERF_INC(task_steal_success);
+                    if (!other->empty())
+                    {
+                        gameQueueHint.store(id, std::memory_order_release);
+                        newWorkArrived.Set();
+                    }
+                    return task;
+                }
+                break;
+            }
+        }
+    }
+#endif
     std::uniform_int_distribution<u16> dist{ 0, static_cast<u16>(workers.size() - 1) };
 
     int steal_attempts = 5;
@@ -575,6 +620,10 @@ void TaskManager::PushTask(Task& task) noexcept
     }
 #endif
     s_tl_worker.push(&task);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    if (preferGameQueue && xray::perf::CurrentThreadKind() == xray::perf::ThreadKind::Game)
+        gameQueueHint.store(s_tl_worker.id, std::memory_order_release);
+#endif
 #if XR_PERF_METRICS
     if (timed)
         dispatch.signal = xray::perf::Ticks();

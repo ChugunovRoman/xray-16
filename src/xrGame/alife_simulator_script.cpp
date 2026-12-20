@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "xrCore/Profiling/PerfMetrics.hpp"
 
 #include "alife_simulator.h"
 #include "ai_space.h"
@@ -706,6 +707,18 @@ void CALifeSimulator::script_register(lua_State* luaState)
         lua_pushvalue(luaState, -1);
         lua_setglobal(luaState, "_gw_internal");
     }
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    extern bool use_enemy_conditions();
+    if (use_enemy_conditions())
+    {
+        extern int enemy_conditions(lua_State*);
+        extern int enemy_conditions_check(lua_State*);
+        lua_pushcfunction(luaState, enemy_conditions);
+        lua_setfield(luaState, -2, "enemy_conditions");
+        lua_pushcfunction(luaState, enemy_conditions_check);
+        lua_setfield(luaState, -2, "enemy_conditions_check");
+    }
+#endif
     lua_pushcfunction(luaState, enemy_squads);
     lua_setfield(luaState, -2, "enemy_squads");
     lua_pop(luaState, 1);

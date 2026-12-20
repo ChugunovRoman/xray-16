@@ -10,6 +10,8 @@
 #include "xrCore/Threading/TaskManager.hpp"
 #include <chrono>
 #include <optional>
+#include <deque>
+#include <shared_mutex>
 #include <memory>
 #if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
 #include <xmmintrin.h>
@@ -2240,6 +2242,556 @@ public:
 } // namespace
 #endif
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+// The spatial result, static traces and geometry predictions are one publication.
+// Workers use entity addresses as identity tokens only.
+namespace fire_pipeline
+{
+bool verify()
+{
+    static const bool on = strstr(Core.Params, "-oh_pipeline_verify") != nullptr;
+    return on;
+}
+
+bool enabled()
+{
+    static const bool on = Spatial::useFirePipeline(Core.Params);
+    return on;
+}
+
+struct World
+{
+    // One gate per level. Unload waits only for active readers, never queued tasks.
+    std::shared_mutex gate;
+    bool closed{};
+    const CDB::MODEL* level{};
+    xr_vector<u8> opaque;
+};
+
+bool buildPoses()
+{
+    static const bool enabled = strstr(Core.Params, "-oh_build_poses") != nullptr;
+    return enabled;
+}
+
+bool overlapNonRT()
+{
+    static const bool enabled = !buildPoses() && strstr(Core.Params, "-pseq_nonrt") != nullptr;
+    return enabled;
+}
+
+struct Plan;
+struct Pose;
+struct Sample;
+
+// Only use a remembered ID to locate a live object. A snapshot handle
+// is an opaque key and is never dereferenced.
+struct Hint
+{
+    const ISpatial* key{};
+    u16 id{};
+};
+Hint& poseHint(const ISpatial* key)
+{
+    static std::array<Hint, 4096> hints{};
+    const auto bits = reinterpret_cast<uintptr_t>(key);
+    return hints[((bits >> 4) ^ (bits >> 16)) % hints.size()];
+}
+
+struct Slot
+{
+    std::atomic<Sample*> requests{};
+    // Early workers race the regular GameThread capture for one writer
+    // of Sample::hits. The winner publishes results separately via Pose::ready.
+    std::atomic<Pose*> pose{};
+};
+
+struct Sample
+{
+    float enter[5];
+    Slot* slot{};
+    Sample* next{};
+    const Plan* plan{};
+    const xr_vector<CCF_Skeleton::RayHit>* hits[5]{};
+};
+
+struct Pose
+{
+    CCF_Skeleton* form{};
+    CCF_Skeleton::RaySnapshot shape;
+    std::atomic<bool> ready{};
+    Sample* requests{};
+    Pose* next{};
+    const ISpatial* ownerKey{};
+    bool early{};
+    u32 tests{};
+    u64 started{}, ended{};
+    std::deque<xr_vector<CCF_Skeleton::RayHit>> results;
+    const std::atomic<bool>* stop{};
+    unsigned fp{};
+    void run();
+};
+
+struct Stream
+{
+    std::unique_ptr<Slot[]> slots;
+    std::deque<Pose> poses;
+    std::weak_ptr<void> owner;
+    const std::atomic<bool>* stop{};
+    unsigned fp{};
+    Pose* pending{};
+    unsigned count{};
+
+    bool enqueue(Slot& slot, CCF_Skeleton* form, CCF_Skeleton::RaySnapshot&& shape, Sample* requests, bool early)
+    {
+        auto& pose = poses.emplace_back();
+        pose.form = form;
+        pose.shape = std::move(shape);
+        pose.requests = requests;
+        pose.stop = stop;
+        pose.fp = fp;
+        pose.early = early;
+        Pose* expected = nullptr;
+        if (!slot.pose.compare_exchange_strong(expected, &pose, std::memory_order_release, std::memory_order_relaxed))
+        {
+            poses.pop_back();
+            return false;
+        }
+        pose.next = pending;
+        pending = &pose;
+        if (++count == 8)
+            submit();
+        return true;
+    }
+
+    void submit()
+    {
+        if (!pending)
+            return;
+        auto lifetime = owner.lock();
+        if (!lifetime)
+            return;
+        TaskScheduler->AddTask([lifetime, head = pending]
+        {
+            ZoneScopedN("ObjectHandler_Prepare/current_poses");
+            if (xray::perf::CurrentThreadKind() != xray::perf::ThreadKind::Worker ||
+                (_mm_getcsr() & 0xffc0u) != head->fp)
+                return;
+            for (auto* p = head; p && !p->stop->load(std::memory_order_relaxed); p = p->next)
+                p->run();
+        });
+        pending = nullptr;
+        count = 0;
+    }
+};
+
+
+struct Trace
+{
+    Fvector direction;
+    float range{};
+    collide::rq_results hits;
+    bool valid{};
+};
+
+struct Order
+{
+    // Indices into Plan::samples in traversal order and their sorted permutation.
+    xr_vector<u32> input;
+    xr_vector<stalker_ff_entry> sorted;
+};
+
+struct Plan
+{
+    const ISpatial* shooter{};
+    bool due{};
+    xr_vector<u32> firstSlots;
+    std::unique_ptr<Order[]> orders;
+    std::atomic<bool> ordered{};
+    u64 started{}, ended{};
+    Trace rays[5];
+    xr_vector<Sample> samples;
+    std::atomic<bool> finished{};
+    Fvector origin;
+    float length{};
+    const ISpatial_DB::FireConeTree* tree{};
+    const ISpatial_DB::FireConeResult* cone{};
+
+    void sort(const ISpatial* self)
+    {
+        started = xray::perf::Ticks();
+        orders = std::make_unique<Order[]>(5);
+        for (u32 j = 0; j < samples.size(); ++j)
+        {
+            if (tree->handles[cone->ordered[j]] == self)
+                continue;
+            for (u32 n = 0; n < 5; ++n)
+            {
+                const float t = samples[j].enter[n];
+                if (t == flt_max)
+                    continue;
+                auto& o = orders[n];
+                o.input.push_back(j);
+                if (t == -flt_max || t < rays[n].range)
+                    o.sorted.push_back({t == -flt_max ? 0.f : _max(0.f, t - stalker_ff_order_margin), j});
+            }
+        }
+        for (u32 n = 0; n < 5; ++n)
+            sort_ff_entries(orders[n].sorted);
+        ended = xray::perf::Ticks();
+        ordered.store(true, std::memory_order_release);
+    }
+
+    struct StaticWalk
+    {
+        const World& world;
+        Trace& trace;
+        float blocker;
+        static bool visit(void* p, u32 id, float t)
+        {
+            auto& w = *static_cast<StaticWalk*>(p);
+            w.trace.hits.append_result(nullptr, t, int(id), false);
+            const auto m = w.world.level->get_tris()[id].material;
+            if (m >= w.world.opaque.size())
+            {
+                w.trace.valid = false;
+                return true;
+            }
+            if (t >= w.blocker || !w.world.opaque[m])
+                return true;
+            w.blocker = t;
+            return false;
+        }
+    };
+
+    static float entry(const Fsphere& sphere, const Fvector& start, const Fvector& dir, float distance)
+    {
+        int count;
+        float t[2];
+        const auto side = sphere.intersect(start, dir, distance, count, t);
+        if (side == Fsphere::rpOriginInside)
+            return -flt_max;
+        return side == Fsphere::rpOriginOutside && t[0] < distance ? t[0] : flt_max;
+    }
+
+    void prepare(const World& world, Stream& stream, const ISpatial_DB::FireConeTree& snapshot,
+        const ISpatial_DB::FireConeResult& visible, const Fvector& start, const Fvector& aim, float distance, float cut)
+    {
+        ZoneScopedN("ObjectHandler_Prepare/five_rays");
+        tree = &snapshot;
+        cone = &visible;
+        float y, p;
+        aim.getHP(y, p);
+        const float angle = PI_DIV_8 * .125f;
+        rays[0].direction = aim;
+        rays[1].direction.setHP(y, p - angle);
+        rays[2].direction.setHP(y, p + angle);
+        rays[3].direction.setHP(y - angle, p);
+        rays[4].direction.setHP(y + angle, p);
+        for (auto& r : rays)
+        {
+            r.range = _min(distance, cut);
+            r.valid = true;
+            StaticWalk walk{world, r, r.range};
+            CDB::detail::visit_ray_culled(*world.level, start, r.direction, r.range,
+                StaticWalk::visit, &walk, CDB::detail::RayLimit::Clip);
+            if (r.hits.r_count() > 1)
+            {
+                r.hits.r_sort();
+                const auto& hits = r.hits.r_results();
+                if (walk.blocker < r.range)
+                    for (size_t i = 1; i < hits.size() && hits[i].range <= walk.blocker; ++i)
+                        if (hits[i - 1].range == hits[i].range)
+                            r.valid = false; // serial tie handling
+            }
+        }
+
+        // Each slot has a producer list for one spatial object. Link only
+        // after filling the entire sample. Reserve prevents pointer movement.
+        origin = start;
+        length = distance;
+        samples.reserve(visible.ordered.size());
+        for (u32 slot : visible.ordered)
+        {
+            const auto& sphere = snapshot.items[slot].sphere;
+            auto& s = samples.emplace_back();
+            bool reached = false;
+            for (u32 i = 0; i < 5; ++i)
+            {
+                const auto& r = rays[i];
+                s.enter[i] = entry(sphere, start, r.direction, distance);
+                reached |= s.enter[i] < r.range;
+            }
+            if (!reached)
+                continue;
+            s.plan = this;
+            s.slot = &stream.slots[slot];
+            auto& head = s.slot->requests;
+            s.next = head.load(std::memory_order_relaxed);
+            while (!head.compare_exchange_weak(s.next, &s, std::memory_order_acq_rel, std::memory_order_relaxed))
+            {}
+            if (!s.next && (overlapNonRT() || buildPoses()))
+                firstSlots.push_back(slot);
+        }
+    }
+};
+
+void Pose::run()
+{
+    static const xr_vector<CCF_Skeleton::RayHit> empty;
+    if (early)
+        started = xray::perf::Ticks();
+    xr_vector<CCF_Skeleton::RayHit> out;
+    for (auto* sample = requests; sample; sample = sample->next)
+    {
+        const auto& plan = *sample->plan;
+        if (plan.finished.load(std::memory_order_relaxed) || (ownerKey && (!plan.due || plan.shooter == ownerKey)))
+            continue;
+        for (u32 i = 0; i < 5; ++i)
+        {
+            const auto& r = plan.rays[i];
+            if (sample->enter[i] >= r.range)
+                continue;
+            const collide::ray_defs ray(plan.origin, r.direction, plan.length, CDB::OPT_CULL, collide::rqtBoth);
+            if (!CCF_Skeleton::RaySnapshotMayHit(shape, ray))
+                continue;
+            CCF_Skeleton::IntersectRaySnapshot(shape, ray, out);
+            ++tests;
+            sample->hits[i] = out.empty() ? &empty : &results.emplace_back(std::move(out));
+        }
+    }
+    if (early)
+        ended = xray::perf::Ticks();
+    ready.store(true, std::memory_order_release);
+}
+
+
+struct Stats
+{
+    u32 picks{}, rays{}, statics{}, ordered{}, repaired{}, matched{}, exact{}, stale{}, captured{}, errors{};
+    u32 atLogic{}, atNonRT{}, atSequence{};
+    u32 launched{}, done{}, byNonRT{}, used{}, tasks{};
+    u32 compactRays{}, probes{}, poses{}, earlyHits{}, tests{}, readyPoses{};
+    u64 poseOverlap{}, capture{}, copyTicks{};
+    u32 published{}, collisions{}, busy{}, due{}, fast{}, full{}, failures{};
+    u64 submit{}, worker{}, overlap{}, begin{};
+
+    void flush()
+    {
+        if (fast || full || failures)
+            Msg("* [pose_revision] fast=%u full=%u errors=%u", fast, full, failures);
+        if (buildPoses())
+            Msg("* [build_poses] published=%u collisions=%u busy=%u due=%u copy_ms=%.3f",
+                published, collisions, busy, due, xray::perf::TicksToMilliseconds(copyTicks));
+        if (overlapNonRT() || buildPoses())
+            Msg("* [pose_nonrt] probes=%u poses=%u ready=%u tests=%u hits=%u capture_ms=%.3f shared_ms=%.3f",
+                probes, poses, readyPoses, tests, earlyHits, xray::perf::TicksToMilliseconds(capture),
+                xray::perf::TicksToMilliseconds(poseOverlap));
+        if (overlapNonRT())
+            Msg("* [pseq_nonrt] tasks=%u plans=%u done=%u by_nonrt=%u compact=%u used=%u submit_ms=%.3f worker_ms=%.3f overlap_ms=%.3f",
+                tasks, launched, done, byNonRT, compactRays, used, xray::perf::TicksToMilliseconds(submit),
+                xray::perf::TicksToMilliseconds(worker), xray::perf::TicksToMilliseconds(overlap));
+        Msg("* [oh_pipeline] verify=%u picks=%u rays=%u static=%u ordered=%u repaired=%u matched=%u "
+            "exact=%u stale=%u captured=%u errors=%u logic=%u nonrt=%u sequence=%u",
+            u32(verify()), picks, rays, statics, ordered, repaired, matched, exact, stale, captured, errors,
+            atLogic, atNonRT, atSequence);
+        *this = {};
+    }
+} stats;
+
+struct Binding
+{
+    const Sample* sample;
+};
+
+struct Apply
+{
+    Plan* plan{};
+    Stream* stream{};
+    size_t cursor{};
+    xr_vector<Binding> bindings;
+    xr_vector<u32> live, changed;
+    bool compact{};
+    xr_vector<stalker_ff_entry> reference;
+
+    void start(Plan& source, Stream& record)
+    {
+        plan = &source;
+        stream = &record;
+        bindings.clear();
+        compact = plan->ordered.load(std::memory_order_acquire);
+        if (compact)
+        {
+            live.assign(plan->samples.size(), u32(-1));
+            changed.clear();
+        }
+        cursor = 0;
+        ++stats.picks;
+    }
+
+    void bind(ISpatial* handle, const Fsphere& sphere)
+    {
+        const auto& order = plan->cone->ordered;
+        const auto& tree = *plan->tree;
+        // Realign after small edits. Larger changes just run the local sphere test.
+        const auto end = std::min(cursor + 8, order.size());
+        for (auto i = cursor; i < end; ++i)
+        {
+            if (tree.handles[order[i]] != handle)
+                continue;
+            cursor = i + 1;
+            if (!memcmp(&sphere, &tree.items[order[i]].sphere, sizeof(sphere)))
+            {
+                if (compact)
+                    live[i] = u32(bindings.size());
+                bindings.push_back({&plan->samples[i]});
+                ++stats.matched;
+                return;
+            }
+            break;
+        }
+        if (compact)
+            changed.push_back(u32(bindings.size()));
+        bindings.push_back({nullptr});
+        ++stats.repaired;
+    }
+
+    void mismatch(pcstr phase)
+    {
+        ++stats.errors;
+        Msg("! [oh_pipeline] mismatch frame=%u phase=%s", Device.dwFrame, phase);
+    }
+
+    void order(const xr_vector<stalker_ff_candidate>& candidates, const collide::ray_defs& ray, u32 n,
+        float range, xr_vector<stalker_ff_entry>& entries, u32& skipped)
+    {
+        entries.clear();
+        const auto append = [&](u32 i, float t)
+        {
+            if (t == flt_max)
+                return;
+            if (t != -flt_max && t >= range)
+                ++skipped;
+            else
+                entries.push_back({t == -flt_max ? 0.f : _max(0.f, t - stalker_ff_order_margin), i});
+        };
+        if (compact)
+        {
+            ++stats.compactRays;
+            const auto& o = plan->orders[n];
+            bool unchanged = range == plan->rays[n].range;
+            for (u32 j : o.input)
+            {
+                const float t = plan->samples[j].enter[n];
+                if (live[j] != u32(-1))
+                    append(live[j], t);
+                else if (t == -flt_max || t < range)
+                    unchanged = false;
+            }
+            const auto matched = entries.size();
+            for (u32 i : changed)
+                append(i, Plan::entry(candidates[i].sphere, ray.start, ray.dir, ray.range));
+
+            // Bind advances monotonically. Preserve the exact input order of std::sort
+            // when a changed sphere adds a candidate, including equal entry distances.
+            if (unchanged && entries.size() == matched && matched == o.sorted.size())
+            {
+                ++stats.used;
+                for (size_t i = 0; i < matched; ++i)
+                    entries[i] = {o.sorted[i].t, live[o.sorted[i].index]};
+            }
+            else
+            {
+                if (entries.size() != matched)
+                    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.index < b.index; });
+                sort_ff_entries(entries);
+            }
+        }
+        else
+        {
+            for (u32 i = 0; i < candidates.size(); ++i)
+            {
+                const auto* s = bindings[i].sample;
+                append(i, s ? s->enter[n] : Plan::entry(candidates[i].sphere, ray.start, ray.dir, ray.range));
+            }
+            sort_ff_entries(entries);
+        }
+        ++stats.ordered;
+        if (verify())
+        {
+            u32 serial = 0;
+            ObjectHandlerBatch::gather(candidates, ray.start, ray.dir, ray.range, range, reference, serial);
+            if (serial != skipped || !std::equal(reference.begin(), reference.end(), entries.begin(), entries.end(),
+                    [](const auto& a, const auto& b) { return a.index == b.index && a.t == b.t; }))
+                mismatch("order");
+            entries.swap(reference);
+            skipped = serial;
+        }
+    }
+
+    bool consume(u32 index, u32 n, ICollisionForm* form, const collide::ray_defs& ray, collide::rq_results& result)
+    {
+        const auto* s = bindings[index].sample;
+        if (!s || !s->slot)
+            return false;
+        const auto* pose = s->slot->pose.load(std::memory_order_acquire);
+        if (!pose || pose->form != form || !pose->ready.load(std::memory_order_acquire) || !s->hits[n])
+            return false;
+        const auto status = pose->form->ConsumeRaySnapshot(pose->shape, ray, *s->hits[n], result, verify());
+        if (status == CCF_Skeleton::PreparedRayResult::Stale)
+        {
+            ++stats.stale;
+            return false;
+        }
+        if (status == CCF_Skeleton::PreparedRayResult::Mismatch)
+            mismatch("exact");
+        ++stats.exact;
+        stats.earlyHits += pose->early;
+        return true;
+    }
+
+    void record(u32 index, ICollisionForm* form, const collide::ray_defs& ray)
+    {
+        const auto* s = bindings[index].sample;
+        if (!s || !s->slot || s->slot->pose.load(std::memory_order_relaxed))
+            return;
+        auto& slot = *s->slot;
+        auto* requests = slot.requests.load(std::memory_order_acquire);
+        if (!requests || (!requests->next && requests->plan == plan))
+            return;
+        auto* skeleton = smart_cast<CCF_Skeleton*>(form);
+        CCF_Skeleton::RaySnapshot shape;
+        if (!skeleton || !skeleton->TryCaptureRay(ray, shape))
+            return;
+        // Never start BuildState or CalculateBones for speculation. Only a
+        // successful live test can publish this frame's geometry to another job.
+        if (overlapNonRT())
+        {
+            auto* owner = form->Owner();
+            poseHint(owner) = {owner, owner->ID()};
+        }
+        if (stream->enqueue(slot, skeleton, std::move(shape), requests, false))
+            ++stats.captured;
+    }
+
+    void finish()
+    {
+        if (plan)
+        {
+            plan->finished.store(true, std::memory_order_relaxed);
+            stream->submit();
+            plan = nullptr;
+            stream = nullptr;
+        }
+    }
+
+
+};
+thread_local Apply apply;
+}
+#endif
+
+
 static u32 collect_fire_candidates(const xr_vector<ISpatial*>& spatial, xr_vector<stalker_ff_candidate>& candidates,
     const CAI_Stalker* self, IGameObject* actor, bool applyCut)
 {
@@ -2262,6 +2814,10 @@ static u32 collect_fire_candidates(const xr_vector<ISpatial*>& spatial, xr_vecto
         if (object == actor)
             actorIndex = u32(candidates.size());
         candidates.push_back({form, entry->GetSpatialData().sphere});
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+        if (fire_pipeline::apply.plan)
+            fire_pipeline::apply.bind(entry, candidates.back().sphere);
+#endif
     }
 
     // The actor stays a candidate behind the shortened cone.
@@ -2272,6 +2828,10 @@ static u32 collect_fire_candidates(const xr_vector<ISpatial*>& spatial, xr_vecto
         {
             actorIndex = u32(candidates.size());
             candidates.push_back({form, actor->GetSpatialData().sphere});
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+            if (fire_pipeline::apply.plan)
+                fire_pipeline::apply.bind(nullptr, candidates.back().sphere);
+#endif
         }
     }
     return actorIndex;
@@ -2447,6 +3007,12 @@ void stalker_ff_ray(CAI_Stalker* self, const collide::ray_defs& ray, collide::rq
 {
     stalker_ff_context& ctx = stalker_ff;
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    auto& pipeline = fire_pipeline::apply;
+    auto* plan = pipeline.plan;
+    auto* trace = plan && ray_index < 5 && pipeline.bindings.size() == ctx.candidates.size() &&
+        !memcmp(&plan->rays[ray_index].direction, &ray.dir, sizeof(ray.dir)) ? &plan->rays[ray_index] : nullptr;
+    if (trace)
+        ++fire_pipeline::stats.rays;
     auto* exact = SideExactPick::current();
     const bool exactSide = exact && exact->beginSide(ray_index, ray);
 #endif
@@ -2484,6 +3050,15 @@ void stalker_ff_ray(CAI_Stalker* self, const collide::ray_defs& ray, collide::rq
 #if XR_PERF_METRICS
         FirePickPhase profile(&FirePickStats::statics);
 #endif
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+        const bool useStatic = trace && trace->valid && trace->range == range &&
+            ray.flags == CDB::OPT_CULL && params.m_power_threshold >= 0.f;
+        if (useStatic)
+            ++fire_pipeline::stats.statics;
+        if (useStatic && !fire_pipeline::verify())
+            static_hits.r_results() = trace->hits.r_results();
+        else
+#endif
         // A negative threshold lets even zero power through, so there is no safe static cutoff.
         if (ray.flags != CDB::OPT_CULL || params.m_power_threshold < 0.f ||
             !stalker_ff_clipped_hits(*self, ray, range, static_hits))
@@ -2491,6 +3066,16 @@ void stalker_ff_ray(CAI_Stalker* self, const collide::ray_defs& ray, collide::rq
             const collide::ray_defs static_ray(ray.start, ray.dir, range, ray.flags, collide::rqtStatic);
             Level().ObjectSpace.RayQuery(static_hits, static_ray, nullptr, nullptr, nullptr, self);
         }
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+        if (useStatic && fire_pipeline::verify())
+        {
+            const auto& a = static_hits.r_results();
+            const auto& b = trace->hits.r_results();
+            if (!std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const auto& x, const auto& y)
+                    { return x.element == y.element && x.range == y.range && x.O == y.O; }))
+                pipeline.mismatch("static");
+        }
+#endif
     }
 
     // The candidates the ray crosses: the sphere test of q_ray (ISpatial_q_ray.cpp, ray_walker::walk); with the cut
@@ -2507,6 +3092,11 @@ void stalker_ff_ray(CAI_Stalker* self, const collide::ray_defs& ray, collide::rq
         FirePickPhase profile(&FirePickStats::order);
 #endif
         u32 skipped = 0;
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+        if (trace)
+            pipeline.order(ctx.candidates, ray, u32(ray_index), range, ctx.entries, skipped);
+        else
+#endif
         if (prepared && !ctx.shadow)
         {
             skipped = prepared->skipped;
@@ -2575,12 +3165,15 @@ void stalker_ff_ray(CAI_Stalker* self, const collide::ray_defs& ray, collide::rq
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
                 if (geometry)
                     geometry->record(self->ID(), *cform);
-                if ((!exactSide || !exact->consume(candidateIndex, cform, ray_index - 1, ray, ctx.object_hits)) &&
+                if ((!trace || !pipeline.consume(candidateIndex, u32(ray_index), cform, ray, ctx.object_hits)) &&
+                    (!exactSide || !exact->consume(candidateIndex, cform, ray_index - 1, ray, ctx.object_hits)) &&
                     (!geometry || !geometry->consume(earlyGeometry, cform, ray, ctx.object_hits)) &&
                     (!skeletonBatch || !skeletonBatch->consume(entry_next - 1, cform, ctx.object_hits)))
 #endif
                     Level().ObjectSpace.RayQuery(ctx.object_hits, cform, ray);
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+                if (trace)
+                    pipeline.record(candidateIndex, cform, ray);
                 if (exact && !ray_index)
                     exact->capture(candidateIndex, cform, ray);
 #endif
@@ -3063,6 +3656,7 @@ class RecentFire
     {
         u16 id;
         CAI_Stalker* owner;
+        bool due;
     };
     struct Job
     {
@@ -3071,16 +3665,39 @@ class RecentFire
         const CEntityAlive* enemy;
         DepRay ray;
         ISpatial_DB::FireConeResult result;
+        std::unique_ptr<fire_pipeline::Plan> plan;
+        const ISpatial* self{};
+    };
+    struct Direct
+    {
+        static constexpr u32 workers = 6;
+        struct Output
+        {
+            std::deque<fire_pipeline::Pose> poses;
+            std::atomic<fire_pipeline::Pose*> completed{};
+            std::atomic<u32> probes{}, claimed{};
+        };
+        Output results[workers];
+        u32 ends[lanes]{};
+        std::atomic<bool> closing{};
+    };
+    struct Inputs
+    {
+        std::unique_ptr<Direct> direct;
+        std::shared_ptr<fire_pipeline::World> world;
+        fire_pipeline::Stream stream;
     };
     struct Batch
     {
         ISpatial_DB::FireConeTree tree;
         xr_vector<Job> jobs;
+        std::unique_ptr<Inputs> inputs;
         std::atomic<u32> completed[lanes]{};
         std::atomic<bool> stop{false};
         unsigned fp{};
     };
 
+    std::shared_ptr<fire_pipeline::World> world;
     xr_vector<Shooter> recent;
     std::array<u32, 65536> slots{};
     std::shared_ptr<Batch> batch;
@@ -3095,13 +3712,13 @@ class RecentFire
 public:
     static bool verify()
     {
-        static const bool enabled = strstr(Core.Params, "-oh_recent_verify") != nullptr;
+        static const bool enabled = fire_pipeline::verify() || strstr(Core.Params, "-oh_recent_verify") != nullptr;
         return enabled;
     }
 
     static bool enabled()
     {
-        static const bool on = (verify() || strstr(Core.Params, "-oh_recent_batch") != nullptr) &&
+        static const bool on = (verify() || fire_pipeline::enabled() || strstr(Core.Params, "-oh_recent_batch") != nullptr) &&
             !EarlyFireCandidates::Enabled() && !depEnabled();
         return on;
     }
@@ -3110,6 +3727,20 @@ public:
     {
         static RecentFire instance;
         return instance;
+    }
+
+    void close()
+    {
+        if (fire_pipeline::buildPoses())
+            xray::ray_poses::finish();
+        if (batch)
+            batch->stop.store(true, std::memory_order_relaxed);
+        if (world)
+        {
+            std::unique_lock lock(world->gate);
+            world->closed = true;
+        }
+        world.reset();
     }
 
     // Only the owner accesses the index. The previous game thread has joined.
@@ -3126,9 +3757,21 @@ public:
         recent.clear();
         frame = Device.dwFrame;
         collecting = !Device.Paused();
+        if (collecting && fire_pipeline::buildPoses() && fire_pipeline::enabled() && TaskScheduler &&
+            xray::ray_poses::trial(frame) != 1)
+            xray::ray_poses::begin(frame);
         stats.retire += xray::perf::Ticks() - start;
-        if (stats.frames >= 64 || stats.errors)
+        if (stats.frames >= 64 || stats.errors || fire_pipeline::stats.errors)
         {
+            static const bool report = Spatial::reportFirePipeline(Core.Params);
+            if (!report && !stats.errors && !fire_pipeline::stats.errors)
+            {
+                stats = {};
+                fire_pipeline::stats = {};
+                return;
+            }
+            if (fire_pipeline::enabled())
+                fire_pipeline::stats.flush();
             const auto us = [](u64 value) { return xray::perf::TicksToMilliseconds(value) * 1000.; };
             Msg("* [oh_recent] verify=%u frames=%u listed=%u queued=%u queries=%u absent=%u stale=%u late=%u "
                 "ready=%u reused=%u compared=%u errors=%u inputs_us=%.3f snapshot_us=%.3f submit_us=%.3f "
@@ -3139,10 +3782,256 @@ public:
         }
     }
 
-    void remember(CAI_Stalker& npc)
+    void captureReady(u32 index) const
+    {
+        auto& stream = batch->inputs->stream;
+        auto& slot = stream.slots[index];
+        auto* requests = slot.requests.load(std::memory_order_acquire);
+        if (!requests || !requests->next || slot.pose.load(std::memory_order_relaxed))
+            return;
+        const auto* key = batch->tree.handles[index];
+        const auto& hint = fire_pipeline::poseHint(key);
+        if (hint.key != key)
+            return;
+        auto* owner = Level().Objects.net_Find(hint.id);
+        if (!owner || owner != key || owner->getDestroy())
+            return;
+        auto* form = smart_cast<CCF_Skeleton*>(owner->GetCForm());
+        if (!form)
+            return;
+        auto& totals = fire_pipeline::stats;
+        const auto& plan = *requests->plan;
+        for (u32 n = 0; n < 5; ++n)
+        {
+            const auto& r = plan.rays[n];
+            if (requests->enter[n] >= r.range)
+                continue;
+            const collide::ray_defs ray(plan.origin, r.direction, plan.length, CDB::OPT_CULL, collide::rqtBoth);
+            CCF_Skeleton::RaySnapshot shape;
+            ++totals.probes;
+            if (form->TryCaptureRay(ray, shape))
+            {
+                stream.enqueue(slot, form, std::move(shape), requests, true);
+                ++totals.poses;
+                ++totals.captured;
+            }
+            break;
+        }
+    }
+
+    static void intersectBuilt(const Batch& work, u64 token, u32 worker)
+    {
+        ZoneScopedN("ObjectHandler/BuildState_intersections");
+        if (xray::perf::CurrentThreadKind() != xray::perf::ThreadKind::Worker ||
+            (_mm_getcsr() & 0xffc0u) != work.fp)
+            return;
+        auto& direct = *work.inputs->direct;
+        auto& output = direct.results[worker];
+        // Each firstSlots entry is unique. Split even the largest shooter's
+        // list across workers. Only read the plans published before submission.
+        for (u32 lane = 0; lane < lanes; ++lane)
+        {
+            for (u32 i = lane; i < direct.ends[lane]; i += lanes)
+            {
+                const auto& indices = work.jobs[i].plan->firstSlots;
+                for (size_t j = (worker + i) % Direct::workers; j < indices.size(); j += Direct::workers)
+                {
+                    if (direct.closing.load(std::memory_order_relaxed) || work.stop.load(std::memory_order_relaxed))
+                        return;
+                    const u32 index = indices[j];
+                    auto& slot = work.inputs->stream.slots[index];
+                    auto* requests = slot.requests.load(std::memory_order_acquire);
+                    if (!requests || !requests->next)
+                        continue;
+                    output.probes.fetch_add(1, std::memory_order_relaxed);
+                    const auto* key = work.tree.handles[index];
+                    CCF_Skeleton::RaySnapshot shape;
+                    auto* form = xray::ray_poses::take(token, reinterpret_cast<uintptr_t>(key), shape);
+                    if (!form)
+                        continue;
+
+                    auto& pose = output.poses.emplace_back();
+                    pose.form = form;
+                    pose.shape = std::move(shape);
+                    pose.early = true;
+                    pose.ownerKey = key;
+                    pose.requests = requests;
+                    fire_pipeline::Pose* expected = nullptr;
+                    if (!slot.pose.compare_exchange_strong(expected, &pose, std::memory_order_release,
+                            std::memory_order_relaxed))
+                        continue;
+                    output.claimed.fetch_add(1, std::memory_order_relaxed);
+                    pose.run();
+                    pose.next = output.completed.load(std::memory_order_relaxed);
+                    output.completed.store(&pose, std::memory_order_release);
+                }
+            }
+        }
+    }
+
+    void builtOverlap(u32 stage, u64 token) const
+    {
+        auto& direct = batch->inputs->direct;
+        auto& totals = fire_pipeline::stats;
+        if (stage == 1 && token && !direct)
+        {
+            ZoneScopedN("ObjectHandler/submit_built_poses");
+            const auto start = xray::perf::Ticks();
+            direct = std::make_unique<Direct>();
+            for (u32 lane = 0; lane < lanes; ++lane)
+                direct->ends[lane] = batch->completed[lane].load(std::memory_order_acquire);
+            for (u32 worker = 0; worker < Direct::workers; ++worker)
+                TaskScheduler->AddTask([work = batch, token, worker] { intersectBuilt(*work, token, worker); });
+            totals.begin = xray::perf::Ticks();
+            totals.capture += totals.begin - start;
+        }
+        else if (stage == 2 && direct && totals.begin)
+        {
+            const auto end = xray::perf::Ticks();
+            direct->closing.store(true, std::memory_order_relaxed);
+            for (auto& output : direct->results)
+            {
+                // Don't touch the deque while its producer may still append.
+                for (const auto* p = output.completed.load(std::memory_order_acquire); p; p = p->next)
+                {
+                    if (p->ended > end)
+                        continue;
+                    ++totals.readyPoses;
+                    totals.tests += p->tests;
+                    const auto from = std::max(totals.begin, p->started);
+                    if (p->ended > from)
+                        totals.poseOverlap += p->ended - from;
+                }
+                const u32 claimed = output.claimed.load(std::memory_order_relaxed);
+                totals.captured += claimed;
+                totals.poses += claimed;
+                totals.probes += output.probes.load(std::memory_order_relaxed);
+            }
+            totals.begin = 0;
+        }
+    }
+
+    void overlap(u32 stage) const
+    {
+        if (!Device.IsGameRenderOverlapFrame() || !TaskScheduler)
+            return;
+        auto& totals = fire_pipeline::stats;
+        if (stage == 1)
+        {
+            ZoneScopedN("ObjectHandler/before_NonRT");
+            const auto start = xray::perf::Ticks();
+            for (u32 lane = 0; lane < lanes && lane < batch->jobs.size(); ++lane)
+            {
+                // Only use fully published plans. Never wait for UpdateCL jobs.
+                const u32 end = batch->completed[lane].load(std::memory_order_acquire);
+                if (!end)
+                    continue;
+                totals.launched += (end - 1 - lane) / lanes + 1;
+                ++totals.tasks;
+                TaskScheduler->AddTask([work = batch, lane, end]
+                {
+                    ZoneScopedN("ObjectHandler/sort_during_NonRT");
+                    if (xray::perf::CurrentThreadKind() != xray::perf::ThreadKind::Worker ||
+                        (_mm_getcsr() & 0xffc0u) != work->fp)
+                        return;
+                    for (u32 i = lane; i < end && !work->stop.load(std::memory_order_relaxed); i += lanes)
+                    {
+                        const auto& job = work->jobs[i];
+                        job.plan->sort(job.self);
+                    }
+                });
+            }
+            const auto posted = xray::perf::Ticks();
+            totals.submit += posted - start;
+            for (u32 lane = 0; lane < lanes; ++lane)
+            {
+                const u32 end = batch->completed[lane].load(std::memory_order_acquire);
+                for (u32 i = lane; i < end; i += lanes)
+                    for (u32 slot : batch->jobs[i].plan->firstSlots)
+                        captureReady(slot);
+            }
+            batch->inputs->stream.submit();
+            totals.begin = xray::perf::Ticks();
+            totals.capture += totals.begin - posted;
+        }
+        else if (stage == 2 && totals.begin)
+        {
+            const auto now = xray::perf::Ticks();
+            for (u32 lane = 0; lane < lanes; ++lane)
+            {
+                const u32 end = batch->completed[lane].load(std::memory_order_acquire);
+                for (u32 i = lane; i < end; i += lanes)
+                {
+                    const auto& plan = *batch->jobs[i].plan;
+                    if (!plan.ordered.load(std::memory_order_acquire))
+                        continue;
+                    ++totals.done;
+                    totals.worker += plan.ended - plan.started;
+                    if (plan.ended <= now)
+                        ++totals.byNonRT;
+                    const u64 from = std::max(totals.begin, plan.started);
+                    const u64 to = std::min(now, plan.ended);
+                    if (to > from)
+                        totals.overlap += to - from;
+                }
+            }
+            for (const auto& pose : batch->inputs->stream.poses)
+            {
+                if (!pose.early || !pose.ready.load(std::memory_order_acquire) || pose.ended > now)
+                    continue;
+                ++totals.readyPoses;
+                totals.tests += pose.tests;
+                const auto from = std::max(totals.begin, pose.started);
+                if (pose.ended > from)
+                    totals.poseOverlap += pose.ended - from;
+            }
+            totals.begin = 0;
+        }
+    }
+
+    void checkpoint(u32 stage) const
+    {
+        u64 token = 0;
+        if (stage == 1 && fire_pipeline::buildPoses())
+        {
+            const auto report = xray::ray_poses::finish();
+            auto& totals = fire_pipeline::stats;
+            totals.published += report.published;
+            totals.collisions += report.collisions;
+            totals.busy += report.busy;
+            totals.fast += report.fast;
+            totals.full += report.fallback;
+            totals.failures += report.errors;
+            totals.copyTicks += report.ticks;
+            if (u32(report.token) == Device.dwFrame)
+                token = report.token;
+        }
+        if (!batch || !batch->inputs || frame != Device.dwFrame)
+            return;
+        u32 ready = 0;
+        for (u32 lane = 0; lane < lanes; ++lane)
+        {
+            const u32 end = batch->completed[lane].load(std::memory_order_acquire);
+            if (end)
+                ready += (end - 1 - lane) / lanes + 1;
+        }
+        if (fire_pipeline::buildPoses() && TaskScheduler && Device.IsGameRenderOverlapFrame())
+            builtOverlap(stage, token);
+        else if (fire_pipeline::overlapNonRT())
+            overlap(stage);
+        auto& pipeline = fire_pipeline::stats;
+        if (stage == 1)
+            pipeline.atLogic += ready;
+        else if (stage == 2)
+            pipeline.atNonRT += ready;
+        else if (stage == 3)
+            pipeline.atSequence += ready;
+    }
+
+    void remember(CAI_Stalker& npc, bool due)
     {
         if (collecting && frame == Device.dwFrame)
-            recent.push_back({npc.ID(), &npc});
+            recent.push_back({npc.ID(), &npc, due});
     }
 
     void drop(CAI_Stalker& npc)
@@ -3187,8 +4076,26 @@ public:
             const auto* enemy = npc->memory().enemy().selected();
             ray.range = npc->start_pick_distance();
             ray.cut = fire_pick_cut(enemy, ray.origin, ray.direction);
-            work->jobs.push_back({shooter, item, enemy, ray, {}});
+            work->jobs.push_back({shooter, item, enemy, ray, {}, {}, npc});
+            if (fire_pipeline::buildPoses() && shooter.due)
+                ++fire_pipeline::stats.due;
             slots[shooter.id] = u32(work->jobs.size());
+        }
+        if (fire_pipeline::enabled() && !work->jobs.empty())
+        {
+            if (!world)
+            {
+                world = std::make_shared<fire_pipeline::World>();
+                world->level = Level().ObjectSpace.GetStaticModel();
+                world->opaque.reserve(GMLib.CountMaterial());
+                for (size_t i = 0; i < GMLib.CountMaterial(); ++i)
+                    world->opaque.push_back(GMLib.GetMaterialByIdx(u16(i))->fVisTransparencyFactor == 0.f);
+            }
+            work->inputs = std::make_unique<Inputs>();
+            work->inputs->world = world;
+            work->inputs->stream.owner = work;
+            work->inputs->stream.stop = &work->stop;
+            work->inputs->stream.fp = work->fp;
         }
         const u64 captured = xray::perf::Ticks();
         stats.inputs += captured - start;
@@ -3196,6 +4103,8 @@ public:
             return;
         stats.queued += u32(work->jobs.size());
         g_pGamePersistent->SpatialSpace.capture_fire_cone_tree(work->tree);
+        if (work->inputs)
+            work->inputs->stream.slots = std::make_unique<fire_pipeline::Slot[]>(work->tree.items.size());
         const u64 copied = xray::perf::Ticks();
         stats.snapshot += copied - captured;
         batch = work;
@@ -3209,12 +4118,28 @@ public:
                 if (xray::perf::CurrentThreadKind() != xray::perf::ThreadKind::Worker ||
                     (_mm_getcsr() & 0xffc0u) != work->fp)
                     return;
+                std::shared_lock<std::shared_mutex> lease;
+                if (work->inputs)
+                {
+                    auto& level = *work->inputs->world;
+                    lease = std::shared_lock<std::shared_mutex>(level.gate);
+                    if (level.closed)
+                        return;
+                }
                 for (u32 i = lane; i < work->jobs.size() && !work->stop.load(std::memory_order_relaxed); i += lanes)
                 {
                     auto& job = work->jobs[i];
                     const auto& r = job.ray;
                     const auto cone = make_fire_cone(r.origin, r.direction, r.range, r.cut);
                     ISpatial_DB::prepare_fire_cone(work->tree, cone, job.result);
+                    if (work->inputs)
+                    {
+                        job.plan = std::make_unique<fire_pipeline::Plan>();
+                        job.plan->shooter = job.self;
+                        job.plan->due = job.shooter.due;
+                        job.plan->prepare(*work->inputs->world, work->inputs->stream, work->tree,
+                            job.result, r.origin, r.direction, r.range, r.cut);
+                    }
                     work->completed[lane].store(i + 1, std::memory_order_release);
                 }
             });
@@ -3249,6 +4174,7 @@ public:
 
         // Traverse the current tree. Only matching node masks, handles and
         // bit-identical spheres can reuse classifications. Never emit old handles.
+        ZoneScopedN("ObjectHandler_Apply/spatial");
         const u64 start = xray::perf::Ticks();
         SpatialCallerDefault spatial_caller(SpatialQueryCaller::ray);
         ++stats.ready;
@@ -3265,6 +4191,8 @@ public:
             ctx.spatial.swap(ctx.referenceSpatial);
             ctx.referenceSpatial.clear();
         }
+        if (job.plan && !job.plan->finished.load(std::memory_order_relaxed))
+            fire_pipeline::apply.start(*job.plan, batch->inputs->stream);
         stats.validate += xray::perf::Ticks() - start;
         return true;
     }
@@ -3406,6 +4334,14 @@ static void depQueryEnd(u64 start, const Fvector& position, const Fvector& direc
 } // namespace
 #endif
 
+#if defined(XR_ARCHITECTURE_X64)
+void CloseObjectHandlerPipeline()
+{
+    if (fire_pipeline::enabled())
+        RecentFire::get().close();
+}
+#endif
+
 void OhDepFrame()
 {
 #if defined(XR_ARCHITECTURE_X64)
@@ -3491,6 +4427,8 @@ void OhDepStage(u32 index)
 #if defined(XR_ARCHITECTURE_X64)
     if (index == 0 && RecentFire::enabled())
         RecentFire::get().launch();
+    else if (index && fire_pipeline::enabled() && RecentFire::enabled())
+        RecentFire::get().checkpoint(index);
 #endif
     if (!deps.sampled || deps.phases != index || deps.frame != Device.dwFrame)
         return;
@@ -3592,7 +4530,13 @@ static void depPick(u64 start, const Fvector& position, const Fvector& direction
 void CAI_Stalker::queue_weapon_ray_geometry()
 {
     if (RecentFire::enabled())
-        RecentFire::get().remember(*this);
+    {
+        // A hint only: unexpected cache misses still use the normal live path.
+        const bool due = m_pick_frame_id != Device.dwFrame && (m_ff_cache_item == u16(-1) ||
+            Device.dwTimeGlobal - m_pick_time >= u32(npc_ff_pick_cache_ms) ||
+            m_ff_cache_reused >= u32(npc_ff_pick_cache_frames));
+        RecentFire::get().remember(*this, due);
+    }
     const bool geometry = WeaponRayGeometry::Enabled();
     const bool earlyCandidates = EarlyFireCandidates::Enabled();
     if (!geometry && !earlyCandidates)
@@ -3698,6 +4642,9 @@ void CAI_Stalker::update_can_kill_info()
 #endif
     stalker_ff_gather(this, position, direction, distance, cut);
     can_kill_entity_from(position, direction, distance);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    fire_pipeline::apply.finish();
+#endif
 #if XR_PERF_METRICS
     if (depStart)
         depPick(depStart, position, direction, distance, cut);

@@ -83,6 +83,98 @@ void CSoundMemoryManager::reload(LPCSTR section)
     m_world_factor = READ_IF_EXISTS(pSettings, r_float, sound_perceive_section, "world", 1.f);
 }
 
+namespace SoundDecay
+{
+static float Exponent(u32 elapsed, u32 quant, float factor)
+{
+    return !elapsed && quant && factor > 0.f && std::isfinite(factor)
+        ? 1.f
+        : std::exp(float(elapsed) / float(quant) * std::log(factor));
+}
+
+// Predict the common decay for listeners last updated on recent frames. The threshold
+// itself, the per-sound multiplier and all changes made by callbacks stay on the owner.
+constexpr u32 capacity = 16;
+struct History
+{
+    u32 times[capacity]{};
+    u32 count = 0;
+    u32 quant = 0;
+    float factor = 0.f;
+};
+static History history, snapshot;
+static float results[capacity];
+static u32 timestamp;
+static bool enabled, verify, stats, need_sample;
+static u32 used, missed;
+
+void Capture(u32 now)
+{
+    snapshot = history;
+    timestamp = now;
+}
+
+void Compute()
+{
+    if (snapshot.quant)
+        for (u32 i = 0; i < snapshot.count; ++i)
+            results[i] = Exponent(timestamp - snapshot.times[i], snapshot.quant, snapshot.factor);
+}
+
+void Use(bool ready, bool check, bool trace, u32& hits, u32& misses)
+{
+    hits = used;
+    misses = missed;
+    used = missed = 0;
+    enabled = ready;
+    need_sample = ready;
+    verify = check;
+    stats = trace;
+    // Track all dispatch timestamps, including small batches and serial trials.
+    // Only the owner writes history. The worker has a separate copy.
+    const u32 now = Device.dwTimeGlobal;
+    if (!history.count || history.times[0] != now)
+    {
+        history.count = std::min(capacity, history.count + 1);
+        std::move_backward(history.times, history.times + history.count - 1, history.times + history.count);
+        history.times[0] = now;
+    }
+}
+
+static float Lookup(u32 now, u32 last, u32 quant, float factor)
+{
+    if (need_sample && quant && factor > 0.f && std::isfinite(factor))
+    {
+        history.quant = quant;
+        history.factor = factor;
+        need_sample = false;
+    }
+    if (snapshot.quant && quant == snapshot.quant && factor == snapshot.factor && now == timestamp)
+    {
+        for (u32 i = 0; i < snapshot.count; ++i)
+        {
+            if (snapshot.times[i] != last)
+                continue;
+            if (stats)
+                ++used;
+            if (verify)
+            {
+                const float exact = Exponent(now - last, quant, factor);
+                if (std::memcmp(&exact, &results[i], sizeof(float)) != 0)
+                {
+                    Msg("! [sound_job] decay mismatch frame=%u errors=1", Device.dwFrame);
+                    return exact;
+                }
+            }
+            return results[i];
+        }
+    }
+    if (stats)
+        ++missed;
+    return Exponent(now - last, quant, factor);
+}
+} // namespace SoundDecay
+
 IC void CSoundMemoryManager::update_sound_threshold()
 {
     VERIFY(_valid(m_self_sound_factor));
@@ -95,9 +187,9 @@ IC void CSoundMemoryManager::update_sound_threshold()
     // Deliveries to one listener often share a timestamp. Only the time decay is unity then.
     // Keep the per-sound multiplier and clamp, including for repeated shots in the same frame.
     const u32 elapsed = Device.dwTimeGlobal - m_last_sound_time;
-    const float exponent = !elapsed && m_sound_decrease_quant && m_decrease_factor > 0.f && std::isfinite(m_decrease_factor)
-        ? 1.f
-        : std::exp(float(elapsed) / float(m_sound_decrease_quant) * std::log(m_decrease_factor));
+    const float exponent = SoundDecay::enabled && elapsed
+        ? SoundDecay::Lookup(Device.dwTimeGlobal, m_last_sound_time, m_sound_decrease_quant, m_decrease_factor)
+        : SoundDecay::Exponent(elapsed, m_sound_decrease_quant, m_decrease_factor);
 
     m_sound_threshold = std::max(m_self_sound_factor * m_sound_threshold * exponent, m_min_sound_threshold);
 
@@ -119,6 +211,7 @@ void CSoundMemoryManager::enable(const IGameObject* object, bool enable)
     xr_vector<CSoundObject>::iterator J = std::find(m_sounds->begin(), m_sounds->end(), object_id(object));
     if (J == m_sounds->end())
         return;
+    MemorySpace::note_candidate_write();
     (*J).m_enabled = enable;
 }
 
@@ -245,6 +338,7 @@ void CSoundMemoryManager::add(const CSoundObject& sound_object, bool check_for_e
             return;
     }
 
+    MemorySpace::note_candidate_write();
     VERIFY(m_max_sound_count);
     if (m_max_sound_count <= m_sounds->size())
     {
@@ -332,6 +426,7 @@ void CSoundMemoryManager::add(const IGameObject* object, int sound_type, const F
     }
     else
     {
+        MemorySpace::note_candidate_write();
         (*J).fill(game_object, self, ESoundTypes(sound_type), sound_power,
             (!m_stalker ? (*J).m_squad_mask.get() :
                           ((*J).m_squad_mask.get() | m_stalker->agent_manager().member().mask(m_stalker))));

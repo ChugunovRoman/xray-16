@@ -140,6 +140,7 @@ void CHitMemoryManager::add(float amount, const Fvector& vLocalDir, const IGameO
     if (!entity_alive || (m_object->tfGetRelationType(entity_alive) == ALife::eRelationTypeFriend))
         return;
 
+    MemorySpace::note_candidate_write();
     HITS::iterator J = std::find(m_hits->begin(), m_hits->end(), object_id(who));
     if (m_hits->end() == J)
     {
@@ -190,6 +191,7 @@ void CHitMemoryManager::add(const CHitObject& _hit_object)
         !m_stalker ? squad_mask_type(-1) : m_stalker->agent_manager().member().mask(m_stalker), TRUE);
 
     const CEntityAlive* entity_alive = hit_object.m_object;
+    MemorySpace::note_candidate_write();
     HITS::iterator J = std::find(m_hits->begin(), m_hits->end(), object_id(entity_alive));
     if (m_hits->end() == J)
     {
@@ -255,6 +257,7 @@ void CHitMemoryManager::enable(const IGameObject* object, bool enable)
     if (J == m_hits->end())
         return;
 
+    MemorySpace::note_candidate_write();
     (*J).m_enabled = enable;
 }
 

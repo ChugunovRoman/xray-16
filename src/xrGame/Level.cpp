@@ -108,6 +108,45 @@ namespace
 bool EarlyBegin(IGameObject* const* b, IGameObject* const* e, u32 batch_size);
 void EarlyBatchDone(u32 batch);
 void EarlyEnd();
+
+// SoundProcessor runs at NORMAL - 1000, before the UI and RT scheduler.
+// The queue is still owned by main here. The worker never follows a listener pointer.
+struct SoundFrame final : pureFrame
+{
+    Task* task = nullptr;
+    void OnFrame() override;
+    void Drain()
+    {
+        if (task)
+        {
+            static const bool trace = strstr(Core.Params, "-sound_job_stats") != nullptr;
+            const u64 start = trace ? xray::perf::Ticks() : 0;
+            const bool busy = !task->IsFinished();
+            if (busy)
+                TaskScheduler->Wait(*task);
+            task = nullptr;
+            if (trace)
+            {
+                static u32 count = 0, waits = 0;
+                static u64 ticks = 0;
+                ticks += xray::perf::Ticks() - start;
+                waits += busy;
+                if (++count == 32)
+                {
+                    Msg("* [sound_drain] frames=%u waits=%u ms=%.4f", count, waits, xray::perf::TicksToMilliseconds(ticks));
+                    count = waits = 0;
+                    ticks = 0;
+                }
+            }
+        }
+    }
+};
+SoundFrame s_sound_frame;
+bool SoundJobsEnabled()
+{
+    static const bool enabled = strstr(Core.Params, "-sound_job_order") != nullptr;
+    return enabled;
+}
 } // namespace
 
 CLevel::CLevel()
@@ -164,6 +203,8 @@ CLevel::CLevel()
     });
 
     Device.PostSchedulerVisionBatch = &CLevel::VisionBatchPostScheduler;
+    if (SoundJobsEnabled())
+        Device.seqFrame.Add(&s_sound_frame, REG_PRIORITY_NORMAL - 1001);
     Device.BonesPrepassCallback = &CLevel::BonesPrepass;
     Device.BonesPrepassJoinCallback = &CLevel::BonesPrepassEarlyKickJoin;
     // Pipelined bones prepass (26-framemove-game-next.md): hooks of the UpdateCL batch loop
@@ -176,9 +217,15 @@ CLevel::~CLevel()
 {
     ZoneScoped;
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    extern void CloseObjectHandlerPipeline();
+    CloseObjectHandlerPipeline();
+#endif
     Device.PostSchedulerVisionBatch = nullptr;
     // Early kick: nothing may still compute this level's models (normally joined in the frame of the kick already)
     BonesPrepassEarlyKickJoin();
+    if (SoundJobsEnabled())
+        Device.seqFrame.Remove(&s_sound_frame);
     Device.BonesPrepassCallback = nullptr;
     Device.BonesPrepassJoinCallback = nullptr;
     Objects.update_batch_hooks = {};
@@ -1204,11 +1251,19 @@ void CLevel::MakeReconnect()
 #if XR_PERF_METRICS
 extern void OhDepFrame();
 extern void OhDepStage(u32);
+#if defined(XR_ARCHITECTURE_X64)
+extern void BeginMemoryPreview();
+extern void EndMemoryPreview();
+extern void ReleaseMemoryPreview();
+#endif
 #endif
 
 void CLevel::VisionBatchPostScheduler()
 {
 #if XR_PERF_METRICS
+#if defined(XR_ARCHITECTURE_X64)
+    ReleaseMemoryPreview();
+#endif
     OhDepStage(2);
 #endif
     {
@@ -2019,7 +2074,11 @@ void CLevel::BonesPrepassEarlyJoin()
 
 // Device.BonesPrepassJoinCallback: the early kick's tasks must not outlive a frame that turned sequential (its Game
 // thread task runs the scheduler), a frame without the prepass, a device reset or the level. Main thread; else a no-op.
-void CLevel::BonesPrepassEarlyKickJoin() { EarlyKickJoin(false); }
+void CLevel::BonesPrepassEarlyKickJoin()
+{
+    EarlyKickJoin(false);
+    s_sound_frame.Drain();
+}
 
 bool CLevel::BonesPrepassEarlyKickOpen() { return s_kick_open.load(std::memory_order_relaxed); }
 
@@ -2033,6 +2092,12 @@ void CLevel::BonesPrepassNote(u16 id)
 void CLevel::BonesPrepass()
 {
     // K4: the deferred map update runs in the phase B window below, or here on the way out (no prepass this frame)
+    // Drain on every exit including frames with no noted models. The game thread
+    // consumes ready results only. Sequential frames and teardown drain in EarlyKickJoin.
+    struct SoundDrain
+    {
+        ~SoundDrain() { s_sound_frame.Drain(); }
+    } sound_drain;
     const PendingMapUpdateGuard map_update_guard;
     // Early kick: its phase B first - the dirty marks below need the early stamps of its
     // models, and phase A must not race them. Normally done by now (the sound update, the UI and the RT scheduler ran
@@ -2604,6 +2669,9 @@ void CLevel::OnGameLogicFrame()
 {
     ZoneScoped;
     PERF_SCOPE(game_logic_frame);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    BeginMemoryPreview();
+#endif
     command_mode::frame(*this);
     mutant_evolution::frame(*this);
     // 29-game-thread-next.md, A2: UpdateWorkload of the bullets of a game/render overlap frame as a
@@ -2639,8 +2707,19 @@ void CLevel::OnGameLogicFrame()
     if (CALifeSimulator* alife = const_cast<CALifeSimulator*>(ai().get_alife()))
         alife->spread_frame();
 #if XR_PERF_METRICS
+#if defined(XR_ARCHITECTURE_X64)
+    EndMemoryPreview();
+#endif
     OhDepStage(1);
 #endif
+}
+
+// Internal to xrGame. Only scalar decay inputs cross the frame boundary.
+namespace SoundDecay
+{
+void Capture(u32 now);
+void Compute();
+void Use(bool ready, bool check, bool trace, u32& hits, u32& misses);
 }
 
 // plans/optimization_mt/22-game-thread.md, step 2: the sound delegates of a frame (SoundEvent_Register queues one per
@@ -2725,6 +2804,85 @@ struct SoundDispatchOrder
     const Feel::Sound* dest;
     u32 index;
 };
+
+bool SoundDispatchLess(const SoundDispatchOrder& a, const SoundDispatchOrder& b)
+{
+    if (a.dest != b.dest)
+        return std::less<const Feel::Sound*>()(a.dest, b.dest);
+    return a.index < b.index;
+}
+
+// The worker sees only opaque listener keys and original indices. Phase A can still change
+// the queue, so the game thread checks each surviving key before reusing the permutation.
+struct SoundJob
+{
+    xr_vector<SoundDispatchOrder> order;
+    xr_vector<const Feel::Sound*> keys;
+    std::atomic<bool> ready{false};
+    u32 frame = u32(-1);
+    bool remote = false;
+    bool decay = false;
+    bool stats = false;
+    bool verify = false;
+    u64 submit = 0;
+    u64 work = 0;
+};
+SoundJob s_sound_job;
+
+void SoundFrame::OnFrame()
+{
+    Drain();
+    if (!g_pGameLevel || !g_pGameLevel->bReady || !TaskScheduler || !TaskScheduler->GetPoolWorkersCount())
+        return;
+    const auto& events = g_pGameLevel->snd_Events;
+    if (events.size() < 256)
+        return;
+    u32 arm = 0;
+#if XR_PERF_METRICS
+    arm = XRay::Engine::SoundTrial(Device.dwFrame);
+    if (arm == 1)
+        return;
+#endif
+    ZoneScopedN("SoundJob/capture");
+    auto& job = s_sound_job;
+    static const bool stats = strstr(Core.Params, "-sound_job_stats") != nullptr;
+    static const bool check = strstr(Core.Params, "-sound_job_verify") != nullptr;
+    static const bool decay = strstr(Core.Params, "-sound_job_decay") != nullptr;
+    job.stats = stats;
+    job.verify = check;
+    job.decay = arm ? arm == 3 : decay;
+    const u64 start = job.stats ? xray::perf::Ticks() : 0;
+    job.frame = Device.dwFrame;
+    job.ready.store(false, std::memory_order_relaxed);
+    job.keys.clear();
+    job.keys.reserve(events.size());
+    for (const auto& event : events)
+        job.keys.push_back(event.dest);
+    if (job.decay)
+        SoundDecay::Capture(Device.dwTimeGlobal);
+    task = &TaskScheduler->AddTask([]
+    {
+        ZoneScopedN("SoundJob/prepare");
+        auto& job = s_sound_job;
+        const u64 start = job.stats ? xray::perf::Ticks() : 0;
+        job.order.clear();
+        job.order.reserve(job.keys.size());
+        for (u32 i = 0; i < job.keys.size(); ++i)
+            if (job.keys[i])
+                job.order.push_back({job.keys[i], i});
+        std::sort(job.order.begin(), job.order.end(), SoundDispatchLess);
+        if (job.decay)
+            SoundDecay::Compute();
+        if (job.stats)
+        {
+            job.remote = TaskManager::GetCurrentWorkerID() != 0; // main is registered first
+            job.work = xray::perf::Ticks() - start;
+        }
+        job.ready.store(true, std::memory_order_release);
+    });
+    if (job.stats)
+        job.submit = xray::perf::Ticks() - start;
+}
 
 // Scratch of CLevel::SoundEvent_Filter, kept between frames (no allocation per frame); game logic thread only
 xr_vector<SoundDispatchRun> s_sound_dispatch_runs;
@@ -2906,18 +3064,98 @@ void CLevel::SoundEvent_Filter(xr_vector<_esound_delegate>& events)
 
     // G3: the kept delegates in the listener order (by listener, then by the original index)
     xr_vector<SoundDispatchOrder>& order = s_sound_dispatch_order;
-    order.clear();
-    for (u32 i = 0; i < count; ++i)
+    auto& job = s_sound_job;
+    const bool submitted = SoundJobsEnabled() && job.frame == Device.dwFrame;
+    const bool ready = submitted && job.ready.load(std::memory_order_acquire);
+    const bool timed = submitted && job.stats;
+    const u64 start = timed ? xray::perf::Ticks() : 0;
+    // A cap or dedupe only removes entries. Removing them from a total order gives
+    // exactly the same order as sorting the survivors. Validate all surviving indices.
+    const bool valid = ready && job.keys.size() == count &&
+        std::equal(events.begin(), events.end(), job.keys.begin(), [](const auto& e, const auto* key)
+        {
+            return !e.dest || e.dest == key;
+        });
+    const auto serial = [&events, count](xr_vector<SoundDispatchOrder>& sorted)
     {
-        if (events[i].dest)
-            order.push_back({ events[i].dest, i });
+        sorted.clear();
+        for (u32 i = 0; i < count; ++i)
+            if (events[i].dest)
+                sorted.push_back({events[i].dest, i});
+        std::sort(sorted.begin(), sorted.end(), SoundDispatchLess);
+    };
+    u32 errors = 0;
+    u64 apply = 0, reference_ticks = 0;
+    if (valid)
+    {
+        order.clear();
+        order.reserve(job.order.size());
+        for (const auto& entry : job.order)
+            if (events[entry.index].dest)
+                order.push_back(entry);
+        if (job.verify)
+        {
+            static xr_vector<SoundDispatchOrder> reference;
+            const u64 before = timed ? xray::perf::Ticks() : 0;
+            serial(reference);
+            if (timed)
+            {
+                apply = before - start;
+                reference_ticks = xray::perf::Ticks() - before;
+            }
+            if (order.size() != reference.size() ||
+                !std::equal(order.begin(), order.end(), reference.begin(), [](const auto& a, const auto& b)
+                {
+                    return a.index == b.index && a.dest == b.dest;
+                }))
+            {
+                ++errors;
+                order.swap(reference);
+            }
+        }
     }
-    std::sort(order.begin(), order.end(), [](const SoundDispatchOrder& a, const SoundDispatchOrder& b)
+    else
+        serial(order);
+    u32 used = 0, missed = 0;
+    if (SoundJobsEnabled())
+        SoundDecay::Use(ready && job.decay, submitted && job.verify, timed, used, missed);
+    if (errors)
+        Msg("! [sound_job] mismatch frame=%u errors=%u", Device.dwFrame, errors);
+    if (timed || used || missed)
     {
-        if (a.dest != b.dest)
-            return std::less<const Feel::Sound*>()(a.dest, b.dest);
-        return a.index < b.index;
-    });
+        static struct
+        {
+            u32 frames, ready, remote, valid, compared, checked, keys, used, missed;
+            u64 submit, work, apply, reference;
+        } stats{};
+        // Decay hits belong to the previous dispatch, even if this frame is a control.
+        stats.used += used;
+        stats.missed += missed;
+        if (timed)
+        {
+            ++stats.frames;
+            stats.ready += ready;
+            stats.remote += ready && job.remote;
+            stats.valid += valid;
+            stats.compared += valid && job.verify;
+            stats.checked += valid && job.verify ? static_cast<u32>(order.size()) : 0;
+            stats.keys += count;
+            stats.submit += job.submit;
+            stats.work += ready ? job.work : 0;
+            stats.apply += valid && job.verify ? apply : xray::perf::Ticks() - start;
+            stats.reference += reference_ticks;
+        }
+        if (stats.frames == 32)
+        {
+            Msg("* [sound_job] frames=%u ready=%u remote=%u valid=%u compared=%u checked=%u "
+                "keys=%u used=%u missed=%u submit=%.4f work=%.4f apply=%.4f reference=%.4f",
+                stats.frames, stats.ready, stats.remote, stats.valid, stats.compared, stats.checked, stats.keys,
+                stats.used, stats.missed, xray::perf::TicksToMilliseconds(stats.submit),
+                xray::perf::TicksToMilliseconds(stats.work), xray::perf::TicksToMilliseconds(stats.apply),
+                xray::perf::TicksToMilliseconds(stats.reference));
+            stats = {};
+        }
+    }
 
     // G3: per listener at most per_listener non-combat sounds of other objects, the loudest
     if (per_listener)

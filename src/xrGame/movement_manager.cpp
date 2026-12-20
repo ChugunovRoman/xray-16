@@ -465,7 +465,8 @@ struct PathBatch
     Task* tasks[MaxPreparedPaths]{};
     size_t executors[MaxPreparedPaths]{};
     bool shadow = strstr(Core.Params, "-path_shadow") != nullptr;
-    bool enabled = shadow || strstr(Core.Params, "-path_batch") != nullptr;
+    bool enabled = shadow || strstr(Core.Params, "-path_batch") ||
+        (!strstr(Core.Params, "-no_pseq_defaults") && !strstr(Core.Params, "-no_path_batch"));
     CLevelGraph::PreparedSearchBatch view;
     u32 frames{}, submitted{}, completed{}, remote{}, compared{}, used{}, rejected{}, errors{};
     u32 sliceRejected{}, publicationChecks{}, publicationErrors{};
@@ -545,11 +546,15 @@ void end_path_batch()
     view = {};
     if (++batch.frames >= 32 || batch.errors || batch.publicationErrors)
     {
-        Msg("* [path_batch] shadow=%d frames=%u submitted=%u remote=%u completed=%u compared=%u used=%u rejected=%u "
-            "errors=%u slice_rejected=%u publication_checks=%u publication_errors=%u worker_ms=%.3f",
-            int(batch.shadow), batch.frames, batch.submitted, batch.remote, batch.completed, batch.compared, batch.used,
-            batch.rejected, batch.errors, batch.sliceRejected, batch.publicationChecks, batch.publicationErrors,
-            xray::perf::TicksToMilliseconds(batch.searchTicks));
+        static const bool report = strstr(Core.Params, "-pseq_stats") || strstr(Core.Params, "-path_batch");
+        if (report || batch.shadow || batch.errors || batch.publicationErrors)
+        {
+            Msg("* [path_batch] shadow=%d frames=%u submitted=%u remote=%u completed=%u compared=%u used=%u rejected=%u "
+                "errors=%u slice_rejected=%u publication_checks=%u publication_errors=%u worker_ms=%.3f",
+                int(batch.shadow), batch.frames, batch.submitted, batch.remote, batch.completed, batch.compared, batch.used,
+                batch.rejected, batch.errors, batch.sliceRejected, batch.publicationChecks, batch.publicationErrors,
+                xray::perf::TicksToMilliseconds(batch.searchTicks));
+        }
         batch.frames = batch.submitted = batch.remote = batch.completed = batch.compared = batch.used = batch.rejected =
             batch.errors = 0;
         batch.searchTicks = 0;

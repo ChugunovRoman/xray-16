@@ -29,6 +29,629 @@
 #include "npc_cpp_profile.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
 
+#include "xrCore/Threading/TaskManager.hpp"
+#include "xrEngine/Engine.h"
+#include "Level.h"
+
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+bool use_enemy_conditions()
+{
+    static const bool enabled = strstr(Core.Params, "-enemy_batch") || strstr(Core.Params, "-enemy_verify") ||
+        (!strstr(Core.Params, "-no_pseq_defaults") && !strstr(Core.Params, "-no_enemy_batch"));
+    return enabled;
+}
+
+namespace
+{
+struct EnemyInput
+{
+    Fvector point;
+    u32 stamp;
+    u16 id;
+};
+
+struct EnemyResult
+{
+    bool expired;
+    int band;
+    bool monsterBlocked;
+};
+
+EnemyResult classify_enemy(const Fvector& origin, const EnemyInput& input, u32 now)
+{
+    const float d = origin.distance_to_sqr(input.point);
+    const auto age = s64(now) - input.stamp;
+    // The Lua age test has an unconditional 60s bound, including for the actor.
+    return {age < -60000 || age > 60000,
+        d > 40000.f ? 3 : d > 5625.f ? 2 : d > 3600.f ? 1 : 0,
+        std::abs(double(origin.y) - input.point.y) > 30.0 || d > 4900.f};
+}
+
+struct EnemyCounts
+{
+    u32 batches{}, remote{}, candidates{}, memory{}, range{}, late{}, stale{}, checked{};
+};
+thread_local EnemyCounts counts;
+
+struct CandidateCounts
+{
+    u32 jobs{}, remote{}, records{}, selected{}, switched{}, covered{}, applied{}, invalidated{}, checked{}, live{};
+};
+thread_local CandidateCounts candidateCounts;
+
+struct CandidateList
+{
+    xr_vector<squad_mask_type> masks;
+    xr_vector<u32> offsets;
+    u64 revision{};
+    u32 next{};
+    bool consuming{}, invalid{}, verify{};
+
+    bool begin(u32 budget)
+    {
+        static const bool enabled = strstr(Core.Params, "-memory_candidates") != nullptr;
+        if (!enabled)
+            return false;
+        static const bool shadow = strstr(Core.Params, "-memory_candidates_verify") != nullptr;
+        verify = shadow;
+        revision = MemorySpace::candidateRevision;
+        masks.reserve(budget);
+        offsets.reserve(budget);
+        return true;
+    }
+
+    // Only the worker appends offsets. Never sort or deduplicate: a cursor
+    // wrap and repeated observations are part of the original scan.
+    void prepare(squad_mask_type mask)
+    {
+        ZoneScopedN("NonRT/MemoryCandidates");
+        for (u32 i = 0; i < masks.size(); ++i)
+            if (masks[i] & mask)
+                offsets.push_back(i);
+    }
+
+    // The game thread processes the prefix without waiting. After publication
+    // skip its already committed offsets once. A callback can edit a later
+    // record in the shared list: resume the live scan at the uncommitted tail.
+    bool available(u32 position, const std::atomic_bool& ready, bool sameSize)
+    {
+        if (masks.empty() || invalid)
+            return false;
+        if (!sameSize || revision != MemorySpace::candidateRevision)
+        {
+            invalid = true;
+            ++candidateCounts.invalidated;
+            return false;
+        }
+        if (!consuming)
+        {
+            if (!ready.load(std::memory_order_acquire))
+                return false;
+            next = u32(std::lower_bound(offsets.begin(), offsets.end(), position) - offsets.begin());
+            consuming = true;
+            ++candidateCounts.switched;
+            candidateCounts.covered += u32(masks.size()) - position;
+        }
+        return true;
+    }
+
+    static u32 advance(u32 index, u32 gap, u32 count)
+    {
+        const u32 tail = count - index;
+        return gap < tail ? index + gap : (gap - tail) % count;
+    }
+
+    void finish(bool remote, squad_mask_type mask) const
+    {
+        if (masks.empty())
+            return;
+        auto& stats = candidateCounts;
+        stats.remote += remote;
+        stats.records += u32(masks.size());
+        stats.selected += u32(offsets.size());
+        if (verify)
+        {
+            u32 j = 0;
+            for (u32 i = 0; i < masks.size(); ++i)
+            {
+                if (!_flags<squad_mask_type>{masks[i]}.test(mask))
+                    continue;
+                if (j >= offsets.size() || offsets[j++] != i)
+                    Msg("! [memory_candidates] order mismatch");
+            }
+            if (j != offsets.size())
+                Msg("! [memory_candidates] count mismatch");
+            stats.checked += u32(masks.size());
+        }
+        if (++stats.jobs == 256)
+        {
+            Msg("* [memory_candidates] jobs=%u remote=%u records=%u selected=%u switched=%u covered=%u applied=%u invalidated=%u checked=%u live=%u",
+                stats.jobs, stats.remote, stats.records, stats.selected, stats.switched, stats.covered,
+                stats.applied, stats.invalidated, stats.checked, stats.live);
+            stats = {};
+        }
+    }
+};
+
+struct EnemyBatch
+{
+    Fvector origin;
+    u32 now{}, fp{};
+    xr_vector<EnemyInput> inputs;
+    xr_vector<EnemyResult> results;
+    std::atomic_bool ready{false};
+    bool remote{}, compatible{};
+    Task* task{};
+    CandidateList candidates;
+    squad_mask_type memberMask{};
+
+    template <class T>
+    void start(const CAI_Stalker& npc, const xr_vector<T>& objects, u32 index, u32 budget, squad_mask_type mask)
+    {
+        if (budget < 16 || !TaskScheduler || !TaskScheduler->GetPoolWorkersCount() ||
+            xray::perf::CurrentThreadKind() != xray::perf::ThreadKind::Game)
+            return;
+
+        origin = npc.Position();
+        now = Device.dwTimeGlobal;
+        fp = _mm_getcsr() & 0xffc0u;
+        // Walk only the scheduled slice. The worker receives values, never object references.
+        const bool buildList = candidates.begin(budget);
+        memberMask = mask;
+        inputs.reserve(budget);
+        for (u32 n = 0; n < budget; ++n)
+        {
+            const auto& record = objects[index];
+            const IGameObject* target = nullptr;
+            if (buildList)
+            {
+                candidates.masks.push_back(record.m_enabled ? record.m_squad_mask.get() : 0);
+                // Masked records may be awaiting relcase. Use the live registry
+                // for positions instead of dereferencing a skipped memory pointer.
+                if (record.m_enabled)
+                    target = Level().Objects.net_Find(record.m_object_id);
+            }
+            else if (record.m_enabled && record.m_squad_mask.test(mask))
+                target = record.m_object;
+            if (target)
+                inputs.push_back({target->Position(), record.m_level_time, record.m_object_id});
+            else
+                inputs.push_back({origin, 0, u16(-1)});
+            if (++index == objects.size())
+                index = 0;
+        }
+        results.resize(budget);
+        const auto caller = std::this_thread::get_id();
+        task = &TaskScheduler->AddTask([this, caller] {
+            ZoneScopedN("NonRT/EnemyConditions");
+            remote = caller != std::this_thread::get_id();
+            compatible = fp == (_mm_getcsr() & 0xffc0u);
+            if (candidates.masks.empty())
+            {
+                for (size_t i = 0; i < inputs.size(); ++i)
+                    results[i] = classify_enemy(origin, inputs[i], now);
+            }
+            else
+            {
+                candidates.prepare(memberMask);
+                for (u32 i : candidates.offsets)
+                    results[i] = classify_enemy(origin, inputs[i], now);
+            }
+            ready.store(true, std::memory_order_release);
+        });
+    }
+
+    ~EnemyBatch()
+    {
+        if (!task)
+            return;
+        TaskScheduler->Wait(*task);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        candidates.finish(remote, memberMask);
+        counts.remote += remote;
+        counts.candidates += u32(inputs.size());
+        if (++counts.batches == 256)
+        {
+            static const bool report = strstr(Core.Params, "-pseq_stats") || strstr(Core.Params, "-enemy_verify") ||
+                strstr(Core.Params, "-enemy_batch");
+            if (report)
+                Msg("* [enemy_conditions] jobs=%u remote=%u candidates=%u memory=%u range=%u late=%u stale=%u checked=%u",
+                    counts.batches, counts.remote, counts.candidates, counts.memory, counts.range,
+                    counts.late, counts.stale, counts.checked);
+            counts = {};
+        }
+    }
+};
+
+} // namespace
+
+// The scheduler is the sole owner of its heap here. Traverse the smallest
+// deadlines without popping or calling any virtual scheduling methods.
+struct NonRTMemoryPreview
+{
+    static constexpr u32 limit = 8;
+    static u32 peek(IGameObject** output)
+    {
+        const auto& scheduler = ::Engine.Sheduler;
+        const auto& heap = scheduler.ItemsUrgent;
+        if (heap.empty() || scheduler.m_was_loading)
+            return 0;
+
+        constexpr u32 visits = limit * 2;
+        size_t frontier[visits + 1]{};
+        u32 pending = 1, count = 0;
+        std::lock_guard guard(scheduler.m_registration_lock);
+        for (u32 n = 0; pending && count < limit && n < visits; ++n)
+        {
+            u32 best = 0;
+            for (u32 i = 1; i < pending; ++i)
+                if (heap[frontier[i]].dwTimeForExecute < heap[frontier[best]].dwTimeForExecute)
+                    best = i;
+            const size_t index = frontier[best];
+            const auto& item = heap[index];
+            if (item.dwTimeForExecute >= Device.dwTimeGlobal)
+                break;
+            frontier[best] = frontier[--pending];
+            for (size_t child = index * 2 + 1; child < heap.size() && child <= index * 2 + 2; ++child)
+                frontier[pending++] = child;
+
+            if (!item.Object || !item.GameObject)
+                continue;
+            const auto& queue = scheduler.Registration;
+            if (std::none_of(queue.begin(), queue.end(),
+                    [&](const auto& reg) { return !reg.OP && reg.Object == item.Object; }))
+                output[count++] = item.GameObject;
+        }
+        return count;
+    }
+};
+
+namespace
+{
+struct MemoryPreview
+{
+    EnemyBatch data;
+    u16 owner{};
+    u32 ends[3]{};
+    bool used{};
+    xr_vector<u32> index;
+
+    template <class T>
+    void append(const xr_vector<T>& records, u32 sense)
+    {
+        for (const auto& r : records)
+        {
+            // Resolve the cached ID on the game thread. No memory-list pointer
+            // escapes this snapshot, including entries waiting for relcase.
+            const auto* target = Level().Objects.net_Find(r.m_object_id);
+            if (target && !target->getDestroy())
+                data.inputs.push_back({target->Position(), r.m_level_time, r.m_object_id});
+        }
+        ends[sense] = u32(data.inputs.size());
+    }
+
+    bool capture(CAI_Stalker& npc)
+    {
+        auto& m = npc.memory();
+        const auto& visual = m.visual().objects();
+        const auto& sound = m.sound().objects();
+        const auto& hit = m.hit().objects();
+        const auto size = visual.size() + sound.size() + hit.size();
+        if (size > 2048 || (visual.size() < 16 && sound.size() < 16 && hit.size() < 16))
+            return false;
+        owner = npc.ID();
+        used = false;
+        data.origin = npc.Position();
+        data.now = Device.dwTimeGlobal;
+        data.fp = _mm_getcsr() & 0xffc0u;
+        data.ready.store(false, std::memory_order_relaxed);
+        data.inputs.clear();
+        data.inputs.reserve(size);
+        append(visual, 0);
+        append(sound, 1);
+        append(hit, 2);
+        return !data.inputs.empty();
+    }
+
+    size_t locate(u16 id) const
+    {
+        const size_t mask = index.size() - 1;
+        size_t slot = (u32(id) * 2654435761u) & mask;
+        while (index[slot] && data.inputs[index[slot] - 1].id != id)
+            slot = (slot + 1) & mask;
+        return slot;
+    }
+
+    void prepare()
+    {
+        size_t capacity = 32;
+        while (capacity < data.inputs.size() * 2)
+            capacity *= 2;
+        index.assign(capacity, 0);
+        data.results.resize(data.inputs.size());
+        data.compatible = data.fp == (_mm_getcsr() & 0xffc0u);
+        // Keep the first record of each sense and the most recent of those
+        // three timestamps. Live memory_time remains authoritative at use.
+        u32 first = 0;
+        for (u32 end : ends)
+        {
+            for (u32 i = first; i < end; ++i)
+            {
+                auto& input = data.inputs[i];
+                auto& entry = index[locate(input.id)];
+                if (entry)
+                {
+                    if (entry - 1 >= first)
+                        continue;
+                    input.stamp = std::max(input.stamp, data.inputs[entry - 1].stamp);
+                }
+                entry = i + 1;
+                data.results[i] = classify_enemy(data.origin, input, data.now);
+            }
+            first = end;
+        }
+        data.ready.store(true, std::memory_order_release);
+    }
+};
+
+struct PreviewStats
+{
+    u32 frames{}, snapshots{}, used{}, slices{}, misses{}, remote{}, done{}, accepted{}, stale{}, checked{};
+    u32 refreshed{};
+    u64 submit{}, join{}, worker{}, overlap{};
+};
+thread_local PreviewStats previewStats;
+
+struct PreviewGroup
+{
+    MemoryPreview npcs[NonRTMemoryPreview::limit / 2];
+    u32 count{};
+    Task* task{};
+    bool remote{};
+    u64 start{}, finish{};
+};
+struct PreviewFrame
+{
+    PreviewGroup groups[2];
+    u64 logicStart{};
+    u32 frame{};
+    bool active{}, published{};
+};
+thread_local PreviewFrame preview;
+
+MemoryPreview* prepared_memory(const CAI_Stalker& npc)
+{
+    if (!preview.published || preview.frame != Device.dwFrame)
+        return nullptr;
+    for (auto& group : preview.groups)
+        for (u32 i = 0; i < group.count; ++i)
+        {
+            auto& slot = group.npcs[i];
+            if (slot.owner == npc.ID() && slot.data.ready.load(std::memory_order_acquire))
+            {
+                previewStats.used += !slot.used;
+                slot.used = true;
+                ++previewStats.slices;
+                return &slot;
+            }
+        }
+    return nullptr;
+}
+} // namespace
+
+void BeginMemoryPreview()
+{
+    static const bool enabled = strstr(Core.Params, "-memory_early") != nullptr;
+    if (!enabled || !use_enemy_conditions() || Device.dwPrecacheFrame || !TaskScheduler ||
+        !TaskScheduler->GetPoolWorkersCount() || !Device.IsGameRenderOverlapFrame() ||
+        xray::perf::CurrentThreadKind() != xray::perf::ThreadKind::Game)
+        return;
+    ZoneScopedN("NonRT/MemorySnapshot");
+    const auto start = xray::perf::Ticks();
+    IGameObject* candidates[NonRTMemoryPreview::limit];
+    const auto n = NonRTMemoryPreview::peek(candidates);
+    preview.frame = Device.dwFrame;
+    preview.active = true;
+    preview.published = false;
+    for (auto& group : preview.groups)
+        group.count = 0;
+    for (u32 i = 0; i < n; ++i)
+    {
+        auto* npc = smart_cast<CAI_Stalker*>(candidates[i]);
+        if (!npc || npc->getDestroy() || !npc->g_Alive())
+            continue;
+        auto& group = preview.groups[i % 2];
+        if (group.npcs[group.count].capture(*npc))
+            ++group.count;
+    }
+    const auto caller = std::this_thread::get_id();
+    for (auto& group : preview.groups)
+    {
+        if (!group.count)
+            continue;
+        previewStats.snapshots += group.count;
+        group.task = &TaskScheduler->AddTask([work = &group, caller] {
+            ZoneScopedN("NonRT/MemoryPreview");
+            work->start = xray::perf::Ticks();
+            work->remote = std::this_thread::get_id() != caller;
+            for (u32 j = 0; j < work->count; ++j)
+                work->npcs[j].prepare();
+            work->finish = xray::perf::Ticks();
+        });
+    }
+    preview.logicStart = xray::perf::Ticks();
+    previewStats.submit += preview.logicStart - start;
+}
+
+void EndMemoryPreview()
+{
+    if (!preview.active)
+        return;
+    ZoneScopedN("NonRT/MemoryPreviewJoin");
+    const auto end = xray::perf::Ticks();
+    auto& stats = previewStats;
+    for (auto& group : preview.groups)
+    {
+        if (!group.count)
+            continue;
+        TaskScheduler->Wait(*group.task);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        stats.worker += group.finish - group.start;
+        if (group.remote)
+        {
+            stats.remote += group.count;
+            stats.done += group.finish <= end ? group.count : 0;
+            const auto from = std::max(group.start, preview.logicStart);
+            const auto to = std::min(group.finish, end);
+            if (to > from)
+                stats.overlap += to - from;
+        }
+    }
+    preview.published = true;
+    stats.join += xray::perf::Ticks() - end;
+}
+
+void ReleaseMemoryPreview()
+{
+    if (!preview.active)
+        return;
+    preview.published = false;
+    preview.active = false;
+    auto& s = previewStats;
+    if (++s.frames == 64)
+    {
+        using xray::perf::TicksToMilliseconds;
+        Msg("* [memory_early] frames=%u snapshots=%u used=%u slices=%u misses=%u remote=%u done=%u accepted=%u stale=%u checked=%u refreshed=%u submit_ms=%.3f join_ms=%.3f worker_ms=%.3f overlap_ms=%.3f",
+            s.frames, s.snapshots, s.used, s.slices, s.misses, s.remote, s.done, s.accepted, s.stale, s.checked, s.refreshed,
+            TicksToMilliseconds(s.submit), TicksToMilliseconds(s.join), TicksToMilliseconds(s.worker),
+            TicksToMilliseconds(s.overlap));
+        s = {};
+    }
+}
+
+namespace
+{
+// Nested callbacks must not consume the next candidate or leak a result into another manager.
+struct EnemyScope;
+thread_local const EnemyScope* currentEnemy{};
+struct EnemyScope
+{
+    const EnemyScope* previous = currentEnemy;
+    const EnemyBatch& batch;
+    u32 index;
+    const CAI_Stalker* owner;
+    const CEntityAlive* target;
+
+    bool early;
+    EnemyScope(const EnemyBatch& b, u32 i, const CAI_Stalker* o, const CEntityAlive* t, const MemoryPreview* slot)
+        : batch(slot ? slot->data : b), index(i), owner(o), target(t), early(slot != nullptr)
+    {
+        if (slot)
+        {
+            const u32 entry = slot->index[slot->locate(t->ID())];
+            if (!entry)
+            {
+                ++previewStats.misses;
+                currentEnemy = nullptr;
+                return;
+            }
+            index = entry - 1;
+        }
+        currentEnemy = early || b.task ? this : nullptr;
+    }
+    ~EnemyScope() { currentEnemy = previous; }
+};
+} // namespace
+
+// Called only at the two original Lua decision points. A miss returns no values.
+int enemy_conditions(lua_State* L)
+{
+    const auto* scope = currentEnemy;
+    if (!scope || !lua_isnumber(L, 1) || !lua_isnumber(L, 2) ||
+        lua_tointeger(L, 1) != scope->owner->ID() || lua_tointeger(L, 2) != scope->target->ID())
+        return 0;
+    const auto& batch = scope->batch;
+    if (!batch.ready.load(std::memory_order_acquire))
+    {
+        ++counts.late;
+        return 0;
+    }
+    // A formerly excluded record may have become eligible in a callback.
+    if (!scope->early && batch.candidates.invalid)
+        return 0;
+    const auto& input = batch.inputs[scope->index];
+    if (input.id != scope->target->ID())
+        return 0;
+    const auto& result = batch.results[scope->index];
+    static const bool verify = strstr(Core.Params, "-enemy_verify") != nullptr;
+    if (lua_gettop(L) >= 3)
+    {
+        // Another sense can hold a newer observation. Retain the authoritative lookup.
+        const u32 stamp = scope->owner->memory().memory_time(scope->target);
+        // A contact written by this frame's sensory update has age zero.
+        // Discard the old age decision even if it would have agreed.
+        const bool refreshed = scope->early && stamp != input.stamp && stamp == batch.now;
+        if (lua_tonumber(L, 3) != batch.now || (stamp != input.stamp && !refreshed))
+        {
+            if (scope->early)
+                ++previewStats.stale;
+            else
+                ++counts.stale;
+            return 0;
+        }
+        if (refreshed)
+            ++previewStats.refreshed;
+        else if (scope->early)
+            ++previewStats.accepted;
+        else
+            ++counts.memory;
+        const bool expired = !refreshed && result.expired;
+        lua_pushboolean(L, expired);
+        lua_pushboolean(L, verify);
+        // For non-actor targets only, this is the next live read in the script. Keep
+        // short-circuit order and use the exact game_object:has_info implementation.
+        if (!expired && input.id && lua_type(L, 4) == LUA_TSTRING)
+        {
+            const char* info = lua_tostring(L, 4);
+            lua_pushboolean(L, scope->owner->lua_game_object()->HasInfo(info) ||
+                scope->target->lua_game_object()->HasInfo(info));
+            return 3;
+        }
+        return 2;
+    }
+    const auto& a = scope->owner->Position();
+    const auto& b = scope->target->Position();
+    if (!batch.compatible || (_mm_getcsr() & 0xffc0u) != batch.fp ||
+        memcmp(&a, &batch.origin, sizeof(Fvector)) || memcmp(&b, &input.point, sizeof(Fvector)))
+    {
+        if (scope->early)
+            ++previewStats.stale;
+        else
+            ++counts.stale;
+        return 0;
+    }
+    if (scope->early)
+        ++previewStats.accepted;
+    else
+        ++counts.range;
+    lua_pushinteger(L, result.band);
+    lua_pushboolean(L, result.monsterBlocked);
+    lua_pushboolean(L, verify);
+    return 3;
+}
+
+int enemy_conditions_check(lua_State* L)
+{
+    if (currentEnemy && currentEnemy->early)
+        ++previewStats.checked;
+    else
+        ++counts.checked;
+    if (!lua_toboolean(L, 1))
+        Msg("! [enemy_conditions] mismatch");
+    return 0;
+}
+#endif
+
 CMemoryManager::CMemoryManager(CEntityAlive* entity_alive, CSound_UserDataVisitor* visitor)
 {
     VERIFY(entity_alive);
@@ -288,16 +911,68 @@ void CMemoryManager::update(const xr_vector<T>& objects, bool add_enemies, bool 
     if (cursor >= object_count)
         cursor %= object_count;
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    EnemyBatch batch;
+    MemoryPreview* slot = nullptr;
+    if (m_stalker && add_enemies && use_enemy_conditions() && budget >= 16)
+    {
+        slot = prepared_memory(*m_stalker);
+        if (!slot)
+            batch.start(*m_stalker, objects, cursor, budget, mask);
+    }
+#endif
     u32 index = cursor;
     const bool skip_stalker_items = add_items && !!m_stalker;
     for (u32 i = 0; i < budget; ++i)
     {
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+        auto& plan = batch.candidates;
+        if (plan.available(i, batch.ready, objects.size() == object_count))
+        {
+            const u32 offset = plan.next < plan.offsets.size() ? plan.offsets[plan.next] : budget;
+            if (plan.verify)
+            {
+                if (offset < i || CandidateList::advance(index, offset - i, object_count) !=
+                    (u64(cursor) + offset) % object_count)
+                    Msg("! [memory_candidates] cursor mismatch");
+                const auto& record = objects[index];
+                const bool expected = record.m_enabled && record.m_squad_mask.test(mask);
+                if (expected != (offset == i) || (expected && batch.inputs[i].id != u16(-1) &&
+                    record.m_object_id != batch.inputs[i].id))
+                    Msg("! [memory_candidates] live mismatch");
+                ++candidateCounts.live;
+                plan.next += offset == i;
+            }
+            else
+            {
+                // Both the offset and cursor count skipped records, including
+                // the trailing gap after the last accepted observation.
+                index = CandidateList::advance(index, offset - i, object_count);
+                if (offset == budget)
+                    break;
+                i = offset;
+                ++plan.next;
+                ++candidateCounts.applied;
+            }
+        }
+        if (plan.invalid && index >= objects.size())
+        {
+            if (objects.empty())
+            {
+                index = 0;
+                break;
+            }
+            index %= u32(objects.size());
+        }
+#endif
         const T& object = objects[index];
-        if (!object.m_enabled)
-            goto advance_cursor;
-
-        if (m_stalker && !object.m_squad_mask.test(mask))
-            goto advance_cursor;
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+        if (!plan.consuming || plan.invalid || plan.verify)
+#endif
+        {
+            if (!object.m_enabled || (m_stalker && !object.m_squad_mask.test(mask)))
+                goto advance_cursor;
+        }
 
         if (profile_enabled)
         {
@@ -315,6 +990,9 @@ void CMemoryManager::update(const xr_vector<T>& objects, bool add_enemies, bool 
             const CEntityAlive* entity_alive = smart_cast<const CEntityAlive*>(object.m_object);
             if (entity_alive)
             {
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+                EnemyScope scope(batch, i, m_stalker, entity_alive, slot);
+#endif
                 bool added_enemy = false;
                 if (profile_enabled)
                 {
@@ -359,6 +1037,11 @@ advance_cursor:
             index = 0;
     }
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    if (!batch.candidates.masks.empty() && !batch.candidates.invalid &&
+        index != (u64(cursor) + budget) % object_count)
+        Msg("! [memory_candidates] final cursor mismatch");
+#endif
     cursor = index;
     add_profile_counter(collect_stage, total_start_qpc);
 }

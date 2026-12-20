@@ -173,6 +173,11 @@ public:
         ElementVec elements;
         Fsphere bounds;
         u32 frame{};
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+        // The build stamp is valid only for this form and these immutable elements.
+        const CCF_Skeleton* source{};
+        u64 revision{};
+#endif
     };
 
     struct RayHit
@@ -204,6 +209,27 @@ public:
     }
 #endif
 };
+
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+// Private engine/game handoff for speculative weapon rays. Keys identify
+// objects in a spatial snapshot, never a license to dereference a handle.
+namespace xray::ray_poses
+{
+struct Report
+{
+    u64 token{}, ticks{};
+    u32 published{}, collisions{}, busy{};
+    u32 fast{}, fallback{}, errors{};
+};
+
+// Diagnostic only. 0 = ordinary run, 1 = control, 2 = build snapshots,
+// 3 = build snapshots and use revision checks.
+ENGINE_API u32 trial(u32 frame);
+ENGINE_API void begin(u32 frame);
+ENGINE_API Report finish();
+ENGINE_API CCF_Skeleton* take(u64 token, uintptr_t key, CCF_Skeleton::RaySnapshot& out);
+}
+#endif
 
 class ENGINE_API CCF_EventBox : public ICollisionForm
 {

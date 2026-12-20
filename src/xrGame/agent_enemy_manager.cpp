@@ -274,7 +274,9 @@ public:
     MemoryRankBatch()
     {
         static const bool compare = strstr(Core.Params, "-memory_shadow") != nullptr;
-        static const bool use = compare || strstr(Core.Params, "-memory_batch") != nullptr;
+        // Ranking is independent of the experimental visual-memory expiry pass.
+        static const bool use = compare || strstr(Core.Params, "-memory_batch") ||
+            (!strstr(Core.Params, "-no_pseq_defaults") && !strstr(Core.Params, "-no_memory_rank"));
         shadow = compare;
         enabled = use && TaskScheduler;
     }
@@ -359,9 +361,13 @@ public:
         rankStats.jobs += u32(count);
         if (++rankStats.batches >= 64 || rankStats.errors)
         {
-            Msg("* [memory_rank] shadow=%d batches=%u jobs=%u remote=%u compared=%u used=%u fallback=%u errors=%u wait_ms=%.3f",
-                int(shadow), rankStats.batches, rankStats.jobs, rankStats.remote, rankStats.compared, rankStats.used,
-                rankStats.fallback, rankStats.errors, xray::perf::TicksToMilliseconds(rankStats.waitTicks));
+            static const bool report = strstr(Core.Params, "-pseq_stats") || strstr(Core.Params, "-memory_batch");
+            if (report || shadow || rankStats.errors)
+            {
+                Msg("* [memory_rank] shadow=%d batches=%u jobs=%u remote=%u compared=%u used=%u fallback=%u errors=%u wait_ms=%.3f",
+                    int(shadow), rankStats.batches, rankStats.jobs, rankStats.remote, rankStats.compared, rankStats.used,
+                    rankStats.fallback, rankStats.errors, xray::perf::TicksToMilliseconds(rankStats.waitTicks));
+            }
             rankStats = {};
         }
     }
@@ -900,6 +906,7 @@ IC void CAgentEnemyManager::setup_mask(
     auto I = std::find(objects.begin(), objects.end(), enemy.m_object->ID());
     if (I != objects.end())
     {
+        MemorySpace::note_candidate_write();
         (*I).m_squad_mask.assign((*I).m_squad_mask.get() | enemy.m_distribute_mask.get());
     }
 }
@@ -975,6 +982,7 @@ void CAgentEnemyManager::assign_enemy_masks_batched()
             // what the full call does to an existing record: the member's bit in the squad mask, enabled; its
             // "visible now" bit is set and restored to the previous value, i.e. unchanged
             PERF_INC(agent_dist_masks_batched);
+            MemorySpace::note_candidate_write();
             I->record->m_squad_mask.assign(I->record->m_squad_mask.get() | member.mask);
             I->record->m_enabled = true;
         }

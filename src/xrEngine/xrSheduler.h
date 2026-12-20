@@ -15,6 +15,7 @@ class ISpatial;
 class ENGINE_API CSheduler
 {
 private:
+    friend struct NonRTMemoryPreview; // Read-only deadline preview on the game thread.
     struct Item
     {
         u32 dwTimeForExecute;

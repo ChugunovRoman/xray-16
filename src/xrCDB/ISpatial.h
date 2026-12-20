@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstring>
 #include <mutex>
 #include <shared_mutex>
 
@@ -196,6 +197,34 @@ public:
 namespace Spatial
 {
 template <bool, bool, bool> class alignas(16) ray_walker;
+
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+// The capture, writers and consumer must select the same protocol in both DLLs.
+// Explicit legacy experiments keep their original, isolated execution paths.
+inline bool useFirePipeline(const char* args)
+{
+    if (std::strstr(args, "-oh_deps") || std::strstr(args, "-ff_candidates_early"))
+        return false;
+    if (std::strstr(args, "-oh_pipeline_verify") || std::strstr(args, "-oh_pipeline_batch"))
+        return true;
+    return !std::strstr(args, "-no_pseq_defaults") && !std::strstr(args, "-no_oh_pipeline") &&
+        !std::strstr(args, "-oh_recent_") && !std::strstr(args, "-ff_candidates_") &&
+        !std::strstr(args, "-oh_split") && !std::strstr(args, "-oh_batch") && !std::strstr(args, "-oh_shadow") &&
+        !std::strstr(args, "-oh_exact") && !std::strstr(args, "-pseq_geometry_") &&
+        !std::strstr(args, "-skeleton_ray_") && !std::strstr(args, "-pseq_batch") && !std::strstr(args, "-pseq_shadow");
+}
+
+inline bool trackFireBranches(const char* args)
+{
+    return useFirePipeline(args) || (std::strstr(args, "-ff_node_skip") && std::strstr(args, "-oh_recent_") &&
+        !std::strstr(args, "-ff_candidates_early") && !std::strstr(args, "-oh_deps"));
+}
+
+inline bool reportFirePipeline(const char* args)
+{
+    return std::strstr(args, "-pseq_stats") || std::strstr(args, "-oh_pipeline_") || std::strstr(args, "-oh_recent_");
+}
+#endif
 }
 
 class ISpatial_NODE

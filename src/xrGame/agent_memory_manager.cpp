@@ -34,6 +34,7 @@ IC void CAgentMemoryManager::reset_memory_masks(T& objects)
 
 void CAgentMemoryManager::reset_memory_masks()
 {
+    MemorySpace::note_candidate_write();
     reset_memory_masks(visibles());
     reset_memory_masks(sounds());
     reset_memory_masks(hits());
@@ -54,6 +55,7 @@ IC void CAgentMemoryManager::update_memory_masks(const squad_mask_type& mask, T&
 
 void CAgentMemoryManager::update_memory_masks(const squad_mask_type& mask)
 {
+    MemorySpace::note_candidate_write();
     update_memory_masks(mask, visibles());
     update_memory_masks(mask, sounds());
     update_memory_masks(mask, hits());

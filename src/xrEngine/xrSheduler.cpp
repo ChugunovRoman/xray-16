@@ -1599,13 +1599,27 @@ void CSheduler::UpdateRT()
     stats.Update.End();
 }
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+namespace Feel
+{
+void BeginNonRTVision();
+void EndNonRTVision();
+}
+#endif
+
 void CSheduler::UpdateNonRT()
 {
     ZoneScopedN("CSheduler::UpdateNonRT");
     stats.Update.Begin();
     m_processing_tid.store(std::this_thread::get_id(), std::memory_order_release);
     m_processing_now = true;
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    Feel::BeginNonRTVision();
+#endif
     UpdateNonRTImpl();
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    Feel::EndNonRTVision();
+#endif
     m_processing_tid.store(std::thread::id{}, std::memory_order_release);
     stats.Update.End();
 }

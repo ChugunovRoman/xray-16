@@ -183,7 +183,7 @@ void ISpatial_NODE::_insert(ISpatial* S)
     item_data.push_back(&data);
     data.space->Stats.ObjectCount++;
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
-    static const bool track = strstr(Core.Params, "-ff_node_skip") != nullptr;
+    static const bool track = Spatial::trackFireBranches(Core.Params);
     if (track)
         markFirePath(1);
 #endif
@@ -206,7 +206,7 @@ void ISpatial_NODE::_remove(ISpatial* S)
     items.erase(it);
     S->GetSpatialData().space->Stats.ObjectCount--;
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
-    static const bool track = strstr(Core.Params, "-ff_node_skip") != nullptr;
+    static const bool track = Spatial::trackFireBranches(Core.Params);
     if (track)
         markFirePath(1);
 #endif

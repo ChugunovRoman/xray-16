@@ -313,7 +313,7 @@ void CGameObject::processing_deactivate()
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
 static bool trackFireNodes()
 {
-    static const bool enabled = strstr(Core.Params, "-ff_node_skip") != nullptr;
+    static const bool enabled = Spatial::trackFireBranches(Core.Params);
     return enabled;
 }
 #endif
