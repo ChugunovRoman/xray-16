@@ -17,6 +17,8 @@
 #include "ui/UIScriptWnd.h"
 #include "ui/UIMapInfo.h"
 #include "ui/UIMessageBoxEx.h"
+#include "ui/UIThemeBridge.h"
+#include "xrUICore/UITheme.h"
 #include "ui/UIMMShniaga.h"
 #include "ui/UISleepStatic.h"
 
@@ -71,6 +73,10 @@ void CUIDialogWnd::script_register(lua_State* luaState)
 
     module(luaState)
     [
+        def("SetUIThemeStyle", &gw::native_ui::SetLocal),
+        def("ClearUIThemeStyle", &UITheme::ClearLocal),
+        def("SetUIThemeSelected", &UITheme::Select),
+        def("TraceUITheme", &UITheme::Trace),
         class_<CUIDialogWnd, CUIWindow>("CUIDialogWnd")
             .def("ShowDialog", &CUIDialogWnd::ShowDialog)
             .def("HideDialog", &CUIDialogWnd::HideDialog)
@@ -87,6 +93,8 @@ void CUIDialogWnd::script_register(lua_State* luaState)
             .def(constructor<>())
             .def("Init", &CUIMessageBoxEx::InitMessageBox)
             .def("InitMessageBox", &CUIMessageBoxEx::InitMessageBox)
+            .def("SetThemeId", &CUIMessageBoxEx::SetThemeId)
+            .def("TraceTheme", &CUIMessageBoxEx::TraceTheme)
             .def("SetText", &CUIMessageBoxEx::SetText)
             .def("GetHost", &CUIMessageBoxEx::GetHost)
             .def("GetPassword", &CUIMessageBoxEx::GetPassword)

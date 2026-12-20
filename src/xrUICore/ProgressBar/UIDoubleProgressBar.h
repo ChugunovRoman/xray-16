@@ -4,6 +4,7 @@
 
 class XRUICORE_API CUIDoubleProgressBar final : public CUIWindow
 {
+    friend struct UITheme::Parts;
 public: // func
     CUIDoubleProgressBar();
 

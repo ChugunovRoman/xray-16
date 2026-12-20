@@ -1,6 +1,8 @@
 #include "StdAfx.h"
+#include "xrUICore/UITheme.h"
 
 #include "UIFactionVisualGridWnd.h"
+#include <cstring>
 #include "UIXmlInit.h"
 #include "UIInventoryUtilities.h"
 #include "xrEngine/Render.h"
@@ -70,25 +72,32 @@ static void draw_preview_texture(
     item.Render();
 }
 
-static void draw_hover_highlighter(const Frect& rect, const Fvector2& origin, u32 color)
+static void draw_grid_layer(CUIStatic& source, const Frect& rect, const Fvector2& origin, u32 base,
+    bool explicitColor = false)
 {
-    ui_shader shader;
-    Frect texture_rect{};
-    if (!CUITextureMaster::InitTexture(kHoverHighlighterTexture, "hud" DELIMITER "default", shader, texture_rect))
+    const auto visual = UITheme::View(source.themeBinding);
+    auto& image = visual.image ? *visual.image : source.GetUIStaticItem();
+    if (!image.GetShader() || !image.GetShader()->inited())
         return;
-
-    CUIStaticItem item;
-    item.SetShader(shader);
-    item.SetTextureRect(texture_rect);
-    item.SetTextureColor(color);
-    item.SetPos(origin.x + rect.left, origin.y + rect.top);
-    item.SetSize(Fvector2().set(rect.width(), rect.height()));
-    item.Render();
+    image.SetTextureColor(explicitColor ? base : visual.Color(base));
+    image.SetPos(origin.x + rect.left, origin.y + rect.top);
+    image.SetSize({ rect.width(), rect.height() });
+    image.Render();
 }
 
-static void draw_loading_placeholder(const Frect& rect, const Fvector2& origin)
+static void draw_grid_outline(CUIStatic& source, const Frect& rect, const Fvector2& origin)
 {
-    draw_hover_highlighter(rect, origin, color_rgba(70, 70, 70, 160));
+    const auto visual = UITheme::View(source.themeBinding);
+    if (!visual.image && (!visual.paint || !(visual.paint->fields & (UITheme::RGB | UITheme::Alpha))))
+        return;
+    const auto edge = [&](float x1, float y1, float x2, float y2)
+    {
+        draw_grid_layer(source, Frect().set(x1, y1, x2, y2), origin, 0xffffffff);
+    };
+    edge(rect.left, rect.top, rect.right, rect.top + 1.f);
+    edge(rect.left, rect.bottom - 1.f, rect.right, rect.bottom);
+    edge(rect.left, rect.top + 1.f, rect.left + 1.f, rect.bottom - 1.f);
+    edge(rect.right - 1.f, rect.top + 1.f, rect.right, rect.bottom - 1.f);
 }
 
 } // namespace
@@ -149,6 +158,16 @@ void CUIFactionVisualGridWnd::Update()
 void CUIFactionVisualGridWnd::InitFromXML(CUIXml& xml, pcstr path, int index)
 {
     CUIXmlInit::InitWindow(xml, path, index, this);
+    pcstr suffix = std::strrchr(path, ':');
+    pcstr context = suffix ? suffix + 1 : path;
+    for (auto* layer : { &m_hoverLayer, &m_selectedLayer, &m_loadingLayer })
+        layer->InitTexture(kHoverHighlighterTexture, false);
+    m_outlineLayer.InitTexture("ui\\gw_survival_v2\\white", false);
+    UITheme::Bind(*this, "faction_grid", context, "page");
+    UITheme::Bind(m_hoverLayer, "faction_grid", context, "hover");
+    UITheme::Bind(m_selectedLayer, "faction_grid", context, "selected");
+    UITheme::Bind(m_loadingLayer, "faction_grid", context, "placeholder");
+    UITheme::Bind(m_outlineLayer, "faction_grid", context, "outline");
 
     m_gridColumns = static_cast<u32>(std::max(1, xml.ReadAttribInt(path, index, "cols", static_cast<int>(m_gridColumns))));
     m_gridRows = static_cast<u32>(std::max(1, xml.ReadAttribInt(path, index, "rows", static_cast<int>(m_gridRows))));
@@ -1103,7 +1122,8 @@ void CUIFactionVisualGridWnd::Draw()
     GetAbsoluteRect(client_rect);
     UI().PushScissor(client_rect);
 
-    CGameFont* font = UI().Font().pFontStat;
+    const auto& page = UITheme::Style(themeBinding, UITheme::Caption);
+    CGameFont* font = page.font ? page.font : UI().Font().pFontStat;
     if (!font)
     {
         UI().PopScissor();
@@ -1130,11 +1150,12 @@ void CUIFactionVisualGridWnd::Draw()
 
         const Frect preview_rect = cell_rect;
 
-        if (IsModelHighlighted(model_path))
-            draw_hover_highlighter(preview_rect, client_rect.lt, m_persistentHighlightColor);
+        const bool highlighted = IsModelHighlighted(model_path);
+        if (highlighted)
+            draw_grid_layer(m_selectedLayer, preview_rect, client_rect.lt, m_persistentHighlightColor, m_explicitHighlight);
 
         if (is_hovered)
-            draw_hover_highlighter(preview_rect, client_rect.lt, color_rgba(255, 255, 255, 96));
+            draw_grid_layer(m_hoverLayer, preview_rect, client_rect.lt, color_rgba(255, 255, 255, 96));
 
         const shared_str texture_name = GetPreviewTextureForModel(model_path);
         if (texture_name.size())
@@ -1148,9 +1169,10 @@ void CUIFactionVisualGridWnd::Draw()
             // visibly "rendering" rather than empty, even when the renderer has
             // no matching cache entry yet (which can happen right after a model
             // is added to the grid and the shared renderer settings changed).
-            draw_loading_placeholder(preview_rect, client_rect.lt);
+            draw_grid_layer(m_loadingLayer, preview_rect, client_rect.lt, color_rgba(70, 70, 70, 160));
         }
-
+        if (highlighted || is_hovered || (m_selectedTab == m_activeTab && model_index == m_selectedCellIndex))
+            draw_grid_outline(m_outlineLayer, preview_rect, client_rect.lt);
     }
 
     if (m_pageOffset > 0 || model_count > visible_count)
@@ -1164,12 +1186,15 @@ void CUIFactionVisualGridWnd::Draw()
         info_pos.x = GetWidth() - m_gridPadding.x - 4.0f;
         info_pos.y = m_gridPadding.y + 2.0f;
         UI().ClientToScreenScaled(info_pos);
+        const auto alignment = font->GetAlignment();
+        const auto color = font->GetColor();
         font->SetAligment(CGameFont::alRight);
-        font->SetColor(color_rgba(145, 145, 145, 255));
+        font->SetColor(page.Color(color_rgba(145, 145, 145, 255)));
         font->Out(info_pos.x, info_pos.y, "%s", page_info);
+        font->OnRender();
+        font->SetColor(color);
+        font->SetAligment(alignment);
     }
-
-    font->OnRender();
     UI().PopScissor();
     inherited::Draw();
 }
@@ -1220,6 +1245,7 @@ void CUIFactionVisualGridWnd::SetHighlightedModels(const TModelList& models)
 
 void CUIFactionVisualGridWnd::SetPersistentHighlightColor(u32 color)
 {
+    m_explicitHighlight = true;
     m_persistentHighlightColor = color;
 }
 

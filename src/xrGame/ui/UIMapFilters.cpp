@@ -1,4 +1,5 @@
 #include "StdAfx.h"
+#include "xrUICore/UITheme.h"
 
 #include "UIMapFilters.h"
 #include "UIHelper.h"
@@ -34,6 +35,7 @@ bool CUIMapFilters::Init(CUIXml& xml)
         filter->SetMessageTarget(this);
         filter->SetWindowName(filter_section);
         filter->SetCheck(true);
+        UITheme::Bind(*filter, "map", "pda", filter_section);
         if (filter_id == Transitions)
             m_transitionPrefix = xml.ReadAttrib(filter_section, 0, "spot_prefix", "");
         m_hintProviders[filter_id] = xml.ReadAttrib(filter_section, 0, "hint_provider", "");

@@ -6,6 +6,8 @@
 //  Multiplayer game log window
 //=============================================================================
 #include "StdAfx.h"
+#include "xrUICore/Static/UIStatic.h"
+#include "xrUICore/UITheme.h"
 #include "UIGameLog.h"
 #include "../bodycam_motion.h"
 #include "../Level.h"
@@ -27,8 +29,11 @@ CUIStatic* CUIGameLog::AddLogMessage(LPCSTR msg)
 {
     CUIStatic* pItem{};
     ADD_TEXT_TO_VIEW3(msg, pItem, this);
-    pItem->SetFont(m_pFont);
+    if (m_pFont) // Single-player logs keep the default font from ADD_TEXT_TO_VIEW3.
+        pItem->SetFont(m_pFont);
     pItem->SetTextColor(txt_color);
+    UITheme::Bind(*pItem, "messages", "", "log_text");
+    pItem->AdjustHeightToText();
     pItem->SetColorAnimation("ui_main_msgs_short", LA_ONLYALPHA | LA_TEXTCOLOR, 5000.0f);
     ForceUpdate();
     return pItem;
@@ -67,6 +72,7 @@ void CUIGameLog::AddChatMessage(LPCSTR msg, LPCSTR author)
     pItem->SetCutWordsMode(true);
     pItem->SetFont(m_pFont);
     pItem->SetTextColor(txt_color);
+    UITheme::Bind(*pItem, "messages", "", "chat_text");
     pItem->SetColorAnimation("ui_main_msgs_short", LA_ONLYALPHA | LA_TEXTCOLOR, 5000.0f);
     pItem->SetWidth(this->GetDesiredChildWidth());
     pItem->AdjustHeightToText();

@@ -10,9 +10,12 @@
 
 #include "xrScriptEngine/ScriptExporter.hpp"
 
+namespace UITheme { struct Binding; struct Parts; }
+
 class XRUICORE_API CUIWindow : public CUIDebuggable
 {
 public:
+    UITheme::Binding* themeBinding{};
     CUIWindow(pcstr window_name);
     ~CUIWindow() override;
 

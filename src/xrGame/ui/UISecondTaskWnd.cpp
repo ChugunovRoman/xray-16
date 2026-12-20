@@ -6,6 +6,8 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "UIThemeBridge.h"
+#include "xrUICore/UITheme.h"
 #include "UISecondTaskWnd.h"
 #include "xrUICore/XML/xrUIXmlParser.h"
 #include "UIXmlInit.h"
@@ -37,11 +39,12 @@ void UITaskListWnd::init_from_xml(CUIXml& xml, LPCSTR path)
     const XML_NODE tmpl_root = xml.NavigateToNode(path, 0);
     xml.SetLocalRoot(tmpl_root);
 
-    m_background = UIHelper::CreateFrameWindow(xml, "background_frame", this);
-    m_caption = UIHelper::CreateStatic(xml, "t_caption", this);
+    m_background = UITheme::Named(UIHelper::CreateFrameWindow(xml, "background_frame", this), "pda_tasks", "background_frame", "second_task_wnd");
+    UITheme::Named(gw::native_ui::Decoration(m_background, "auto_static_0"), "pda_tasks", "task_rule", "second_task_wnd");
+    m_caption = UITheme::Named(UIHelper::CreateStatic(xml, "t_caption", this), "pda_tasks", "t_caption", "second_task_wnd");
     //	m_counter    = UIHelper::CreateStatic( xml, "t_counter", this );
 
-    m_bt_close = UIHelper::Create3tButton(xml, "btn_close", this);
+    m_bt_close = UITheme::Named(UIHelper::Create3tButton(xml, "btn_close", this), "pda_tasks", "btn_close", "second_task_wnd");
     m_bt_close->SetAccelerator(kUI_BACK, false, 2);
 
     Register(m_bt_close);
@@ -52,6 +55,7 @@ void UITaskListWnd::init_from_xml(CUIXml& xml, LPCSTR path)
     m_list->SetAutoDelete(true);
     AttachChild(m_list);
     CUIXmlInit::InitScrollView(xml, "task_list", 0, m_list);
+    UITheme::Bind(*m_list, "pda_tasks", "second_task_wnd", "task_list");
     m_orig_h = GetHeight();
 
     m_list->SetWindowName("---second_task_list");
@@ -233,19 +237,19 @@ bool UITaskListWndItem::init_task(CGameTask* task, UITaskListWnd* parent, CUIScr
 
     CUIXmlInit::InitWindow(xml, "second_task_wnd:task_item", 0, this);
 
-    m_name = UIHelper::Create3tButton(xml, "second_task_wnd:task_item:name", this);
-    m_bt_view = UIHelper::CreateCheck(xml, "second_task_wnd:task_item:btn_view", this, false);
+    m_name = UITheme::Named(UIHelper::Create3tButton(xml, "second_task_wnd:task_item:name", this), "pda_tasks", "name", "second_task_wnd");
+    m_bt_view = UITheme::Named(UIHelper::CreateCheck(xml, "second_task_wnd:task_item:btn_view", this, false), "pda_tasks", "btn_view", "second_task_wnd");
     m_st_story = UIHelper::CreateStatic(xml, "second_task_wnd:task_item:st_story", this, false);
-    m_bt_focus = UIHelper::Create3tButton(xml, "second_task_wnd:task_item:btn_focus", this);
+    m_bt_focus = UITheme::Named(UIHelper::Create3tButton(xml, "second_task_wnd:task_item:btn_focus", this), "pda_tasks", "btn_focus", "second_task_wnd");
 
     m_minHeight = GetHeight();
     m_list = list;
     if (xml.NavigateToNode("second_task_wnd:task_item:expand"))
     {
-        m_expand = UIHelper::Create3tButton(xml, "second_task_wnd:task_item:expand", this);
+        m_expand = UITheme::Named(UIHelper::Create3tButton(xml, "second_task_wnd:task_item:expand", this), "pda_tasks", "expand", "second_task_wnd");
         m_detailIcon = UIHelper::CreateStatic(xml, "second_task_wnd:task_item:detail_icon", this);
-        m_detailTime = UIHelper::CreateStatic(xml, "second_task_wnd:task_item:detail_time", this);
-        m_detailText = UIHelper::CreateStatic(xml, "second_task_wnd:task_item:detail_text", this);
+        m_detailTime = UITheme::Named(UIHelper::CreateStatic(xml, "second_task_wnd:task_item:detail_time", this), "pda_tasks", "detail_time", "second_task_wnd");
+        m_detailText = UITheme::Named(UIHelper::CreateStatic(xml, "second_task_wnd:task_item:detail_text", this), "pda_tasks", "detail_text", "second_task_wnd");
         m_detailIcon->Show(false);
         m_detailTime->Show(false);
         m_detailText->Show(false);
@@ -319,7 +323,9 @@ void UITaskListWndItem::update_view()
     const CGameTask* storyTask = Level().GameTaskManager().ActiveTask(eTaskTypeStoryline);
     const CGameTask* additionalTask = Level().GameTaskManager().ActiveTask(eTaskTypeAdditional);
 
-    if (m_task == storyTask || m_task == additionalTask)
+    const bool active = m_task == storyTask || m_task == additionalTask;
+    UITheme::Select(*m_name, active);
+    if (active)
     {
         m_name->SetStateTextColor(m_color_states[stt_activ], S_Enabled);
     }
@@ -343,6 +349,7 @@ void UITaskListWndItem::toggle_details()
 {
     hide_hint();
     m_expanded = !m_expanded;
+    UITheme::Select(*m_expand, m_expanded);
     m_expandedId = m_expanded ? m_task->m_ID : shared_str{};
     m_expand->InitTexture(m_expanded ? "gw_pda_nav1" : "gw_pda_nav7");
     m_detailTime->Show(m_expanded);

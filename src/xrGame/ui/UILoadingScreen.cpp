@@ -106,8 +106,144 @@ UILoadingScreen::~UILoadingScreen()
     g_loading_screen_music.store(false, std::memory_order_relaxed);
 }
 
+// Read the mounted file, not active_provider(): a menu switch rebuilds the UI before committing the new slot ids.
+// Validate the whole description before attaching children so a bad provider can fall back to the stock screen.
+bool UILoadingScreen::LoadLayers()
+{
+    CUIXml xml;
+    if (!xml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, "gw_loading_screen.xml", false))
+        return false;
+
+    const int count = int(xml.GetNodesNum(xml.GetRoot(), "layer"));
+    xr_vector<Layer> result;
+    bool hasPrompt = false;
+    for (int i = 0; i < count; ++i)
+    {
+        Layer layer{};
+        const pcstr when = xml.ReadAttrib("layer", i, "when", "always");
+        const pcstr bind = xml.ReadAttrib("layer", i, "bind", "");
+        const pcstr texture = xml.Read("layer:texture", i, "");
+        const pcstr caption = xml.Read("layer:text", i, "");
+        auto reject = [i](pcstr reason)
+        {
+            Msg("! [ui.loading_screen] gw_loading_screen.xml layer %d: %s, using ui_mm_loading_screen.xml", i + 1, reason);
+            return false;
+        };
+
+        if (!xr_strcmp(when, "loading"))
+            layer.when = Layer::When::Loading;
+        else if (!xr_strcmp(when, "ready"))
+            layer.when = Layer::When::Ready;
+        else if (xr_strcmp(when, "always"))
+            return reject("unknown when");
+
+        if (!xr_strcmp(bind, "progress"))
+            layer.source = Layer::Source::Progress;
+        else if (!xr_strcmp(bind, "percent"))
+            layer.source = Layer::Source::Percent;
+        else if (!xr_strcmp(bind, "phase"))
+            layer.source = Layer::Source::Phase;
+        else if (!xr_strcmp(bind, "level"))
+            layer.source = Layer::Source::Level;
+        else if (bind[0])
+            return reject("unknown bind");
+
+        // InitTexture checks the first sibling for a texture before looking up the indexed node.
+        if (i == 0 && (!texture[0] || layer.when != Layer::When::Both || bind[0]))
+            return reject("first layer must be a permanent background texture");
+        if (!(xml.ReadAttribFlt("layer", i, "width") > 0.f && xml.ReadAttribFlt("layer", i, "height") > 0.f))
+            return reject("missing or invalid size");
+        string_path path;
+        if (texture[0] && !CUITextureMaster::ItemExist(texture) && !FS.exist(path, "$game_textures$", texture, ".dds"))
+            return reject("missing texture");
+        if (layer.source == Layer::Source::Progress && !texture[0])
+            return reject("progress requires a texture");
+        const bool textBinding = layer.source != Layer::Source::Static && layer.source != Layer::Source::Progress;
+        CGameFont* font = nullptr;
+        if ((textBinding || xml.NavigateToNode("layer:text", i)) &&
+            !CUIXmlInit::ResolveFont(xml.ReadAttrib("layer:text", i, "font", nullptr), font))
+            return reject("missing or unknown font");
+        for (pcstr node : {"layer:text", "layer:texture"})
+        {
+            u32 color;
+            if (const pcstr name = xml.ReadAttrib(node, i, "color", nullptr); name && !CUIXmlInit::GetColor(name, color))
+                return reject("unknown color");
+        }
+        if (caption[0] && layer.source == Layer::Source::Static)
+        {
+            layer.caption = caption;
+            if (layer.when == Layer::When::Ready && StringTable().has_translation(caption))
+                hasPrompt = true;
+        }
+        layer.pulseMs = float(xml.ReadAttribInt("layer", i, "pulse_ms", 0));
+        layer.offsetMs = float(xml.ReadAttribInt("layer", i, "offset_ms", 0));
+        result.push_back(layer);
+    }
+    if (!hasPrompt)
+    {
+        Msg("! [ui.loading_screen] gw_loading_screen.xml needs a translated ready prompt, using ui_mm_loading_screen.xml");
+        return false;
+    }
+
+    SetWndSize({1024.f, 768.f});
+    for (int i = 0; i < count; ++i)
+    {
+        Layer& layer = result[i];
+        layer.control = UIHelper::CreateStatic(xml, "layer", i, this);
+        layer.size = layer.control->GetWndSize();
+        layer.textureColor = layer.control->GetTextureColor();
+        layer.textColor = layer.control->GetTextColor();
+        if (layer.source == Layer::Source::Progress)
+            layer.control->SetStretchTexture(true);
+    }
+    musicPath = xml.ReadAttrib(xml.GetRoot(), "music", "");
+    layers.swap(result);
+    return true;
+}
+
+void UILoadingScreen::AnimateLayers(float elapsed)
+{
+    string16 percent;
+    xr_sprintf(percent, "%u%%", unsigned(std::floor(progressFraction * 100.f)));
+    for (const Layer& layer : layers)
+    {
+        auto* control = layer.control;
+        const auto state = worldReady ? Layer::When::Ready : Layer::When::Loading;
+        const bool visible = layer.when == Layer::When::Both || layer.when == state;
+        control->Show(visible && (layer.source != Layer::Source::Progress || progressFraction > 0.f));
+        if (!control->IsShown())
+            continue;
+
+        switch (layer.source)
+        {
+        case Layer::Source::Progress:
+            control->SetWndSize({layer.size.x * progressFraction, layer.size.y});
+            break;
+        case Layer::Source::Percent: SetChangedText(control, percent); break;
+        case Layer::Source::Phase: SetChangedText(control, phaseCaptions[phase - 1].c_str()); break;
+        case Layer::Source::Level:
+            SetChangedText(control, destination.size() ? destination.c_str() : loadingCaption.c_str());
+            break;
+        case Layer::Source::Static: break;
+        }
+        if (layer.pulseMs > 0.f)
+        {
+            const float t = (elapsed * 1000.f - layer.offsetMs) / layer.pulseMs;
+            const float alpha = .65f + .35f * std::cos(PI_MUL_2 * t);
+            control->SetTextureColor(subst_alpha(layer.textureColor, u32(color_get_A(layer.textureColor) * alpha)));
+            control->SetTextColor(subst_alpha(layer.textColor, u32(color_get_A(layer.textColor) * alpha)));
+        }
+    }
+}
+
 void UILoadingScreen::Initialize()
 {
+    if (LoadLayers())
+    {
+        style = Style::Layers;
+        return;
+    }
+
     CUIXml xml;
     const bool loaded = xml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, "ui_mm_loading_screen.xml", false);
     if (!loaded)
@@ -124,9 +260,10 @@ void UILoadingScreen::Initialize()
     if (xml.NavigateToNode(name))
         backgroundNode = name;
 
-    finalStyle = loaded && xml.NavigateToNode("gw_v6_background");
-    if (finalStyle)
+    if (loaded && xml.NavigateToNode("gw_v6_background"))
     {
+        style = Style::V6;
+        musicPath = "ui\\gw_loading_music";
         auto createText = [this, &xml](pcstr node, float spacing)
         {
             CUIStatic* text = UIHelper::CreateStatic(xml, node, this);
@@ -202,7 +339,7 @@ void UILoadingScreen::Update(const int stagesCompleted, const int stagesTotal)
 {
     ScopeLock scope(&loadingLock);
     const float fraction = stagesTotal > 0 ? clampr(float(stagesCompleted) / stagesTotal, 0.f, 1.f) : 0.f;
-    if (finalStyle)
+    if (style != Style::Classic)
         UpdateProgress(worldReady ? 1.f : _min(.99f, fraction));
     else
     {
@@ -221,9 +358,10 @@ void UILoadingScreen::Update(const int stagesCompleted, const int stagesTotal)
 void UILoadingScreen::Draw()
 {
     ScopeLock scope(&loadingLock);
-    if (finalStyle)
+    if (style != Style::Classic)
     {
-        RefreshLayout();
+        if (style == Style::V6)
+            RefreshLayout();
         GetUICursor().Hide();
         const auto now = std::chrono::steady_clock::now();
         if (sessionActive && !worldReady && LoadingScreenWorldReady())
@@ -236,7 +374,12 @@ void UILoadingScreen::Draw()
         if (!worldReady && load_screen_renderer.IsActive())
             SetPhase(6); // Actual world precache/final verification, not elapsed time.
         const float elapsed = sessionActive ? std::chrono::duration<float>(now - animationStart).count() : 0.f;
-        Animate(elapsed);
+        if (style == Style::Layers)
+            AnimateLayers(elapsed);
+        else
+            Animate(elapsed);
+        g_loading_screen_music.store(sessionActive && loadingMusic._feedback() && psSoundVMusic > 0.f,
+            std::memory_order_relaxed);
     }
     CUIWindow::Draw();
 }
@@ -244,7 +387,7 @@ void UILoadingScreen::Draw()
 void UILoadingScreen::SetLevelLogo(const char* name)
 {
     ScopeLock scope(&loadingLock);
-    if (finalStyle)
+    if (style != Style::Classic)
         RefreshLevelName(); // Level_Set has just assigned the destination VFS path.
     else if (name && name[0])
         loadingLogo->InitTexture(name);
@@ -253,7 +396,7 @@ void UILoadingScreen::SetLevelLogo(const char* name)
 void UILoadingScreen::SetStageTitle(const char* title)
 {
     ScopeLock scope(&loadingLock);
-    if (finalStyle)
+    if (style != Style::Classic)
     {
         if (!title || !title[0])
             return;
@@ -274,8 +417,8 @@ void UILoadingScreen::SetStageTitle(const char* title)
 void UILoadingScreen::SetStageTip(const char* header, const char* tipNumber, const char* tip)
 {
     ScopeLock scope(&loadingLock);
-    // V6 deliberately has no rotating legacy tips or location thumbnail.
-    if (finalStyle)
+    // Only the classic layout uses rotating tips and a location thumbnail.
+    if (style != Style::Classic)
         return;
     if (loadingHeader)
         loadingHeader->SetText(header);
@@ -289,7 +432,7 @@ void UILoadingScreen::Show(bool show)
 {
     ScopeLock scope(&loadingLock);
     CUIWindow::Show(show);
-    if (finalStyle && show && !sessionActive)
+    if (style != Style::Classic && show && !sessionActive)
     {
         sessionActive = true;
         worldReady = false;
@@ -299,16 +442,25 @@ void UILoadingScreen::Show(bool show)
         RefreshCaptions();
         SetPhase(1);
         UpdateProgress(0.f);
-        SetChangedText(label, loadingCaption.c_str());
-        label->SetTextColor(color_rgba(227, 234, 240, 255));
-        hint->SetTextColor(color_rgba(141, 158, 171, 255));
-        letters->Show(false);
-        readyVignette->Show(false);
-        if (!loadingMusic._handle())
+        if (style == Style::V6)
+        {
+            SetChangedText(label, loadingCaption.c_str());
+            label->SetTextColor(color_rgba(227, 234, 240, 255));
+            hint->SetTextColor(color_rgba(141, 158, 171, 255));
+            letters->Show(false);
+            readyVignette->Show(false);
+        }
+        else
+        {
+            for (const Layer& layer : layers)
+                if (layer.caption.size())
+                    layer.control->SetTextST(layer.caption.c_str());
+        }
+        if (musicPath.size() && !loadingMusic._handle())
         {
             string_path path;
-            if (FS.exist(path, "$game_sounds$", "ui\\gw_loading_music.ogg"))
-                loadingMusic.create("ui\\gw_loading_music", st_Music, sg_SourceType);
+            if (FS.exist(path, "$game_sounds$", musicPath.c_str(), ".ogg"))
+                loadingMusic.create(musicPath.c_str(), st_Music, sg_SourceType);
         }
         if (loadingMusic._handle())
             loadingMusic.play(nullptr, sm_2D | sm_Looped);
@@ -321,13 +473,13 @@ void UILoadingScreen::Show(bool show)
         worldReady = false;
         loadingMusic.stop();
         g_loading_screen_music.store(false, std::memory_order_relaxed);
-        if (finalStyle)
+        destination = nullptr;
+        if (style == Style::V6)
         {
             letters->Show(false);
             readyVignette->Show(false);
-            destination = nullptr;
         }
-        else
+        else if (style == Style::Classic)
         {
             loadingLogo->GetStaticItem()->GetShader()->destroy();
             if (loadingStage)
@@ -439,13 +591,15 @@ void UILoadingScreen::RefreshCaptions()
 void UILoadingScreen::SetPhase(unsigned value)
 {
     phase = clampr(value, 1u, 6u);
-    if (!worldReady)
+    if (style == Style::V6 && !worldReady)
         SetChangedText(hint, phaseCaptions[phase - 1].c_str());
 }
 
 void UILoadingScreen::UpdateProgress(float fraction)
 {
     progressFraction = clampr(fraction, 0.f, 1.f);
+    if (style == Style::Layers)
+        return;
     const float width = barBounds.width() * progressFraction;
     barFill->Show(width > 0.f);
     barGlow->Show(width > 0.f);
@@ -508,6 +662,4 @@ void UILoadingScreen::Animate(float elapsed)
             dots[i]->SetTextureColor(color_rgba(105, 181, 232, u32(alpha * 255.f + .5f)));
         }
     }
-    g_loading_screen_music.store(sessionActive && loadingMusic._feedback() && psSoundVMusic > 0.f,
-        std::memory_order_relaxed);
 }

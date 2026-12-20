@@ -1,4 +1,5 @@
 #include "pch_script.h"
+#include "xrUICore/UITheme.h"
 #include "UIWpnParams.h"
 #include "UIXmlInit.h"
 #include "Level.h"
@@ -107,6 +108,32 @@ bool CUIWpnParams::InitFromXml(CUIXml& xml_doc)
         m_stAmmoType2 = UIHelper::CreateStatic(xml_doc, "wpn_params:static_ammo_type2", this, false);
     }
     return true;
+}
+
+void CUIConditionParams::ApplyMenuTheme(pcstr context)
+{
+    UITheme::Bind(m_text, "actor_menu", context, "condition_caption");
+    UITheme::Bind(m_progress, "actor_menu", context, "progress_state");
+}
+
+void CUIWpnParams::ApplyMenuTheme(pcstr context)
+{
+    UITheme::Named(m_Prop_line, "actor_menu", "prop_line", context);
+    UITheme::Named(&m_textAccuracy, "actor_menu", "cap_accuracy", context);
+    UITheme::Named(&m_progressAccuracy, "actor_menu", "progress_accuracy", context);
+    UITheme::Named(&m_textDamage, "actor_menu", "cap_damage", context);
+    UITheme::Named(&m_progressDamage, "actor_menu", "progress_damage", context);
+    UITheme::Named(&m_textHandling, "actor_menu", "cap_handling", context);
+    UITheme::Named(&m_progressHandling, "actor_menu", "progress_handling", context);
+    UITheme::Named(&m_textRPM, "actor_menu", "cap_rpm", context);
+    UITheme::Named(&m_progressRPM, "actor_menu", "progress_rpm", context);
+    if (IsGameTypeSingle())
+    {
+        UITheme::Named(m_textAmmoCount, "actor_menu", "cap_ammo_count", context);
+        UITheme::Named(m_textAmmoCount2, "actor_menu", "cap_ammo_count2", context);
+        UITheme::Named(m_textAmmoTypes, "actor_menu", "cap_ammo_types", context);
+        UITheme::Named(m_textAmmoUsedType, "actor_menu", "cap_ammo_used_type", context);
+    }
 }
 
 void CUIWpnParams::SetInfo(CInventoryItem* slot_wpn, CInventoryItem& cur_wpn)

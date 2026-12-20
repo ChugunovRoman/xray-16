@@ -1,4 +1,5 @@
 #include "pch.hpp"
+#include "UITheme.h"
 #include "UIPropertiesBox.h"
 #include "ListBox/UIListBoxItem.h"
 #include "XML/UIXmlInitBase.h"
@@ -51,6 +52,7 @@ void CUIPropertiesBox::InitPropertiesBox(Fvector2 pos, Fvector2 size)
 
     m_UIListWnd.SetWndPos(Fvector2().set(OFFSET_X, OFFSET_Y));
     m_UIListWnd.SetWndSize(Fvector2().set(size.x - OFFSET_X * 2, size.y - OFFSET_Y * 2));
+    UITheme::AutoBind(*this, "native_menu");
 }
 
 void CUIPropertiesBox::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)

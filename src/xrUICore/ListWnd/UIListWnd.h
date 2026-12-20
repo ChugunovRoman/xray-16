@@ -13,6 +13,7 @@ class CUIFrameLineWnd;
 
 class XRUICORE_API CUIListWnd final : public CUIWindow
 {
+    friend struct UITheme::Parts;
 private:
     typedef CUIWindow inherited;
     friend class CUIGameLog;
@@ -43,6 +44,7 @@ public:
     template <class Element>
     bool AddItem(Element* pItem, int insertBeforeIdx = -1);
 
+    void ThemeRow(CUIListItem& row);
     void RemoveItem(int index);
     void RemoveAll();
     //находит первый элемент с заданной pData, иначе -1
@@ -108,7 +110,7 @@ protected:
     void create_active_back();
     void destroy_active_back();
 
-    CUIScrollBar* m_ScrollBar;
+    CUIScrollBar* m_ScrollBar{};
 
     //обновления елементов списка, вызвается
     //если произошли изменения

@@ -6,6 +6,8 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "xrUICore/Static/UIStatic.h"
+#include "xrUICore/UITheme.h"
 #include "UILogsWnd.h"
 #include "UIXmlInit.h"
 #include "xrUICore/ProgressBar/UIProgressBar.h"
@@ -98,11 +100,11 @@ bool CUILogsWnd::Init()
 
     CUIXmlInit::InitWindow(m_uiXml, "main_wnd", 0, this);
 
-    if (!UIHelper::CreateFrameWindow(m_uiXml, "background", this, false))
-        std::ignore = UIHelper::CreateFrameLine(m_uiXml, "background", this, false);
+    if (!UITheme::Named(UIHelper::CreateFrameWindow(m_uiXml, "background", this, false), "pda_logs", "background"))
+        UITheme::Named(UIHelper::CreateFrameLine(m_uiXml, "background", this, false), "pda_logs", "background_line");
 
-    if (!UIHelper::CreateFrameWindow(m_uiXml, "center_background", this, false))
-        std::ignore = UIHelper::CreateStatic(m_uiXml, "center_background", this, false);
+    if (!UITheme::Named(UIHelper::CreateFrameWindow(m_uiXml, "center_background", this, false), "pda_logs", "center_background"))
+        UITheme::Named(UIHelper::CreateStatic(m_uiXml, "center_background", this, false), "pda_logs", "center_background");
 
     if (m_uiXml.NavigateToNode("actor_ch_info"))
     {
@@ -112,7 +114,7 @@ bool CUILogsWnd::Init()
         m_actor_ch_info->InitCharacterInfo(&m_uiXml, "actor_ch_info");
     }
 
-    auto* center_caption = UIHelper::CreateStatic(m_uiXml, "center_caption", this);
+    auto* center_caption = UITheme::Named(UIHelper::CreateStatic(m_uiXml, "center_caption", this), "pda_logs", "center_caption");
 
     string256 buf;
     xr_strcpy(buf, center_caption->GetText());
@@ -124,16 +126,17 @@ bool CUILogsWnd::Init()
     m_list->SetAutoDelete(true);
     AttachChild(m_list);
     CUIXmlInit::InitScrollView(m_uiXml, "logs_list", 0, m_list);
+    UITheme::Bind(*m_list, "pda_logs", "", "logs_list");
     //	m_list->SetWindowName("---logs_list");
     //	m_logs_list->m_sort_function = fastdelegate::MakeDelegate( this, &CUIRankingWnd::SortingLessFunction );
 
-    m_filter_news = UIHelper::CreateCheck(m_uiXml, "filter_news", this);
-    m_filter_talk = UIHelper::CreateCheck(m_uiXml, "filter_talk", this);
+    m_filter_news = UITheme::Named(UIHelper::CreateCheck(m_uiXml, "filter_news", this), "pda_logs", "filter_news");
+    m_filter_talk = UITheme::Named(UIHelper::CreateCheck(m_uiXml, "filter_talk", this), "pda_logs", "filter_talk");
     m_filter_news->SetCheck(true);
     m_filter_talk->SetCheck(true);
 
-    m_date_caption = UIHelper::CreateStatic(m_uiXml, "date_caption", this, false);
-    m_date = UIHelper::CreateStatic(m_uiXml, "date", this, false);
+    m_date_caption = UITheme::Named(UIHelper::CreateStatic(m_uiXml, "date_caption", this, false), "pda_logs", "date_caption");
+    m_date = UITheme::Named(UIHelper::CreateStatic(m_uiXml, "date", this, false), "pda_logs", "date");
 
     if (m_date || m_date_caption)
     {
@@ -141,11 +144,11 @@ bool CUILogsWnd::Init()
             "Please, provide both [date] and [date_caption] tags in xml file", m_uiXml.m_xml_file_name);
     }
 
-    m_period_caption = UIHelper::CreateStatic(m_uiXml, "period_caption", this);
-    m_period = UIHelper::CreateStatic(m_uiXml, "period", this);
+    m_period_caption = UITheme::Named(UIHelper::CreateStatic(m_uiXml, "period_caption", this), "pda_logs", "period_caption");
+    m_period = UITheme::Named(UIHelper::CreateStatic(m_uiXml, "period", this), "pda_logs", "period");
 
-    m_prev_period = UIHelper::Create3tButton(m_uiXml, "btn_prev_period", this);
-    m_next_period = UIHelper::Create3tButton(m_uiXml, "btn_next_period", this);
+    m_prev_period = UITheme::Named(UIHelper::Create3tButton(m_uiXml, "btn_prev_period", this), "pda_logs", "btn_prev_period");
+    m_next_period = UITheme::Named(UIHelper::Create3tButton(m_uiXml, "btn_next_period", this), "pda_logs", "btn_next_period");
 
     Register(m_filter_news);
     Register(m_filter_talk);

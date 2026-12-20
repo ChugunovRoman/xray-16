@@ -27,6 +27,7 @@ private:
         bool bShowDescrText;
     };
     _desc_info m_desc_info;
+    xr_string m_themeContext;
     CInventoryItem* m_pInvItem;
 
 public:
@@ -37,6 +38,7 @@ public:
 
     CInventoryItem* CurrentItem() const { return m_pInvItem; }
     void InitItemInfo(Fvector2 pos, Fvector2 size, LPCSTR xml_name);
+    void ApplyMenuTheme(pcstr context);
     bool InitItemInfo(cpcstr xml_name);
     void InitItem(CUICellItem* pCellItem, CInventoryItem* pCompareItem = nullptr,
         u32 item_price = u32(-1), pcstr trade_tip = nullptr);

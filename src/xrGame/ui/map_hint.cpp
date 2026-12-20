@@ -1,4 +1,5 @@
 #include "StdAfx.h"
+#include "xrUICore/UITheme.h"
 #include "map_hint.h"
 #include "xrUICore/Static/UIStatic.h"
 #include "UIXmlInit.h"
@@ -12,7 +13,7 @@
 
 constexpr cpcstr HINT_ITEM_XML = "hint_item.xml";
 
-void CUIMapLocationHint::Init(CUIXml& uiXml, LPCSTR path)
+void CUIMapLocationHint::Init(CUIXml& uiXml, LPCSTR path, pcstr context)
 {
     CUIXml hintItemXml;
     const bool xmlLoaded = hintItemXml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, "hint_item.xml", false);
@@ -27,6 +28,8 @@ void CUIMapLocationHint::Init(CUIXml& uiXml, LPCSTR path)
 
         m_border = UIHelper::CreateFrameWindow(hintItemXml, "hint_item:frame", this);
         m_info["simple_text"] = UIHelper::CreateStatic(hintItemXml, "hint_item:description", this);
+        UITheme::Bind(*m_border, "map", context, "hint_frame");
+        UITheme::Bind(*m_info["simple_text"], "map", context, "simple_text");
         return;
     }
 
@@ -43,6 +46,10 @@ void CUIMapLocationHint::Init(CUIXml& uiXml, LPCSTR path)
     init("t_time");
     init("t_time_rem");
     init("t_hint_text");
+
+    UITheme::Bind(*this, "map", context, "hint_frame");
+    for (pcstr name : { "simple_text", "t_caption", "t_time", "t_time_rem", "t_hint_text" })
+        UITheme::Bind(*m_info[name], "map", context, name);
 
     m_posx_icon = m_info["t_icon"]->GetWndPos().x;
     m_posx_caption = m_info["t_caption"]->GetWndPos().x;

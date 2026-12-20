@@ -3,6 +3,7 @@
 //////////////////////////////////////////////////////////////////////
 
 #include "pch.hpp"
+#include "UITheme.h"
 #include "UIEditBox.h"
 #include "Windows/UIFrameLineWnd.h"
 
@@ -28,6 +29,8 @@ bool CUIEditBox::InitTextureEx(pcstr texture, pcstr shader, bool fatal /*= true*
     const bool result = m_frameLine->InitTextureEx(texture, shader, fatal);
     m_frameLine->SetWndPos(Fvector2().set(0, 0));
     m_frameLine->SetWndSize(GetWndSize());
+    if (themeBinding)
+        UITheme::Link(*this, *m_frameLine, UITheme::Frame, UITheme::NoPart, true);
     return result;
 }
 

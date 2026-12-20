@@ -1,5 +1,9 @@
 #include "pch.hpp"
 #include "UIXmlInitBase.h"
+#include "UITheme.h"
+#include "MessageBox/UIMessageBox.h"
+#include "xrEngine/GameFont.h"
+#include "xrUICore/ui_base.h"
 #include "Windows/UIFrameWindow.h"
 #include "Buttons/UICheckButton.h"
 #include "SpinBox/UICustomSpin.h"
@@ -69,6 +73,8 @@ bool CUIXmlInitBase::InitWindow(CUIXml& xml_doc, pcstr path, int index, CUIWindo
         return false;
     }
 
+    if (pWnd->themeBinding)
+        UITheme::Unbind(*pWnd);
     Fvector2 pos, size;
     pos.x = xml_doc.ReadAttribFlt(path, index, "x");
     pos.y = xml_doc.ReadAttribFlt(path, index, "y");
@@ -599,6 +605,8 @@ bool CUIXmlInitBase::InitProgressBar(CUIXml& xml_doc, pcstr path, int index, CUI
         pWnd->m_maxColor = GetColor(xml_doc, buf, index, 0xFFFFFFFF);
     }
 
+    pWnd->SetThemeColorsAllowed(xml_doc.ReadAttribInt(path, index, "theme_colors", 0) != 0);
+    UITheme::AutoBind(*pWnd, "native_progress");
     return true;
 }
 
@@ -642,6 +650,8 @@ bool CUIXmlInitBase::InitProgressShape(CUIXml& xml_doc, pcstr path, int index, C
 
     pWnd->SetWindowName(path);
 
+    pWnd->SetThemeColorsAllowed(xml_doc.ReadAttribInt(path, index, "theme_colors", 0) != 0);
+    UITheme::AutoBind(*pWnd, "native_progress_shape");
     return true;
 }
 
@@ -675,6 +685,8 @@ void CUIXmlInitBase::InitAutoStaticGroup(CUIXml& xml_doc, pcstr path, int index,
 
             pUIStatic->SetAutoDelete(true);
             pParentWnd->AttachChild(pUIStatic);
+            if (auto* box = smart_cast<CUIMessageBox*>(pParentWnd))
+                box->RegisterDecoration(pUIStatic, xml_doc.ReadAttrib(node, "theme_id", nullptr), "bg");
 
             ++cnt_static;
         }
@@ -690,6 +702,8 @@ void CUIXmlInitBase::InitAutoStaticGroup(CUIXml& xml_doc, pcstr path, int index,
 
             pUIFrameline->SetAutoDelete(true);
             pParentWnd->AttachChild(pUIFrameline);
+            if (auto* box = smart_cast<CUIMessageBox*>(pParentWnd))
+                box->RegisterDecoration(pUIFrameline, xml_doc.ReadAttrib(node, "theme_id", nullptr), "frame");
 
             ++cnt_frameline;
         }
@@ -743,6 +757,33 @@ bool CUIXmlInitBase::InitFont(const CUIXml& xml_doc, pcstr path, int index, u32&
     color = GetColor(xml_doc, path, index, 0xFFFFFFFF);
 
     cpcstr font_name = xml_doc.ReadAttrib(path, index, "font", nullptr);
+    const bool found = ResolveFont(font_name, pFnt);
+    R_ASSERT3(!font_name || found, "unknown font", font_name);
+    return found;
+}
+
+static bool IsCustomFontSection(pcstr name)
+{
+    return (!xr_strcmp(name, "letterica22") || !strncmp(name, "aurelius_", 9) || !strncmp(name, "dossier_", 8)) &&
+        pSettings && pSettings->section_exist(name);
+}
+
+bool CUIXmlInitBase::CanResolveFont(pcstr name)
+{
+    if (!name || !*name || xr_strlen(name) > 200 || !GEnv.UI || !UI().HasFontManager())
+        return false;
+    if (IsCustomFontSection(name))
+    {
+        const auto& fonts = UI().Font().m_customFonts;
+        const auto found = fonts.find(name);
+        return found != fonts.end() ? found->second != nullptr : CGameFont::CanLoadSection(name);
+    }
+    CGameFont* font = nullptr;
+    return ResolveFont(name, font) && font;
+}
+
+bool CUIXmlInitBase::ResolveFont(pcstr font_name, CGameFont*& pFnt)
+{
     if (!font_name)
     {
         pFnt = nullptr;
@@ -802,15 +843,14 @@ bool CUIXmlInitBase::InitFont(const CUIXml& xml_doc, pcstr path, int index, u32&
         {
             pFnt = UI().Font().pFontMenu;
         }
-        else if ((!strncmp(font_name, "aurelius_", 9) || !strncmp(font_name, "dossier_", 8))
-            && pSettings->section_exist(font_name))
+        else if (IsCustomFontSection(font_name))
         {
             pFnt = UI().Font().GetCustomFont(font_name);
         }
         else
         {
-            R_ASSERT3(0, "unknown font", font_name);
             pFnt = nullptr;
+            return false;
         }
     }
     return true;
@@ -929,6 +969,9 @@ bool CUIXmlInitBase::InitCustomEdit(CUIXml& xml_doc, pcstr path, int index, CUIC
     {
         pWnd->SetPasswordMode();
     }
+    else
+        pWnd->SetPasswordMode(false);
+    UITheme::AutoBind(*pWnd, "native_edit");
     return true;
 }
 

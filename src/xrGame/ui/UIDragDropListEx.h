@@ -1,6 +1,7 @@
 #pragma once
 
 #include "xrUICore/Windows/UIWindow.h"
+#include "xrUICore/Static/UIStatic.h"
 #include "xrUICore/Callbacks/UIWndCallback.h"
 #include "xrScriptEngine/script_engine.hpp"
 #include "xrScriptEngine/script_callback_ex.h"
@@ -57,6 +58,7 @@ private:
     Ivector2 m_virtual_cells_alignment;
     Fvector2 m_blocker_spacing;
     Fvector2 m_highlighter_spacing;
+    xr_string m_themeContext;
     bool m_bConditionProgBarVisible;
 
 protected:
@@ -84,6 +86,8 @@ public:
     static CUIDragItem* m_drag_item;
     CUIDragDropListEx();
     virtual ~CUIDragDropListEx();
+    void SetThemeContext(pcstr context);
+    pcstr ThemeContext() const { return m_themeContext.c_str(); }
     void InitDragDropList(Fvector2 pos, Fvector2 size);
 
     typedef fastdelegate::FastDelegate1<CUICellItem*, bool> DRAG_CELL_EVENT;
@@ -238,6 +242,9 @@ class CUICellContainer final : public CUIWindow
 private:
     typedef CUIWindow inherited;
     ui_shader hShader;
+    // Shared presentation sources, never children or item icons.
+    CUIStatic m_grid{"Grid"};
+    CUIStatic m_cellFrame{"Cell frame"};
     UI_CELLS_VEC m_cells_to_draw;
 
 protected:

@@ -1,4 +1,5 @@
 #include "pch.hpp"
+#include "UITheme.h"
 #include "UICustomEdit.h"
 #include "Lines/UILines.h"
 #include "xrCore/Text/Utf8Utils.hpp"
@@ -30,6 +31,8 @@ CUICustomEdit::CUICustomEdit() : CUIStatic("CUICustomEdit")
 
 CUICustomEdit::~CUICustomEdit()
 {
+    if (m_bInputFocus && pInput)
+        ec().on_ir_release();
     xr_delete(m_editor_control);
     UI().Focus().UnregisterFocusable(this);
 }
@@ -57,6 +60,8 @@ void CUICustomEdit::Register_callbacks()
 
 void CUICustomEdit::Init(u32 max_char_count, bool number_only_mode, bool read_mode, bool fn_mode)
 {
+    if (m_bInputFocus)
+        CaptureFocus(false);
     if (read_mode)
     {
         m_editor_control->init(max_char_count, text_editor::im_read_only);
@@ -77,7 +82,7 @@ void CUICustomEdit::Init(u32 max_char_count, bool number_only_mode, bool read_mo
         {
             m_editor_control->init(max_char_count);
         }
-        m_editor_control->set_selected_mode(false);
+        m_editor_control->set_selected_mode(true);
         m_read_mode = false;
     }
 
@@ -85,6 +90,7 @@ void CUICustomEdit::Init(u32 max_char_count, bool number_only_mode, bool read_mo
     ClearText();
 
     m_bInputFocus = false;
+    UITheme::AutoBind(*this, "native_edit");
 }
 
 void CUICustomEdit::InitCustomEdit(Fvector2 pos, Fvector2 size)
@@ -93,7 +99,12 @@ void CUICustomEdit::InitCustomEdit(Fvector2 pos, Fvector2 size)
     inherited::SetWndSize(size);
 }
 
-void CUICustomEdit::SetPasswordMode(bool mode) { TextItemControl()->SetPasswordMode(mode); }
+void CUICustomEdit::SetPasswordMode(bool mode)
+{
+    TextItemControl()->SetPasswordMode(mode);
+    ec().set_password(mode);
+    m_force_update = true;
+}
 
 void CUICustomEdit::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
 {
@@ -168,117 +179,71 @@ void CUICustomEdit::Update()
 
 void CUICustomEdit::Draw()
 {
-    Fvector2 pos, out;
-    GetAbsolutePos(pos);
-    CGameFont* font = TextItemControl()->m_pFont;
-
-    if (ec().need_update() || m_force_update)
+    auto* text = TextItemControl();
+    if (!text->GetFont())
+        text->SetText(ec().str_edit());
+    auto* font = text->GetFont();
+    if (!font)
+        return inherited::Draw();
+    UIEditPaint::FontState saved(*font);
+    const bool masked = text->IsPasswordMode();
+    const float scale = UI().ClientToScreenScaledX(1.f);
+    float reserve = m_bInputFocus ? font->SizeOf_("_") : 0.f;
+    UI().ClientToScreenScaledWidth(reserve);
+    const float available = std::max(0.f, GetWidth() - reserve - std::abs(text->m_TextOffset.x));
+    if (ec().need_update() || m_force_update || m_layoutFont != font || m_layoutWidth != available ||
+        m_layoutHeight != font->CurrentHeight_() || m_layoutScale != scale || m_layoutMasked != masked)
     {
-        const float ui_width = GetWidth();
-
-        pcstr cursor_str = ec().str_before_cursor();
-
-        // Scroll left: skip whole codepoints until the tail fits in the edit box.
-        pcstr istr = cursor_str;
-        float str_length = font->SizeOf_(istr);
-        UI().ClientToScreenScaledWidth(str_length);
-        while (str_length > ui_width && *istr)
-        {
-            istr = XRay::Utf8::Next(istr);
-            str_length = font->SizeOf_(istr);
-            UI().ClientToScreenScaledWidth(str_length);
-        }
-
-        // The visible part of the full edit string starts at the same codepoint position
-        // as the scrolled prefix (istr). Use codepoint distance to avoid landing on a
-        // continuation byte if the edit buffer and the prefix buffer ever differ.
-        const size_t skipped_codepoints = XRay::Utf8::DistanceCodepoints(cursor_str, istr);
-        pcstr astr = XRay::Utf8::Advance(ec().str_edit(), skipped_codepoints);
-
-        // Guard against a misaligned start if the edit buffer ever ends with an incomplete codepoint.
-        while (*astr && XRay::Utf8::IsContinuationByte(static_cast<u8>(*astr)))
-            ++astr;
-
-        // Grow the visible substring by whole codepoints until it no longer fits.
-        const size_t max_out_bytes = sizeof(m_out_str) - 1;
-        size_t visible_bytes = 0;
-        for (pcstr p = astr; *p; p = XRay::Utf8::Next(p))
-        {
-            size_t candidate_bytes = XRay::Utf8::Next(p) - astr;
-            if (candidate_bytes > max_out_bytes)
-            {
-                candidate_bytes = max_out_bytes;
-                strncpy_s(m_out_str, sizeof(m_out_str), astr, candidate_bytes);
-                m_out_str[candidate_bytes] = '\0';
-
-                str_length = font->SizeOf_(m_out_str);
-                UI().ClientToScreenScaledWidth(str_length);
-
-                if (visible_bytes == 0 || str_length < ui_width)
-                    visible_bytes = candidate_bytes;
-                break;
-            }
-
-            strncpy_s(m_out_str, sizeof(m_out_str), astr, candidate_bytes);
-            m_out_str[candidate_bytes] = '\0';
-
-            str_length = font->SizeOf_(m_out_str);
-            UI().ClientToScreenScaledWidth(str_length);
-
-            if (str_length < ui_width)
-            {
-                visible_bytes = candidate_bytes;
-            }
-            else if (visible_bytes == 0)
-            {
-                visible_bytes = candidate_bytes;
-                break;
-            }
-            else
-            {
-                break;
-            }
-        }
-        strncpy_s(m_out_str, sizeof(m_out_str), astr, visible_bytes);
-        m_out_str[visible_bytes] = '\0';
-
-        // Defensive: the visible substring must not end in the middle of a codepoint.
-        // Use IsValid() rather than a trailing-continuation check: a completed
-        // multi-byte codepoint (e.g. Cyrillic 'т' = D1 82) legitimately ends in a
-        // continuation byte and must NOT be trimmed here.
-        while (visible_bytes > 0 && !XRay::Utf8::IsValid(m_out_str))
-        {
-            --visible_bytes;
-            m_out_str[visible_bytes] = '\0';
-        }
-
-        TextItemControl()->SetText(m_out_str);
-
-        if (TextItemControl()->IsPasswordMode())
-        {
-            const size_t sz = XRay::Utf8::LengthCodepoints(istr);
-            xr_string passText(sz, '*');
-            m_dx_cur = font->SizeOf_(passText.c_str()); // cursor_str
-        }
-        else
-            m_dx_cur = font->SizeOf_(istr); // cursor_str
-
+        m_layoutFont = font;
+        m_layoutWidth = available;
+        m_layoutHeight = font->CurrentHeight_();
+        m_layoutScale = scale;
+        m_layoutMasked = masked;
+        const auto visible = UIEditPaint::Visible(*font, ec().str_edit(), xr_strlen(ec().str_before_cursor()),
+            sizeof(m_out_str) - 1, m_layoutWidth, masked);
+        m_visibleStart = visible.start;
+        std::memcpy(m_out_str, ec().str_edit() + visible.start, visible.length);
+        m_out_str[visible.length] = '\0';
+        text->SetText(m_out_str);
+        m_dx_cur = visible.cursor;
         m_force_update = false;
     }
-
     inherited::Draw();
+}
 
-    if (m_bInputFocus) // draw cursor here
+void CUICustomEdit::DrawText()
+{
+    auto* text = TextItemControl();
+    auto* font = text->GetFont();
+    if (!font || !m_bInputFocus)
+        return inherited::DrawText();
+    text->m_wndSize = GetWndSize();
+    Frect clip;
+    GetAbsoluteRect(clip);
+    UI().PushScissor(clip);
+    const size_t bytes = xr_strlen(m_out_str);
+    float x = clip.left + text->m_TextOffset.x + text->GetIndentByAlign();
+    if (text->GetTextAlignment() != CGameFont::alLeft)
     {
-        out.x = pos.x + 0.0f + TextItemControl()->m_TextOffset.x + TextItemControl()->GetIndentByAlign();
-        out.y = pos.y + 2.0f + TextItemControl()->m_TextOffset.y + TextItemControl()->GetVIndentByAlign();
-        UI().ClientToScreenScaled(out);
-
-        out.x += m_dx_cur; // cursor_str
-
-        font->Out(out.x, out.y, "_");
+        float width = UIEditPaint::Width(*font, m_out_str, bytes, text->IsPasswordMode());
+        UI().ClientToScreenScaledWidth(width);
+        x -= text->GetTextAlignment() == CGameFont::alCenter ? width * 0.5f : width;
     }
+    const float y = clip.top + text->m_TextOffset.y + text->GetVIndentByAlign();
+    float height = font->CurrentHeight_();
+    UI().ClientToScreenScaledHeight(height);
+    m_paint.Range(*font, ec().str_edit(), m_visibleStart, bytes, ec().selection_begin(), ec().selection_end(),
+        x, y, height, GetSelectionColor(), text->IsPasswordMode());
+    inherited::DrawText();
+    Fvector2 out{x, y + 2.f};
+    UI().ClientToScreenScaled(out);
+    font->SetColor(GetCaretColor());
+    font->SetAligment(CGameFont::alLeft);
+    Fvector2 right = clip.rb;
+    UI().ClientToScreenScaled(right);
+    font->Out(std::min(out.x + m_dx_cur, right.x - font->SizeOf_("_")), out.y, "_");
     font->OnRender();
+    UI().PopScissor();
 }
 
 void CUICustomEdit::Show(bool status)
@@ -292,11 +257,9 @@ void CUICustomEdit::SetText(LPCSTR str) { ec().set_edit(str); }
 LPCSTR CUICustomEdit::GetText() const { return ec().str_edit(); }
 void CUICustomEdit::Enable(bool status)
 {
+    if (!status && m_bInputFocus)
+        CaptureFocus(false);
     inherited::Enable(status);
-    if (!status)
-    {
-        GetMessageTarget()->SendMessage(this, WINDOW_KEYBOARD_CAPTURE_LOST);
-    }
 }
 
 // =======================================================
@@ -315,7 +278,6 @@ void CUICustomEdit::press_escape()
     else
     {
         CaptureFocus(false);
-        GetParent()->SetKeyboardCapture(this, false);
         GetMessageTarget()->SendMessage(this, EDIT_TEXT_CANCEL, NULL);
     }
 }
@@ -323,7 +285,6 @@ void CUICustomEdit::press_escape()
 void CUICustomEdit::press_commit()
 {
     CaptureFocus(false);
-    GetParent()->SetKeyboardCapture(this, false);
     GetMessageTarget()->SendMessage(this, EDIT_TEXT_COMMIT, NULL);
 }
 
@@ -333,14 +294,16 @@ void CUICustomEdit::press_tab()
         return;
 
     CaptureFocus(false);
-    GetParent()->SetKeyboardCapture(this, false);
     GetMessageTarget()->SendMessage(this, EDIT_TEXT_COMMIT, NULL);
-    GetParent()->SetKeyboardCapture(m_next_focus_capturer, true);
     m_next_focus_capturer->CaptureFocus(true);
 }
 
 void CUICustomEdit::CaptureFocus(bool bCapture)
 {
+    if (bCapture == m_bInputFocus)
+        return;
+    if (bCapture && (!GetParent() || !IsEnabled() || !IsShown()))
+        return;
     if (bCapture)
     {
         GetParent()->SetKeyboardCapture(this, true);
@@ -348,8 +311,14 @@ void CUICustomEdit::CaptureFocus(bool bCapture)
     }
     else
     {
+        if (GetParent() && GetParent()->GetKeyboardCapturer() == this)
+            GetParent()->SetKeyboardCapture(this, false);
         ec().on_ir_release();
     }
 
     m_bInputFocus = bCapture;
+    if (bCapture)
+        m_paint.Prepare();
+    if (themeBinding)
+        UITheme::Update(*themeBinding);
 }

@@ -1,4 +1,7 @@
 #include "StdAfx.h"
+#include "UIThemeBridge.h"
+#include "xrUICore/Buttons/UI3tButton.h"
+#include "xrUICore/UITheme.h"
 #include "UIPdaWnd.h"
 #include "PDA.h"
 
@@ -79,30 +82,35 @@ void CUIPdaWnd::Init()
     CUIXmlInit::InitWindow(uiXml, "main", 0, this);
 
     UIMainPdaFrame = UIHelper::CreateStatic(uiXml, "background_static", this);
+    // The stock frame carries its screen texture on the first auto static.
+    auto* screen = gw::native_ui::Decoration(UIMainPdaFrame, "auto_static_0");
+    UITheme::Named(screen ? screen : UIMainPdaFrame, "pda", "background_static");
+    UITheme::Named(gw::native_ui::Decoration(UIMainPdaFrame, "auto_static_1"), "pda", "background_rule");
     // Keep the original frame coordinates for scripted tabs and the special mode shells.
-    taskHost = UIHelper::CreateStatic(uiXml, "task_host", this, false);
+    taskHost = UITheme::Named(UIHelper::CreateStatic(uiXml, "task_host", this, false), "pda", "task_host");
     if (taskHost)
         taskHost->Show(false);
 
     CUIXmlInit::InitAutoStaticGroup(uiXml, "", 0, this);
 
-    m_caption = UIHelper::CreateStatic(uiXml, "caption_static", this, false);
+    m_caption = UITheme::Named(UIHelper::CreateStatic(uiXml, "caption_static", this, false), "pda", "caption_static");
     m_caption_const = m_caption ? m_caption->GetText() : "";
 
     // Main buttons background
     CUIWindow* buttons_background = this;
-    if (UIHelper::CreateFrameLine(uiXml, "mbbackground_frame_line", UIMainPdaFrame, false))
+    if (UITheme::Named(UIHelper::CreateFrameLine(uiXml, "mbbackground_frame_line", UIMainPdaFrame, false), "pda", "mbbackground_frame_line"))
         buttons_background = UIMainPdaFrame; // SOC
 
     // Timer background
     m_clock = UIHelper::CreateStatic(uiXml, "clock_wnd", this, false);
     if (!m_clock)
     {
-        const auto timer = UIHelper::CreateFrameLine(uiXml, "timer_frame_line", UIMainPdaFrame, false);
+        const auto timer = UITheme::Named(UIHelper::CreateFrameLine(uiXml, "timer_frame_line", UIMainPdaFrame, false), "pda", "timer_frame_line");
         if (timer && timer->GetTitleText())
             m_clock = timer->GetTitleText(); // SOC
     }
 
+    UITheme::Named(m_clock, "pda", "clock_wnd");
     if (uiXml.NavigateToNode("anim_static")) // XXX: Replace with UIHelper
     {
         auto* anim_static = xr_new<CUIAnimatedStatic>();
@@ -111,7 +119,7 @@ void CUIPdaWnd::Init()
         CUIXmlInit::InitAnimatedStatic(uiXml, "anim_static", 0, anim_static);
     }
 
-    m_btn_close = UIHelper::Create3tButton(uiXml, "close_button", this, false);
+    m_btn_close = UITheme::Named(UIHelper::Create3tButton(uiXml, "close_button", this, false), "pda", "close_button");
     if (m_btn_close)
     {
         m_btn_close->SetAccelerator(kUI_BACK, false, 2);
@@ -181,10 +189,12 @@ void CUIPdaWnd::Init()
         }
     }
 
+    UITabControl->SetThemeWindow("pda");
     UINoice = xr_new<CUIStatic>("Noise");
     UINoice->SetAutoDelete(true);
     if (!CUIXmlInit::InitStatic(uiXml, "noice_static", 0, UINoice, false))
         xr_delete(UINoice);
+    UITheme::Named(UINoice, "pda", "noice_static");
 
     // XXX: dynamically determine if we need to rearrange the tabs
     if (ClearSkyMode)

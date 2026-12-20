@@ -59,6 +59,7 @@ u16 ui_actor_menu_safe_parent_id(PIItem item)
 
 void CUIActorMenu::InitInventoryMode()
 {
+    ApplyMenuTheme("inventory");
     ShowIfExist(m_pInventoryWnd, true);
     m_pLists[eInventoryBagList]->Show(true);
     m_pLists[eInventoryBeltList]->Show(true);

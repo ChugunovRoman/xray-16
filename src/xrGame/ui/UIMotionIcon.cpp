@@ -1,4 +1,7 @@
 #include "StdAfx.h"
+#include "xrUICore/ProgressBar/UIProgressShape.h"
+#include "xrUICore/ProgressBar/UIProgressBar.h"
+#include "xrUICore/UITheme.h"
 #include "UIMainIngameWnd.h"
 #include "UIMotionIcon.h"
 #include "UIXmlInit.h"
@@ -43,20 +46,26 @@ bool CUIMotionIcon::Init()
     else
     {
         CUIXmlInit::InitStatic(uiXml, "background", 0, this, false);
+        UITheme::Bind(*this, "hud", "", "motion_background");
     }
 
-    m_power_progress = UIHelper::CreateProgressBar(uiXml, "power_progress", this, false);
+    m_power_progress = UITheme::Named(
+        UIHelper::CreateProgressBar(uiXml, "power_progress", this, false), "hud", "power_progress");
 
     // Initialization order matters, we should try progress bars first!!!
-    m_luminosity_progress_bar = UIHelper::CreateProgressBar(uiXml, "luminosity_progress", this, false);
-    m_noise_progress_bar = UIHelper::CreateProgressBar(uiXml, "noise_progress", this, false);
+    m_luminosity_progress_bar = UITheme::Named(
+        UIHelper::CreateProgressBar(uiXml, "luminosity_progress", this, false), "hud", "luminosity_bar");
+    m_noise_progress_bar = UITheme::Named(
+        UIHelper::CreateProgressBar(uiXml, "noise_progress", this, false), "hud", "noise_bar");
 
     // Allow only shape or bar, not both
     if (!m_luminosity_progress_bar)
-        m_luminosity_progress_shape = UIHelper::CreateProgressShape(uiXml, "luminosity_progress", this, false);
+        m_luminosity_progress_shape = UITheme::Named(
+            UIHelper::CreateProgressShape(uiXml, "luminosity_progress", this, false), "hud", "luminosity_shape");
 
     if (!m_noise_progress_bar)
-        m_noise_progress_shape = UIHelper::CreateProgressShape(uiXml, "noise_progress", this, false);
+        m_noise_progress_shape = UITheme::Named(
+            UIHelper::CreateProgressShape(uiXml, "noise_progress", this, false), "hud", "noise_shape");
 
     const auto create_static = [&uiXml, this](pcstr ui_path, EState state)
     {

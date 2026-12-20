@@ -1,4 +1,7 @@
 #include "StdAfx.h"
+#include "UIThemeBridge.h"
+#include "xrUICore/Static/UIStatic.h"
+#include "xrUICore/UITheme.h"
 #include "UIMapWnd.h"
 #include "UIMap.h"
 #include "UIXmlInit.h"
@@ -49,6 +52,8 @@ void CUIMapWnd::init_xml_nav(CUIXml& xml, pcstr start_from, bool critical)
 
     if (m_btn_nav_parent)
     {
+        // Draw once above map layers, including translucent buttons and shadows.
+        m_btn_nav_parent->SetCustomDraw(true);
         for (u8 i = 0; i < max_btn_nav; ++i)
         {
             string128 buf;
@@ -75,6 +80,16 @@ void CUIMapWnd::init_xml_nav(CUIXml& xml, pcstr start_from, bool critical)
         m_btn_nav[btn_zoom_more]  = UIHelper::Create3tButton(xml, strconcat(temp, pth, ":zoom_in_btn"   ), m_UIMainMapHeader, false);
         m_btn_nav[btn_zoom_less]  = UIHelper::Create3tButton(xml, strconcat(temp, pth, ":zoom_out_btn"  ), m_UIMainMapHeader, false);
     }
+
+    static constexpr pcstr navNames[] = {
+        "btn_legend", "btn_up", "btn_zoom_more", "btn_left", "btn_actor", "btn_right", "btn_zoom_less",
+        "btn_down", "btn_zoom_reset"
+    };
+    static_assert(std::size(navNames) == max_btn_nav);
+    BindTheme(m_btn_nav_parent, "btn_nav_parent");
+    BindTheme(gw::native_ui::Decoration(m_btn_nav_parent, "auto_static_0"), "nav_shadow");
+    for (u8 i = 0; i < max_btn_nav; ++i)
+        BindTheme(m_btn_nav[i], navNames[i]);
 
     if (m_btn_nav[btn_legend])
         AddCallback(m_btn_nav[btn_legend], BUTTON_DOWN, CUIWndCallback::void_function(this, &CUIMapWnd::OnBtnLegend_Push));
@@ -137,6 +152,7 @@ void CUIMapWnd::init_xml_layer_switcher(CUIXml& xml, pcstr start_from, bool)
     if (m_btn_layer_surface)
     {
         Register(m_btn_layer_surface);
+        BindTheme(m_btn_layer_surface, "btn_layer_surface");
         AddCallback(
             m_btn_layer_surface, BUTTON_DOWN, CUIWndCallback::void_function(this, &CUIMapWnd::OnBtnLayerSurface_Push));
     }
@@ -144,6 +160,7 @@ void CUIMapWnd::init_xml_layer_switcher(CUIXml& xml, pcstr start_from, bool)
     if (m_btn_layer_underground)
     {
         Register(m_btn_layer_underground);
+        BindTheme(m_btn_layer_underground, "btn_layer_underground");
         AddCallback(m_btn_layer_underground, BUTTON_DOWN,
             CUIWndCallback::void_function(this, &CUIMapWnd::OnBtnLayerUnderground_Push));
     }
@@ -206,11 +223,13 @@ void CUIMapWnd::UpdateLayerSwitcherState()
     {
         m_btn_layer_surface->Show(true);
         m_btn_layer_surface->Enable(hasUndergroundMaps && m_activeLayer != EPdaMapLayer::Surface);
+        UITheme::Select(*m_btn_layer_surface, m_activeLayer == EPdaMapLayer::Surface);
     }
     if (m_btn_layer_underground)
     {
         m_btn_layer_underground->Show(hasUndergroundMaps);
         m_btn_layer_underground->Enable(hasUndergroundMaps && m_activeLayer != EPdaMapLayer::Underground);
+        UITheme::Select(*m_btn_layer_underground, m_activeLayer == EPdaMapLayer::Underground);
     }
 }
 

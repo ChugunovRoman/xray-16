@@ -1,4 +1,5 @@
 #include "pch_script.h"
+#include "xrUICore/UITheme.h"
 #include "UIItemInfo.h"
 #include "xrUICore/Static/UIStatic.h"
 #include "UIXmlInit.h"
@@ -164,6 +165,23 @@ bool CUIItemInfo::InitItemInfo(cpcstr xml_name)
     return true;
 }
 
+void CUIItemInfo::ApplyMenuTheme(pcstr context)
+{
+    m_themeContext = context;
+    UITheme::Named(UIBackground, "actor_menu", "background_frame", context);
+    UITheme::Named(UIName, "actor_menu", "static_name", context);
+    UITheme::Named(UIWeight, "actor_menu", "static_weight", context);
+    UITheme::Named(UICost, "actor_menu", "static_cost", context);
+    UITheme::Named(UITradeTip, "actor_menu", "static_no_trade", context);
+    UITheme::Named(UIDesc, "actor_menu", "descr_list", context);
+    if (UIWpnParams)
+        UIWpnParams->ApplyMenuTheme(context);
+    if (UIConditionWnd)
+        UIConditionWnd->ApplyMenuTheme(context);
+    if (UIProperties)
+        UIProperties->ApplyMenuTheme(context);
+}
+
 void CUIItemInfo::InitItemInfo(Fvector2 pos, Fvector2 size, LPCSTR xml_name)
 {
     inherited::SetWndPos(pos);
@@ -298,6 +316,8 @@ void CUIItemInfo::InitItem(CUICellItem* pCellItem, CInventoryItem* pCompareItem,
             descr = xr_new<CUIStatic>("Description");
             descr->SetTextColor(m_desc_info.uDescClr);
             descr->SetFont(m_desc_info.pDescFont);
+            if (!m_themeContext.empty())
+                UITheme::Bind(*descr, "actor_menu", m_themeContext.c_str(), "description");
             descr->SetWidth(UIDesc->GetDesiredChildWidth());
             descr->SetTextComplexMode(true);
             pInvItem->RefreshInventoryDescription();

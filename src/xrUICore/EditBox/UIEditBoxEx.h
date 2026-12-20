@@ -5,6 +5,7 @@ class CUIFrameWindow;
 
 class CUIEditBoxEx final : public CUICustomEdit
 {
+    friend struct UITheme::Parts;
 public:
     CUIEditBoxEx();
     ~CUIEditBoxEx() override;

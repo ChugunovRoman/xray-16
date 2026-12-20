@@ -59,6 +59,8 @@ private:
     bool m_level_changed_since_last_show;
 
 private:
+    xr_string m_themeContext{"pda"};
+    void BindTheme(CUIWindow* node, pcstr element) const;
     float m_map_move_step;
 
     float m_currentZoom;
@@ -242,6 +244,7 @@ protected:
 
 public:
     CUIMapWnd(UIHint* hint);
+    void SetThemeContext(pcstr context) { m_themeContext = context; }
     virtual ~CUIMapWnd();
 
     virtual bool Init(cpcstr xml_name, cpcstr start_from, bool critical = true);

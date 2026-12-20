@@ -67,6 +67,10 @@ void CUIActorMenu::InitDeadBodySearchMode()
     }
     m_partner_equipment_request_id = u16(-1);
 
+    // Live NPC exchange and partner equipment use the same controller as looting.
+    const bool exchange = m_pPartnerInvOwner && m_pPartnerInvOwner->is_alive() &&
+        !smart_cast<CBaseMonster*>(m_pPartnerInvOwner);
+    ApplyMenuTheme(m_pEquipOwner ? "equipment" : exchange ? "exchange" : "search");
     ShowIfExist(m_pSearchLootWnd, true);
     m_pLists[eSearchLootBagList]->Show(true);
     m_pLists[eSearchLootActorBagList]->Show(true);

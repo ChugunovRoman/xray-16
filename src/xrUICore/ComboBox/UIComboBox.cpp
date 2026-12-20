@@ -1,4 +1,5 @@
 #include "pch.hpp"
+#include "UITheme.h"
 #include "UIComboBox.h"
 #include "XML/UITextureMaster.h"
 #include "ScrollBar/UIScrollBar.h"
@@ -94,6 +95,7 @@ void CUIComboBox::InitComboBox(Fvector2 pos, float width)
     m_list_box.Show(true);
     m_list_frame.Show(false);
     m_list_box.SetMessageTarget(this);
+    UITheme::AutoBind(*this, "native_combo");
 }
 
 CUIListBoxItem* CUIComboBox::AddItem_(LPCSTR str, int _data)

@@ -18,6 +18,9 @@
 
 #include <sstream>
 #include <atomic>
+#include <cstring>
+#include <cstdlib>
+#include <cmath>
 
 extern ENGINE_API std::atomic<bool> g_bRendering;
 ENGINE_API Fvector2 g_current_font_scale = { 1.0f, 1.f };
@@ -152,7 +155,7 @@ static xr_vector<xr_string> split(const xr_string& s, char delim)
 //   2. Hardcoded section->texture table (old engine naming, no common pattern).
 //   3. Heuristic "ui_font_<lower(name)>_<resSuffix>" as a last resort.
 // The .dds/.ini files live in $game_textures$ alongside the old engine layout.
-static void resolve_legacy_texture(pcstr section, pcstr name, string_path& outTexture)
+static void resolve_legacy_texture(pcstr section, pcstr name, string_path& outTexture, bool report = true)
 {
     // 1. Explicit override in fonts.ltx (recommended for any new section).
     pcstr explicitTex = READ_IF_EXISTS(pSettings, r_string, section, "legacy_texture", nullptr);
@@ -182,6 +185,7 @@ static void resolve_legacy_texture(pcstr section, pcstr name, string_path& outTe
         { "ui_font_letterica16_russian",    "ui\\ui_font_letter_16_1024" },
         { "ui_font_letterica18_russian",    "ui\\ui_font_letter_18_1024" },
         { "ui_font_letter_25",              "ui\\ui_font_letter_25_1024" },
+        { "letterica22",                    "ui\\ui_font_letter_25_1024" },
         { "ui_font_letterica16",            "ui\\ui_font_letter_16_1024" },
         { "ui_font_letterica18",            "ui\\ui_font_letter_18_1024" },
         { "ui_font_letterica25",            "ui\\ui_font_letter_25_1024" },
@@ -203,7 +207,8 @@ static void resolve_legacy_texture(pcstr section, pcstr name, string_path& outTe
     XRay::Utf8::ToLowerAscii(base.data());
     base += "_1024";
     xr_strcpy(outTexture, sizeof(outTexture), base.c_str());
-    Msg("~ resolve_legacy_texture: section '%s' not in table, heuristic '%s'", section, outTexture);
+    if (report)
+        Msg("~ resolve_legacy_texture: section '%s' not in table, heuristic '%s'", section, outTexture);
 }
 
 void CGameFont::InitializeLegacy(pcstr name, pcstr shader, pcstr /*style*/, u32 size)
@@ -415,6 +420,210 @@ void CGameFont::InitializeLegacy(pcstr name, pcstr shader, pcstr /*style*/, u32 
         name, (u32)GlyphData.size(), fontHeight, totalScale);
 }
 
+static bool UseLegacyFonts()
+{
+    if (g_font_legacy)
+        return true;
+    FS_FileSet files;
+    return FS.file_list(files, _game_fonts_, FS_ListFiles, "*.ttf") == 0 &&
+        FS.file_list(files, _game_fonts_, FS_ListFiles, "*.otf") == 0;
+}
+
+static IReader* OpenFontFile(pcstr name, string_path& FullPath, bool allowDefault)
+{
+    pcstr fontPrefix = StringTable().GetCurrentFontPrefix().c_str();
+    if (!fontPrefix || !fontPrefix[0])
+    {
+        fontPrefix = StringTable().GetCurrentLanguage().c_str();
+        if (!fontPrefix || !fontPrefix[0])
+        {
+            if (allowDefault)
+                Msg("! Font prefix/language is not set, falling back to 'eng'");
+            fontPrefix = "eng";
+        }
+        else if (allowDefault)
+        {
+            Msg("! Font prefix is not set, using current language '%s'", fontPrefix);
+        }
+    }
+
+    auto try_open_font = [&](pcstr prefix, pcstr fontName, string_path& outPath) -> IReader*
+    {
+        xr_string path = prefix;
+        path += "\\";
+        path += fontName;
+        path += ".ttf";
+
+        if (path.size() >= sizeof(outPath))
+            return nullptr;
+        FS.update_path(outPath, _game_fonts_, path.c_str());
+        return FS.r_open(outPath);
+    };
+
+    // Case-insensitive fallback for POSIX file systems. Font names in fonts.ltx
+    // are lowercased before lookup (see ToLowerAscii above), but the actual TTF
+    // files on disk may use mixed case (e.g. "Graffiti1CTT.ttf"). On case-
+    // sensitive file systems the direct open then fails. Walk the font folder
+    // once and pick the entry that matches the requested path case-insensitively.
+    // FS_File::name is already stored lower-case, so the comparison is cheap.
+    auto try_open_font_ci = [&](pcstr prefix, pcstr fontName, string_path& outPath) -> IReader*
+    {
+        if (IReader* direct = try_open_font(prefix, fontName, outPath))
+            return direct;
+
+        FS_FileSet files;
+        if (FS.file_list(files, _game_fonts_, FS_ListFiles, "*.ttf") == 0)
+            return nullptr;
+
+        // file_list names are relative to $game_fonts$ and lower-case, e.g. "rus\arial.ttf".
+        xr_string wanted = xr_string(prefix) + _DELIMITER + fontName + ".ttf";
+        XRay::Utf8::ToLowerAscii(wanted.data());
+        for (const FS_File& f : files)
+        {
+            if (f.name == wanted)
+            {
+                FS.update_path(outPath, _game_fonts_, f.name.c_str());
+                if (IReader* r = FS.r_open(outPath))
+                {
+                    if (allowDefault)
+                        Msg("~ Font: case-insensitive match '%s'", f.name.c_str());
+                    return r;
+                }
+            }
+        }
+        return nullptr;
+    };
+
+    IReader* FontFile = try_open_font_ci(fontPrefix, name, FullPath);
+    if (FontFile == nullptr && xr_stricmp(fontPrefix, "eng") != 0)
+    {
+        if (allowDefault)
+            Msg("! Can't open font '%s' in prefix '%s', trying 'eng'", name, fontPrefix);
+        FontFile = try_open_font_ci("eng", name, FullPath);
+    }
+
+    if (FontFile == nullptr && allowDefault)
+    {
+        Msg("! Can't open font file %s", name);
+
+        FontFile = try_open_font_ci(fontPrefix, "default", FullPath);
+        if (FontFile == nullptr && xr_stricmp(fontPrefix, "eng") != 0)
+            FontFile = try_open_font_ci("eng", "default", FullPath);
+    }
+    return FontFile;
+}
+
+bool CGameFont::ReadInterval(pcstr section, float& x, float& y)
+{
+    pcstr value = READ_IF_EXISTS(pSettings, r_string, section, "interval", nullptr);
+    if (!value)
+        return false;
+    char* end = nullptr;
+    x = std::strtof(value, &end);
+    if (end == value || !std::isfinite(x))
+        return false;
+    end += std::strspn(end, " \t");
+    if (*end != ',')
+        return false;
+    value = end + 1;
+    y = std::strtof(value, &end);
+    return end != value && std::isfinite(y) && !end[std::strspn(end, " \t")];
+}
+
+// Reject a row before moving the cursor or recording a glyph outside the atlas.
+static bool FitsFontRow(u32 top, u32 height, u32 nextHeight, bool wrap)
+{
+    if (top > TextureDimension || nextHeight > TextureDimension - top)
+        return false;
+    const u32 room = TextureDimension - top - nextHeight;
+    return !wrap || (room >= 5 && height <= room - 5);
+}
+
+// Empty LTX values can be null even when line_exist is true. Do not pass
+// them to the mandatory reads in CGameFont, or to the fixed-size bool reader.
+static bool ValidFontSettings(pcstr section)
+{
+    float x, y;
+    if (pSettings->line_exist(section, "interval") && !CGameFont::ReadInterval(section, x, y))
+        return false;
+    for (pcstr key : { "name", "style", "shader", "legacy_texture" })
+    {
+        if (!pSettings->line_exist(section, key))
+            continue;
+        pcstr value = pSettings->r_string(section, key);
+        if (!value || !*value || xr_strlen(value) > 200)
+            return false;
+    }
+    for (pcstr key : { "use_ui_text_scale", "opentype", "res_depend", "dpi_depend" })
+    {
+        if (!pSettings->line_exist(section, key))
+            continue;
+        pcstr value = pSettings->r_string(section, key);
+        if (!value || !*value || xr_strlen(value) > 5)
+            return false;
+    }
+    for (pcstr key : { "letter_spacing", "line_spacing", "fit_aspect", "size_scale", "size" })
+    {
+        if (!pSettings->line_exist(section, key))
+            continue;
+        pcstr value = pSettings->r_string(section, key);
+        if (!value || !*value)
+            return false;
+        char* end = nullptr;
+        const float number = std::strtof(value, &end);
+        if (*end || !std::isfinite(number))
+            return false;
+        if (!xr_strcmp(key, "size") && (std::strspn(value, "0123456789") != xr_strlen(value) ||
+            number < 1.f || number > TextureDimension))
+            return false;
+        if (!xr_strcmp(key, "size_scale") && number <= 0.f)
+            return false;
+    }
+    const u32 size = READ_IF_EXISTS(pSettings, r_u32, section, "size", 14);
+    const float scale = READ_IF_EXISTS(pSettings, r_float, section, "size_scale", 1.f);
+    return size < TextureDimension && size * scale < TextureDimension;
+}
+
+// Check a lazy UI font without constructing a renderer, registering a font or
+// invoking the mandatory-font assertion path. A missing face is not a match
+// just because the renderer could substitute the default font.
+bool CGameFont::CanLoadSection(pcstr section)
+{
+    // The atlas name is "$user$" + section in a string128.
+    if (!pSettings || !section || !*section || xr_strlen(section) + sizeof("$user$") > sizeof(string128) ||
+        !pSettings->section_exist(section) || !ValidFontSettings(section))
+        return false;
+    pcstr shader = READ_IF_EXISTS(pSettings, r_string, section, "shader", nullptr);
+    pcstr name = READ_IF_EXISTS(pSettings, r_string, section, "name", nullptr);
+    if (!name || !*name)
+        name = section;
+    if (!shader || std::strpbrk(name, "\\/:") || !xr_strcmp(name, ".."))
+        return false;
+    xr_string faceName(name);
+    XRay::Utf8::ToLowerAscii(faceName.data());
+    if (UseLegacyFonts())
+    {
+        string_path texture, path;
+        resolve_legacy_texture(section, faceName.c_str(), texture, false);
+        return FS.exist(path, "$game_textures$", texture, ".ini") &&
+            FS.exist(path, "$game_textures$", texture, ".dds");
+    }
+
+    if (!bFreetypeInitialized || !FreetypeLib)
+        return false;
+    string_path path{};
+    IReader* file = OpenFontFile(faceName.c_str(), path, false);
+    if (!file)
+        return false;
+    FT_Face face = nullptr;
+    const bool valid = FT_New_Memory_Face(FreetypeLib, reinterpret_cast<const FT_Byte*>(file->pointer()),
+        file->length(), 0, &face) == 0;
+    if (valid)
+        FT_Done_Face(face);
+    FS.r_close(file);
+    return valid;
+}
+
 void CGameFont::Initialize2(pcstr name, pcstr shader, pcstr style, u32 size)
 {
     // Font renderer selection:
@@ -424,20 +633,9 @@ void CGameFont::Initialize2(pcstr name, pcstr shader, pcstr style, u32 size)
     // The legacy path converts CP1251-keyed metrics into the UTF-8 GlyphData map
     // and reuses the same UTF-8 renderer (dxFontRender::OnRender) — the old
     // texture-based rendering code (ImprintChar/TCMap) is never restored.
-    const bool forceLegacy = g_font_legacy;
-    bool noTtf = false;
-    if (!forceLegacy)
+    if (UseLegacyFonts())
     {
-        FS_FileSet ttfFiles;
-        const size_t ttfCount = FS.file_list(ttfFiles, _game_fonts_, FS_ListFiles, "*.ttf");
-        FS_FileSet otfFiles;
-        const size_t otfCount = FS.file_list(otfFiles, _game_fonts_, FS_ListFiles, "*.otf");
-        noTtf = (ttfCount == 0 && otfCount == 0);
-    }
-
-    if (forceLegacy || noTtf)
-    {
-        if (forceLegacy)
+        if (g_font_legacy)
             Msg("~ r_font_legacy = 1, using legacy bitmap font for '%s'", name);
         else
             Msg("~ No TTF/OTF fonts in $game_fonts$, using legacy bitmap font for '%s'", name);
@@ -529,83 +727,9 @@ void CGameFont::Initialize2(pcstr name, pcstr shader, pcstr style, u32 size)
     if (fHeight < 1.0f)
         fHeight = float(size);
 
-    pcstr fontPrefix = StringTable().GetCurrentFontPrefix().c_str();
-    if (!fontPrefix || !fontPrefix[0])
-    {
-        fontPrefix = StringTable().GetCurrentLanguage().c_str();
-        if (!fontPrefix || !fontPrefix[0])
-        {
-            Msg("! Font prefix/language is not set, falling back to 'eng'");
-            fontPrefix = "eng";
-        }
-        else
-        {
-            Msg("! Font prefix is not set, using current language '%s'", fontPrefix);
-        }
-    }
-
-    auto try_open_font = [&](pcstr prefix, pcstr fontName, string_path& outPath) -> IReader*
-    {
-        xr_string path = prefix;
-        path += "\\";
-        path += fontName;
-        path += ".ttf";
-
-        FS.update_path(outPath, _game_fonts_, path.c_str());
-        return FS.r_open(outPath);
-    };
-
-    // Case-insensitive fallback for POSIX file systems. Font names in fonts.ltx
-    // are lowercased before lookup (see ToLowerAscii above), but the actual TTF
-    // files on disk may use mixed case (e.g. "Graffiti1CTT.ttf"). On case-
-    // sensitive file systems the direct open then fails. Walk the font folder
-    // once and pick the entry that matches the requested path case-insensitively.
-    // FS_File::name is already stored lower-case, so the comparison is cheap.
-    auto try_open_font_ci = [&](pcstr prefix, pcstr fontName, string_path& outPath) -> IReader*
-    {
-        if (IReader* direct = try_open_font(prefix, fontName, outPath))
-            return direct;
-
-        FS_FileSet files;
-        if (FS.file_list(files, _game_fonts_, FS_ListFiles, "*.ttf") == 0)
-            return nullptr;
-
-        // file_list names are relative to $game_fonts$ and lower-case, e.g. "rus\arial.ttf".
-        xr_string wanted = xr_string(prefix) + _DELIMITER + fontName + ".ttf";
-        XRay::Utf8::ToLowerAscii(wanted.data());
-        for (const FS_File& f : files)
-        {
-            if (f.name == wanted)
-            {
-                FS.update_path(outPath, _game_fonts_, f.name.c_str());
-                if (IReader* r = FS.r_open(outPath))
-                {
-                    Msg("~ Font: case-insensitive match '%s'", f.name.c_str());
-                    return r;
-                }
-            }
-        }
-        return nullptr;
-    };
-
     string_path FullPath{};
-    IReader* FontFile = try_open_font_ci(fontPrefix, name, FullPath);
-    if (FontFile == nullptr && xr_stricmp(fontPrefix, "eng") != 0)
-    {
-        Msg("! Can't open font '%s' in prefix '%s', trying 'eng'", name, fontPrefix);
-        FontFile = try_open_font_ci("eng", name, FullPath);
-    }
-
-    if (FontFile == nullptr)
-    {
-        Msg("! Can't open font file %s", name);
-
-        FontFile = try_open_font_ci(fontPrefix, "default", FullPath);
-        if (FontFile == nullptr && xr_stricmp(fontPrefix, "eng") != 0)
-            FontFile = try_open_font_ci("eng", "default", FullPath);
-
-        R_ASSERT3(FontFile != nullptr, "Can't find default font for prefix: %s", fontPrefix);
-    }
+    IReader* FontFile = OpenFontFile(name, FullPath, true);
+    R_ASSERT3(FontFile != nullptr, "Can't find font or default font", name);
 
     FT_Error FTError = FT_New_Memory_Face(FreetypeLib, (FT_Byte*)FontFile->pointer(), FontFile->length(), 0, &OurFont);
     R_ASSERT3(FTError == 0, "FT_New_Memory_Face returned error", FullPath);
@@ -644,9 +768,13 @@ void CGameFont::Initialize2(pcstr name, pcstr shader, pcstr style, u32 size)
     if (FontSizeInPixels < 1.0f)
         FontSizeInPixels = float(size);
 
+    if (!std::isfinite(FontSizeInPixels) || FontSizeInPixels > TextureDimension)
+        FontSizeInPixels = float(TextureDimension);
     u32 CurrentRowHeight = (u32)FontSizeInPixels;
+    bool atlasFull = false;
 
-    auto CopyGlyphImageToAtlas = [this, &FontBitmap, &TargetX, &TargetX2, &TargetY, &TargetY2, &CurrentRowHeight, FontSizeInPixels](FT_Bitmap& GlyphBitmap)
+    auto CopyGlyphImageToAtlas = [this, &FontBitmap, &TargetX, &TargetX2, &TargetY, &TargetY2, &CurrentRowHeight,
+        &atlasFull, FontSizeInPixels](FT_Bitmap& GlyphBitmap)
     {
         const u32 glyphWidth = GlyphBitmap.width;
         const u32 glyphRows = GlyphBitmap.rows;
@@ -654,10 +782,15 @@ void CGameFont::Initialize2(pcstr name, pcstr shader, pcstr style, u32 size)
         if (glyphWidth > TextureDimension || glyphRows > TextureDimension)
         {
             Msg("! Glyph too large: %dx%d, skipping", glyphWidth, glyphRows);
-            return;
+            return false;
         }
 
         TargetX2 = TargetX + glyphWidth;
+        if (!FitsFontRow(TargetY, CurrentRowHeight, std::max((u32)FontSizeInPixels, glyphRows), TargetX2 > TextureDimension))
+        {
+            atlasFull = true;
+            return false;
+        }
         if (TargetX2 > TextureDimension)
         {
             TargetX = 0;
@@ -754,6 +887,7 @@ void CGameFont::Initialize2(pcstr name, pcstr shader, pcstr style, u32 size)
         }
 
         TargetY = TargetYSaved;
+        return true;
     };
 
     u32 index = 0;
@@ -795,7 +929,8 @@ void CGameFont::Initialize2(pcstr name, pcstr shader, pcstr style, u32 size)
         FT_GlyphSlot Glyph = OurFont->glyph;
         FT_Glyph_Metrics& GlyphMetrics = Glyph->metrics;
 
-        CopyGlyphImageToAtlas(Glyph->bitmap);
+        if (!CopyGlyphImageToAtlas(Glyph->bitmap))
+            return;
 
         RECT region;
         region.left = TargetX;
@@ -823,6 +958,11 @@ void CGameFont::Initialize2(pcstr name, pcstr shader, pcstr style, u32 size)
     while (index != 0)
     {
         LoadGlyph(index, charCode);
+        if (atlasFull)
+        {
+            Msg("! Font atlas full for '%s', remaining glyphs skipped", name);
+            break;
+        }
         charCode = FT_Get_Next_Char(OurFont, charCode, &index);
     }
 

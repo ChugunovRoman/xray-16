@@ -6,6 +6,8 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "xrUICore/Static/UIStatic.h"
+#include "xrUICore/UITheme.h"
 #include "UIRankFaction.h"
 
 #include "UIXmlInit.h"
@@ -85,14 +87,14 @@ void CUIRankFaction::init_from_xml(CUIXml& xml)
 {
     CUIXmlInit::InitWindow(xml, "fraction_stand_wnd", 0, this);
 
-    m_sn = UIHelper::CreateStatic(xml, "serial_number", this);
-    m_name = UIHelper::CreateStatic(xml, "name", this);
+    m_sn = UITheme::Named(UIHelper::CreateStatic(xml, "serial_number", this), "pda_ranking", "serial_number", "faction");
+    m_name = UITheme::Named(UIHelper::CreateStatic(xml, "name", this), "pda_ranking", "name", "faction");
     m_icon = UIHelper::CreateStatic(xml, "icon", this);
     m_icon_over = UIHelper::CreateStatic(xml, "icon_over", this);
-    m_location_static = UIHelper::CreateStatic(xml, "location_static", this);
-    m_location_value = UIHelper::CreateStatic(xml, "location_value", this);
-    m_power_static = UIHelper::CreateStatic(xml, "power_static", this);
-    m_power_value = UIHelper::CreateStatic(xml, "power_value", this);
+    m_location_static = UITheme::Named(UIHelper::CreateStatic(xml, "location_static", this), "pda_ranking", "location_static", "faction");
+    m_location_value = UITheme::Named(UIHelper::CreateStatic(xml, "location_value", this), "pda_ranking", "location_value", "faction");
+    m_power_static = UITheme::Named(UIHelper::CreateStatic(xml, "power_static", this), "pda_ranking", "power_static", "faction");
+    m_power_value = UITheme::Named(UIHelper::CreateStatic(xml, "power_value", this), "pda_ranking", "power_value", "faction");
 
     m_relation_minus = UIHelper::CreateProgressBar(xml, "relation_minus", this);
     m_relation_center_minus = UIHelper::CreateProgressBar(xml, "relation_center_minus", this);

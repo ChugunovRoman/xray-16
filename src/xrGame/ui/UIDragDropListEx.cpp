@@ -1,4 +1,6 @@
 #include "StdAfx.h"
+#include "xrUICore/ProgressBar/UIProgressBar.h"
+#include "xrUICore/UITheme.h"
 #include "UIDragDropListEx.h"
 #include "xrUICore/ScrollBar/UIScrollBar.h"
 #include "Common/object_broker.h"
@@ -447,6 +449,21 @@ void CUIDragDropListEx::Compact()
             continue; // destroyed during a walk
         SetItem(itm);
     }
+}
+
+void CUIDragDropListEx::SetThemeContext(pcstr context)
+{
+    if (m_themeContext == context)
+        return; // the search bag can alias the inventory bag
+    m_themeContext = context;
+    UITheme::Named(&m_container->m_grid, "actor_menu", "grid", context);
+    UITheme::Named(&m_container->m_cellFrame, "actor_menu", "cell_frame", context);
+    UITheme::Named(m_vScrollBar, "actor_menu", "grid_scroll", context);
+    UITheme::Named(m_highlighter, "actor_menu", "slot_highlight", context);
+    UITheme::Named(m_condition_indicator, "actor_menu", "slot_condition", context);
+    for (auto* child : m_container->GetChildWndList())
+        if (auto* item = smart_cast<CUICellItem*>(child))
+            item->ApplyOwnerTheme();
 }
 
 void CUIDragDropListEx::Draw()
@@ -1107,6 +1124,39 @@ Ivector2 CUICellContainer::PickCell(const Fvector2& abs_pos)
     return res;
 }
 
+namespace
+{
+// Keep the stock four-state atlas for marks, selection and compatible equipment.
+// An optional replacement is one tile, possibly a subrect in a larger atlas.
+struct InventoryTile
+{
+    ui_shader* shader{};
+    Frect uv{};
+    u32 color{};
+
+    InventoryTile(const UITheme::Visual& visual, u32 base) : color(visual.Color(base))
+    {
+        if (!visual.image)
+            return;
+        auto& image = *visual.image;
+        auto& source = image.GetShader();
+        if (!source || !source->inited() || source->BaseTexturePending())
+            return;
+        Fvector2 size{};
+        source->GetBaseTextureResolution(size);
+        if (size.x <= 0 || size.y <= 0)
+            return;
+        const auto& rect = image.GetTextureRect();
+        // Raw DDS files have no atlas rect until CUIStaticItem::RenderInternal.
+        if (rect.width() <= 0 || rect.height() <= 0)
+            uv.set(0.f, 0.f, 1.f, 1.f);
+        else
+            uv.set(rect.left / size.x, rect.top / size.y, rect.right / size.x, rect.bottom / size.y);
+        shader = &source;
+    }
+};
+} // namespace
+
 void CUICellContainer::Draw()
 {
     Frect clientArea;
@@ -1177,55 +1227,71 @@ void CUICellContainer::Draw()
         }
     }
 
-    GEnv.UIRender->StartPrimitive(max_prim_cnt, IUIRender::ptTriList, UI().m_currentPointType);
-
-    //	u32 cell_i = 0;
-    for (int x = 0; x <= tgt_cells.width(); ++x)
-    {
-        for (int y = 0; y <= tgt_cells.height(); ++y /*, ++cell_i*/)
-        {
-            Fvector2 rect_offset;
-            rect_offset.set((drawLT.x + f_len.x * x + sp_len.x * x), (drawLT.y + f_len.y * y + sp_len.y * y));
-
-            Ivector2 cpos;
-            cpos.set(x, y);
-            cpos.add(TopVisibleCell());
-            CUICell& ui_cell = GetCellAt(cpos);
-
-            u8 select_mode = 0;
-            if (!ui_cell.Empty())
-            {
-                if (ui_cell.m_item->m_cur_mark)
-                    select_mode = 2;
-                else if (ui_cell.m_item->m_selected)
-                    select_mode = 1;
-                else if (ui_cell.m_item->m_select_armament)
-                    select_mode = 3;
-                else if (ui_cell.m_item->m_select_equipped && g_inv_highlight_equipped)
-                    select_mode = 2;
-            }
-
-            Fvector2 tp;
-            GetTexUVLT(tp, tgt_cells.x1 + x, tgt_cells.y1 + y, select_mode);
-
-            // for (u32 k=0; k<6; ++k,++pv)
-            for (u32 k = 0; k < 6; ++k)
-            {
-                const Fvector2& p = pts[k];
-                const Fvector2& uv = uvs[k];
-                // pv->set			(iFloor(drawLT.x + p.x*(f_len.x) + f_len.x*x)-0.5f,
-                //				 iFloor(drawLT.y + p.y*(f_len.y) + f_len.y*y)-0.5f,
-                //				 0xFFFFFFFF,tp.x+uv.x,tp.y+uv.y);
-                GEnv.UIRender->PushPoint(iFloor(rect_offset.x + p.x * (f_len.x)) - 0.5f,
-                    iFloor(rect_offset.y + p.y * (f_len.y)) - 0.5f, 0, m_pParentDragDropList->back_color, tp.x + uv.x,
-                    tp.y + uv.y);
-            } // for k
-        } // for y
-    } // for x
+    const u32 base = m_pParentDragDropList->back_color;
+    const auto frameView = UITheme::View(m_cellFrame.themeBinding);
+    const InventoryTile grid(UITheme::View(m_grid.themeBinding), base);
+    const InventoryTile frame(frameView, base);
+    const bool frameOverride = frame.shader || (frameView.paint &&
+        (frameView.paint->fields & (UITheme::RGB | UITheme::Alpha)));
     UI().PushScissor(clientArea);
+    // One batch by default. Only extra textures introduce additional passes.
+    const auto drawBatch = [&](ui_shader* batch)
+    {
+        if (!batch)
+            return;
+        GEnv.UIRender->StartPrimitive(max_prim_cnt, IUIRender::ptTriList, UI().m_currentPointType);
+        for (int x = 0; x <= tgt_cells.width(); ++x)
+        {
+            for (int y = 0; y <= tgt_cells.height(); ++y /*, ++cell_i*/)
+            {
+                Fvector2 rect_offset;
+                rect_offset.set((drawLT.x + f_len.x * x + sp_len.x * x), (drawLT.y + f_len.y * y + sp_len.y * y));
 
-    GEnv.UIRender->SetShader(*hShader);
-    GEnv.UIRender->FlushPrimitive();
+                Ivector2 cpos;
+                cpos.set(x, y);
+                cpos.add(TopVisibleCell());
+                CUICell& ui_cell = GetCellAt(cpos);
+
+                u8 select_mode = 0;
+                if (!ui_cell.Empty())
+                {
+                    if (ui_cell.m_item->m_cur_mark)
+                        select_mode = 2;
+                    else if (ui_cell.m_item->m_selected)
+                        select_mode = 1;
+                    else if (ui_cell.m_item->m_select_armament)
+                        select_mode = 3;
+                    else if (ui_cell.m_item->m_select_equipped && g_inv_highlight_equipped)
+                        select_mode = 2;
+                }
+
+                const auto& tile = !ui_cell.Empty() && frameOverride ? frame : grid;
+                auto* shader = !select_mode && tile.shader ? tile.shader : &hShader;
+                if (shader != batch)
+                    continue;
+
+                Fvector2 tp;
+                GetTexUVLT(tp, tgt_cells.x1 + x, tgt_cells.y1 + y, select_mode);
+                const u32 color = select_mode ? base : tile.color;
+                const bool custom = shader != &hShader;
+                for (u32 k = 0; k < 6; ++k)
+                {
+                    const Fvector2& p = pts[k];
+                    const Fvector2& uv = uvs[k];
+                    const float u = custom ? tile.uv.left + p.x * tile.uv.width() : tp.x + uv.x;
+                    const float v = custom ? tile.uv.top + p.y * tile.uv.height() : tp.y + uv.y;
+                    GEnv.UIRender->PushPoint(iFloor(rect_offset.x + p.x * (f_len.x)) - 0.5f,
+                        iFloor(rect_offset.y + p.y * (f_len.y)) - 0.5f, 0, color, u, v);
+                } // for k
+            } // for y
+        } // for x
+        GEnv.UIRender->SetShader(**batch);
+        GEnv.UIRender->FlushPrimitive();
+    };
+    drawBatch(&hShader);
+    drawBatch(grid.shader);
+    if (frame.shader != grid.shader)
+        drawBatch(frame.shader);
 
     // draw shown items in range
     if (m_cells_to_draw.size())

@@ -79,6 +79,10 @@ public:
     bool need_update() const { return m_need_update; }
     pcstr str_edit() const { return m_edit_str; }
     pcstr str_before_cursor() const { return m_buf0; }
+    // str_mark can include the overwrite cursor. Expose only the selected bytes.
+    void set_password(bool value) { m_password = value; }
+    size_t selection_begin() const { return m_p1; }
+    size_t selection_end() const { return m_p2; }
     pcstr str_before_mark() const { return m_buf1; }
     pcstr str_mark() const { return m_buf2; }
     pcstr str_after_mark() const { return m_buf3; }
@@ -164,6 +168,7 @@ private:
     bool m_hold_mode;
     bool m_insert_mode;
     bool m_repeat_mode;
+    bool m_password{};
     bool m_mark;
     bool m_cursor_view;
     bool m_need_update;

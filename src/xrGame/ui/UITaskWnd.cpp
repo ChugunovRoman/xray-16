@@ -1,4 +1,7 @@
 #include "StdAfx.h"
+#include "UIThemeBridge.h"
+#include "xrUICore/Windows/UIFrameWindow.h"
+#include "xrUICore/UITheme.h"
 #include "UITaskWnd.h"
 #include "UIMapWnd.h"
 #include "UIMapFilters.h"
@@ -35,22 +38,22 @@ bool CUITaskWnd::Init()
 
     CUIXmlInit::InitWindow(xml, "main_wnd", 0, this);
 
-    std::ignore = UIHelper::CreateFrameWindow(xml, "background", this, false);
-    std::ignore = UIHelper::CreateFrameLine(xml, "background", this, false);
+    UITheme::Named(UIHelper::CreateFrameWindow(xml, "background", this, false), "pda_tasks", "background");
+    UITheme::Named(UIHelper::CreateFrameLine(xml, "background", this, false), "pda_tasks", "background_line");
 
-    std::ignore = UIHelper::CreateFrameLine(xml, "task_split", this, false);
+    UITheme::Named(UIHelper::CreateFrameLine(xml, "task_split", this, false), "pda_tasks", "task_split");
 
     m_pMapWnd = xr_new<CUIMapWnd>(hint_wnd);
     m_pMapWnd->SetAutoDelete(false);
     m_pMapWnd->Init(PDA_TASK_XML, "map_wnd");
     AttachChild(m_pMapWnd);
 
-    if (auto* shade = UIHelper::CreateStatic(xml, "top_shade", this, false))
+    if (auto* shade = UITheme::Named(UIHelper::CreateStatic(xml, "top_shade", this, false), "pda_tasks", "top_shade"))
     {
         fullscreenMap = true;
         shade->Enable(false);
-        UIHelper::CreateStatic(xml, "bottom_shade", this)->Enable(false);
-        UIHelper::CreateStatic(xml, "keys", this)->Enable(false);
+        UITheme::Named(UIHelper::CreateStatic(xml, "bottom_shade", this), "pda_tasks", "bottom_shade")->Enable(false);
+        UITheme::Named(UIHelper::CreateStatic(xml, "keys", this), "pda_tasks", "keys")->Enable(false);
     }
 
     m_filters = xr_new<CUIMapFilters>();
@@ -63,8 +66,8 @@ bool CUITaskWnd::Init()
         m_pMapWnd->SetSpotFilters(m_filters);
     }
 
-    m_center_background = UIHelper::CreateStatic(xml, "center_background", this);
-    std::ignore = UIHelper::CreateStatic(xml, "line_devider", this, false);
+    m_center_background = UITheme::Named(UIHelper::CreateStatic(xml, "center_background", this), "pda_tasks", "center_background");
+    UITheme::Named(UIHelper::CreateStatic(xml, "line_devider", this, false), "pda_tasks", "line_devider");
 
     m_pStoryLineTaskItem = xr_new<CUITaskItem>();
     m_pStoryLineTaskItem->Init(xml, "storyline_task_item");
@@ -83,7 +86,7 @@ bool CUITaskWnd::Init()
         AddCallback(m_pSecondaryTaskItem, WINDOW_LBUTTON_DB_CLICK, CUIWndCallback::void_function(this, &CUITaskWnd::OnTask2DbClicked));
     }
 
-    m_btn_focus2 = UIHelper::Create3tButton(xml, "btn_task_focus2", this, false);
+    m_btn_focus2 = UITheme::Named(UIHelper::Create3tButton(xml, "btn_task_focus2", this, false), "pda_tasks", "btn_task_focus2");
     if (m_btn_focus2)
     {
         Register(m_btn_focus2);
@@ -91,20 +94,21 @@ bool CUITaskWnd::Init()
         //m_btn_focus2->set_hint_wnd(hint_wnd);
     }
 
-    auto* btnTaskListWnd = UIHelper::Create3tButton(xml, "btn_second_task", this);
+    auto* btnTaskListWnd = UITheme::Named(UIHelper::Create3tButton(xml, "btn_second_task", this), "pda_tasks", "btn_second_task");
+    UITheme::Named(gw::native_ui::Decoration(btnTaskListWnd, "auto_static_0"), "pda_tasks", "task_arrow");
     AddCallback(btnTaskListWnd, BUTTON_CLICKED, CUIWndCallback::void_function(this, &CUITaskWnd::OnShowTaskListWnd));
     btnTaskListWnd->SetAccelerator(kSCORES, false, 2);
     btnTaskListWnd->SetAccelerator(kUI_ACTION_1, false, 3);
 
     // Attach above the full-width list button so the focus click stays independent.
-    m_btn_focus = UIHelper::Create3tButton(xml, "btn_task_focus", this, false);
+    m_btn_focus = UITheme::Named(UIHelper::Create3tButton(xml, "btn_task_focus", this, false), "pda_tasks", "btn_task_focus");
     if (m_btn_focus)
     {
         Register(m_btn_focus);
         AddCallback(m_btn_focus, BUTTON_DOWN, CUIWndCallback::void_function(this, &CUITaskWnd::OnTask1DbClicked));
     }
 
-    m_second_task_index = UIHelper::CreateStatic(xml, "second_task_index", this, false);
+    m_second_task_index = UITheme::Named(UIHelper::CreateStatic(xml, "second_task_index", this, false), "pda_tasks", "second_task_index");
 
     m_task_wnd = xr_new<UITaskListWnd>();
     m_task_wnd->SetAutoDelete(true);
@@ -484,6 +488,7 @@ void CUITaskItem::Init(CUIXml& uiXml, LPCSTR path)
     init("t_icon", false);
     init("t_icon_over", false);
     init("t_caption");
+    UITheme::Bind(*m_info["t_caption"], "pda_tasks", path, "t_caption");
     m_mergedList = uiXml.ReadAttribInt(path, 0, "merged_list", 0) != 0;
     if (m_mergedList)
         m_info["t_caption"]->SetEllipsis(true);

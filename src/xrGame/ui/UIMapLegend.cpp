@@ -6,6 +6,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "xrUICore/UITheme.h"
 #include "UIMapLegend.h"
 
 #include "xrUICore/XML/xrUIXmlParser.h"
@@ -34,13 +35,14 @@ void UIMapLegend::init_from_xml(CUIXml& xml, LPCSTR path)
     XML_NODE tmpl_root = xml.NavigateToNode(path, 0);
     xml.SetLocalRoot(tmpl_root);
 
-    m_background = UIHelper::CreateFrameWindow(xml, "background_frame", this);
-    m_caption = UIHelper::CreateStatic(xml, "t_caption", this);
-    m_btn_close = UIHelper::Create3tButton(xml, "btn_close", this);
+    m_background = UITheme::Named(UIHelper::CreateFrameWindow(xml, "background_frame", this), "map", "legend_frame", "pda");
+    m_caption = UITheme::Named(UIHelper::CreateStatic(xml, "t_caption", this), "map", "legend_caption", "pda");
+    m_btn_close = UITheme::Named(UIHelper::Create3tButton(xml, "btn_close", this), "map", "legend_close", "pda");
 
     m_list = xr_new<CUIScrollView>();
     AttachChild(m_list);
     CUIXmlInit::InitScrollView(xml, "legend_list", 0, m_list);
+    UITheme::Bind(*m_list, "map", "pda", "legend_list");
 
     UIMapLegendItem* list_item = NULL;
 
@@ -116,7 +118,7 @@ void UIMapLegendItem::init_from_xml(CUIXml& xml, int index)
         m_image[3] = UIHelper::CreateStatic(xml, "image_3", this);
     }
 
-    m_text = UIHelper::CreateStatic(xml, "text_static", this);
+    m_text = UITheme::Named(UIHelper::CreateStatic(xml, "text_static", this), "map", "legend_text", "pda");
     m_text->AdjustHeightToText();
 
     float h = m_text->GetWndPos().y + m_text->GetHeight();

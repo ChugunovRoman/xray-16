@@ -1,4 +1,5 @@
 #include "pch.hpp"
+#include "UITheme.h"
 #include "UIProgressBar.h"
 
 #include "xrEngine/editor_helper.h"
@@ -20,14 +21,53 @@ void CUIProgressBar::InitProgressBar(Fvector2 pos, Fvector2 size, EOrientMode mo
     UpdateProgressBar();
 }
 
+float CUIProgressBar::Fraction() const
+{
+    if (m_MaxPos <= m_MinPos)
+        return 0.f;
+    float value = (m_ProgressPos.x - m_MinPos) / (m_MaxPos - m_MinPos);
+    clamp(value, 0.f, 1.f);
+    return value;
+}
+
+u32 CUIProgressBar::FillColor(u32 base) const
+{
+    using namespace UITheme;
+    // The longer segment of a comparison always keeps its own semantic color.
+    if (m_comparison != Comparison::None)
+    {
+        const Part part = m_comparison == Comparison::Lower ? Less : More;
+        return m_allowThemeColors ? Style(themeBinding, part).Color(m_comparisonColor) : m_comparisonColor;
+    }
+    if (!m_allowThemeColors || !themeBinding)
+        return base;
+
+    const auto& fill = Style(themeBinding, Fill);
+    const auto& low = Style(themeBinding, Minimum);
+    const auto& mid = Style(themeBinding, Middle);
+    const auto& high = Style(themeBinding, Maximum);
+    constexpr u8 colorFields = RGB | Alpha;
+    if (!((low.fields | mid.fields | high.fields) & colorFields))
+        return fill.Color(base);
+
+    const Fcolor first = low.Color(fill.Color(m_bUseColor ? m_minColor.get() : base));
+    const Fcolor last = high.Color(fill.Color(m_bUseColor ? m_maxColor.get() : base));
+    Fcolor color;
+    if (mid.fields & colorFields || m_bUseMiddleColor)
+    {
+        Fcolor center;
+        center.lerp(first, last, 0.5f);
+        const Fcolor middle = mid.Color(m_bUseColor && m_bUseMiddleColor ? fill.Color(m_middleColor.get()) : center.get());
+        color.lerp(first, middle, last, Fraction());
+    }
+    else
+        color.lerp(first, last, Fraction());
+    return color.get();
+}
+
 void CUIProgressBar::UpdateProgressBar()
 {
-    if (fsimilar(m_MaxPos, m_MinPos))
-        m_MaxPos += EPS;
-
-    float progressbar_unit = 1 / (m_MaxPos - m_MinPos);
-
-    float fCurrentLength = m_ProgressPos.x * progressbar_unit;
+    const float fCurrentLength = Fraction();
 
     switch (m_orient_mode)
     {
@@ -81,8 +121,8 @@ void CUIProgressBar::Update()
     inherited::Update();
     if (!fsimilar(m_ProgressPos.x, m_ProgressPos.y))
     {
-        if (fsimilar(m_MaxPos, m_MinPos))
-            m_MaxPos += EPS; // hack ^(
+        if (m_MaxPos <= m_MinPos)
+            return;
         float _diff = m_ProgressPos.y - m_ProgressPos.x;
 
         float _length = (m_MaxPos - m_MinPos);
@@ -113,18 +153,18 @@ void CUIProgressBar::Draw()
     {
     case om_horz: progress_rect.set(0, 0, m_CurrentLength, GetHeight()); break;
     case om_vert: progress_rect.set(0, GetHeight() - m_CurrentLength, GetWidth(), GetHeight()); break;
-    case om_back: progress_rect.set(GetWidth() - m_CurrentLength * 1.01f, 0, GetWidth(), GetHeight()); break;
+    case om_back: progress_rect.set(GetWidth() - m_CurrentLength, 0, GetWidth(), GetHeight()); break;
     case om_down: progress_rect.set(0, 0, GetWidth(), m_CurrentLength); break;
     case om_fromcenter:
     {
         const float center = GetWidth() / 2.f;
-        progress_rect.set(center - m_CurrentLength, 0, center + m_CurrentLength, GetHeight());
+        progress_rect.set(center - m_CurrentLength * 0.5f, 0, center + m_CurrentLength * 0.5f, GetHeight());
         break;
     }
     case om_vfromcenter:
     {
         const float center = GetHeight() / 2.f;
-        progress_rect.set(0, center - m_CurrentLength, GetWidth(), center + m_CurrentLength);
+        progress_rect.set(0, center - m_CurrentLength * 0.5f, GetWidth(), center + m_CurrentLength * 0.5f);
         break;
     }
     default: NODEFAULT; break;
@@ -136,7 +176,10 @@ void CUIProgressBar::Draw()
         progress_rect.add(rect.left + pos.x, rect.top + pos.y);
 
         UI().PushScissor(progress_rect);
+        const u32 original = m_UIProgressItem.GetTextureColor();
+        m_UIProgressItem.SetTextureColor(FillColor(original));
         m_UIProgressItem.Draw();
+        m_UIProgressItem.SetTextureColor(original);
         UI().PopScissor();
     }
 }

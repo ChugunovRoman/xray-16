@@ -1,4 +1,5 @@
 #include "pch.hpp"
+#include "UITheme.h"
 #include "UIMultiLineEdit.h"
 #include "Windows/UIFrameLineWnd.h"
 #include "ScrollBar/UIScrollBar.h"
@@ -37,6 +38,8 @@ CUIMultiLineEdit::CUIMultiLineEdit() : CUIStatic("CUIMultiLineEdit"), m_frameLin
 
 CUIMultiLineEdit::~CUIMultiLineEdit()
 {
+    if (m_bInputFocus && pInput)
+        ec().on_ir_release();
     xr_delete(m_editor_control);
     UI().Focus().UnregisterFocusable(this);
 }
@@ -55,6 +58,8 @@ text_editor::multiline_edit_control const& CUIMultiLineEdit::ec() const
 
 void CUIMultiLineEdit::Init(u32 max_char_count, bool read_only)
 {
+    if (m_bInputFocus)
+        CaptureFocus(false);
     if (max_char_count == 0)
         max_char_count = 4096;
 
@@ -67,7 +72,7 @@ void CUIMultiLineEdit::Init(u32 max_char_count, bool read_only)
     else
     {
         m_editor_control->init(max_char_count, text_editor::ml_im_standart);
-        m_editor_control->set_selected_mode(false);
+        m_editor_control->set_selected_mode(true);
         m_read_mode = false;
     }
 
@@ -75,6 +80,7 @@ void CUIMultiLineEdit::Init(u32 max_char_count, bool read_only)
     ClearText();
 
     m_bInputFocus = false;
+    UITheme::AutoBind(*this, "native_multiline");
 }
 
 void CUIMultiLineEdit::InitCustomEdit(Fvector2 pos, Fvector2 size)
@@ -99,6 +105,8 @@ bool CUIMultiLineEdit::InitTextureEx(pcstr texture, pcstr shader, bool fatal /*=
     const bool result = m_frameLine->InitTextureEx(texture, shader, fatal);
     m_frameLine->SetWndPos(Fvector2().set(0, 0));
     m_frameLine->SetWndSize(GetWndSize());
+    if (themeBinding)
+        UITheme::Link(*this, *m_frameLine, UITheme::Frame, UITheme::NoPart, true);
     return result;
 }
 
@@ -239,9 +247,8 @@ void CUIMultiLineEdit::Update()
     if (!ec().get_key_state(text_editor::ks_force))
         m_last_key_state_time = Device.dwTimeGlobal;
 
-    ScrollToShowCursorIfNeeded();
-
     inherited::Update();
+    ScrollToShowCursorIfNeeded();
 }
 
 void CUIMultiLineEdit::DrawText()
@@ -259,6 +266,24 @@ void CUIMultiLineEdit::DrawText()
     UI().PushScissor(clip);
 
     const float scroll = GetScrollPixels();
+    if (m_bInputFocus && tc->GetFont() && ec().selection_begin() < ec().selection_end())
+    {
+        xr_vector<std::pair<size_t, size_t>> ranges;
+        tc->BuildVisualLineRanges(ranges);
+        float height = tc->GetFont()->CurrentHeight_();
+        UI().ClientToScreenScaledHeight(height);
+        const float x = p.x + tc->m_TextOffset.x + tc->GetIndentByAlign();
+        float y = p.y + tc->m_TextOffset.y + TextVIndentForLayout(tc) - scroll;
+        for (const auto& [first, count] : ranges)
+        {
+            if (y >= clip.bottom)
+                break;
+            if (y + height > clip.top)
+                m_paint.Range(*tc->GetFont(), ec().str_edit(), first, count, ec().selection_begin(),
+                    ec().selection_end(), x, y, height, GetSelectionColor(), false);
+            y += height;
+        }
+    }
     tc->Draw(p.x, p.y - scroll);
 
     UI().PopScissor();
@@ -269,7 +294,12 @@ void CUIMultiLineEdit::Draw()
     Fvector2 pos, out;
     GetAbsolutePos(pos);
     CUILines* tc = TextItemControl();
+    if (!tc->GetFont())
+        tc->SetText(ec().str_edit());
     CGameFont* font = tc->GetFont();
+    if (!font)
+        return inherited::Draw();
+    UIEditPaint::FontState saved(*font);
 
     if (ec().need_update() || m_force_update)
     {
@@ -322,12 +352,13 @@ void CUIMultiLineEdit::Draw()
         GetAbsoluteRect(cursor_clip);
         UI().PushScissor(cursor_clip);
 
-        font->SetColor(tc->GetTextColor());
+        font->SetColor(GetCaretColor());
+        font->SetAligment(CGameFont::alLeft);
         font->Out(out.x, out.y, "_");
 
+        font->OnRender();
         UI().PopScissor();
     }
-    font->OnRender();
 }
 
 void CUIMultiLineEdit::EnsureVScrollBar()
@@ -507,9 +538,9 @@ pcstr CUIMultiLineEdit::GetTextAsLtxLine() const
 
 void CUIMultiLineEdit::Enable(bool status)
 {
+    if (!status && m_bInputFocus)
+        CaptureFocus(false);
     inherited::Enable(status);
-    if (!status)
-        GetMessageTarget()->SendMessage(this, WINDOW_KEYBOARD_CAPTURE_LOST);
 }
 
 void CUIMultiLineEdit::nothing() {}
@@ -524,7 +555,6 @@ void CUIMultiLineEdit::press_escape()
     else
     {
         CaptureFocus(false);
-        GetParent()->SetKeyboardCapture(this, false);
         GetMessageTarget()->SendMessage(this, EDIT_TEXT_CANCEL, NULL);
     }
 }
@@ -532,7 +562,6 @@ void CUIMultiLineEdit::press_escape()
 void CUIMultiLineEdit::press_commit()
 {
     CaptureFocus(false);
-    GetParent()->SetKeyboardCapture(this, false);
     GetMessageTarget()->SendMessage(this, EDIT_TEXT_COMMIT, NULL);
 }
 
@@ -542,14 +571,16 @@ void CUIMultiLineEdit::press_tab()
         return;
 
     CaptureFocus(false);
-    GetParent()->SetKeyboardCapture(this, false);
     GetMessageTarget()->SendMessage(this, EDIT_TEXT_COMMIT, NULL);
-    GetParent()->SetKeyboardCapture(m_next_focus_capturer, true);
     m_next_focus_capturer->CaptureFocus(true);
 }
 
 void CUIMultiLineEdit::CaptureFocus(bool bCapture)
 {
+    if (bCapture == m_bInputFocus)
+        return;
+    if (bCapture && (!GetParent() || !IsEnabled() || !IsShown()))
+        return;
     if (bCapture)
     {
         GetParent()->SetKeyboardCapture(this, true);
@@ -557,8 +588,14 @@ void CUIMultiLineEdit::CaptureFocus(bool bCapture)
     }
     else
     {
+        if (GetParent() && GetParent()->GetKeyboardCapturer() == this)
+            GetParent()->SetKeyboardCapture(this, false);
         ec().on_ir_release();
     }
 
     m_bInputFocus = bCapture;
+    if (bCapture)
+        m_paint.Prepare();
+    if (themeBinding)
+        UITheme::Update(*themeBinding);
 }

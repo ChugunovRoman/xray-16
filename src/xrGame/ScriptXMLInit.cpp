@@ -1,6 +1,8 @@
 #include "pch_script.h"
 
 #include "ScriptXMLInit.h"
+#include <cmath>
+#include <cstring>
 #include "ui/UIXmlInit.h"
 #include "xrUICore/XML/UITextureMaster.h"
 #include "xrUICore/Buttons/UICheckButton.h"
@@ -43,6 +45,56 @@ void _attach_child(CUIWindow* _child, CUIWindow* _parent)
 }
 
 void CScriptXmlInit::ParseFile(LPCSTR xml_file) { m_xml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, xml_file); }
+
+namespace
+{
+// Keep the parsed document, local root and first-component index semantics of Init*.
+// Guard the preconditions of XMLDocument::NavigateToNode before touching the document.
+CONST_XML_NODE FindOptionalNode(const CUIXml& xml, pcstr path, double index)
+{
+    if (!xml.GetRoot() || !path || !*path || *path == ':' || std::strstr(path, "::"))
+        return nullptr;
+    const size_t length = std::strlen(path);
+    if (length >= 200 || path[length - 1] == ':' ||
+        !(index >= 0 && index <= u32(-1)) || std::floor(index) != index)
+        return nullptr;
+
+    const auto* node = xml.NavigateToNode(path, static_cast<size_t>(index));
+    return node && node->ToElement() ? node : nullptr;
+}
+
+// A Lua string can contain NUL. Do not silently query a different (truncated) path.
+pcstr XmlQueryPath(const luabind::object& value)
+{
+    if (luabind::type(value) != LUA_TSTRING)
+        return nullptr;
+    lua_State* L = value.interpreter();
+    value.push(L);
+    size_t length = 0;
+    pcstr path = lua_tolstring(L, -1, &length);
+    lua_pop(L, 1);
+    return length < 200 && std::strlen(path) == length ? path : nullptr;
+}
+
+double XmlQueryIndex(const luabind::object& value)
+{
+    return luabind::type(value) == LUA_TNUMBER ? luabind::object_cast<double>(value) : -1.;
+}
+} // namespace
+
+bool CScriptXmlInit::HasNode(pcstr path, double index) const
+{
+    return FindOptionalNode(m_xml, path, index) != nullptr;
+}
+
+bool CScriptXmlInit::HasTextTemplate(pcstr path, double index) const
+{
+    const auto* node = FindOptionalNode(m_xml, path, index);
+    if (!node)
+        return false;
+    const auto* text = m_xml.NavigateToNode(node, "text");
+    return text && CUIXmlInit::CanResolveFont(m_xml.ReadAttrib(text, "font", nullptr));
+}
 
 void CScriptXmlInit::ParseShTexInfo(pcstr xml_file)
 {
@@ -315,6 +367,22 @@ void CScriptXmlInit::script_register(lua_State* luaState)
             .def(constructor<>())
             .def("ParseFile", &CScriptXmlInit::ParseFile)
             .def("ParseShTexInfo", &CScriptXmlInit::ParseShTexInfo)
+            .def("HasNode", +[](CScriptXmlInit* self, const luabind::object& path)
+            {
+                return self->HasNode(XmlQueryPath(path));
+            })
+            .def("HasNode", +[](CScriptXmlInit* self, const luabind::object& path, const luabind::object& index)
+            {
+                return self->HasNode(XmlQueryPath(path), XmlQueryIndex(index));
+            })
+            .def("HasTextTemplate", +[](CScriptXmlInit* self, const luabind::object& path)
+            {
+                return self->HasTextTemplate(XmlQueryPath(path));
+            })
+            .def("HasTextTemplate", +[](CScriptXmlInit* self, const luabind::object& path, const luabind::object& index)
+            {
+                return self->HasTextTemplate(XmlQueryPath(path), XmlQueryIndex(index));
+            })
             .def("InitWindow", &CScriptXmlInit::InitWindow)
             .def("InitHint", &CScriptXmlInit::InitHint)
             .def("InitFrame", &CScriptXmlInit::InitFrame)

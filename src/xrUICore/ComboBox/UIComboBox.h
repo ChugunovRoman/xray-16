@@ -9,6 +9,7 @@ class CUIListBoxItem;
 
 class XRUICORE_API CUIComboBox final : public CUIWindow, public CUIOptionsItem, public pureRender
 {
+    friend struct UITheme::Parts;
     friend class CUIXmlInitBase;
 
     enum E_COMBO_STATE : u8

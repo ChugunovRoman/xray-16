@@ -6,6 +6,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch.hpp"
+#include "UITheme.h"
 #include "UIHint.h"
 
 #include "Static/UIStatic.h"
@@ -35,6 +36,8 @@ void UIHint::init_from_xml(CUIXml& xml, LPCSTR path)
     AttachChild(m_text);
     m_text->SetAutoDelete(true);
     CUIXmlInitBase::InitStatic(xml, "text", 0, m_text);
+    UITheme::Bind(*m_background, "hint", path, "frame");
+    UITheme::Bind(*m_text, "hint", path, "description");
 
     m_border = xml.ReadAttribFlt("background", 0, "border", 0.0f);
 

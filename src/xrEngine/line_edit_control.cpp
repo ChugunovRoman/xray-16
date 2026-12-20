@@ -299,6 +299,7 @@ void line_edit_control::set_edit(pcstr str)
     m_cur_pos = str_size;
     m_select_start = m_cur_pos;
     m_accel = 1.0f;
+    compute_positions();
     update_bufs();
 }
 
@@ -356,6 +357,7 @@ void line_edit_control::on_key_press(int dik)
     clear_inserted();
     compute_positions();
 
+    const auto previous_cursor = m_cur_pos;
     if (m_actions[dik])
     {
         m_actions[dik]->on_key_press(this);
@@ -370,7 +372,12 @@ void line_edit_control::on_key_press(int dik)
     clamp_cur_pos();
 
     add_inserted_text();
-    if (m_mark && (!get_key_state(ks_Shift) || !empty_inserted()))
+    // SDL delivers KEYDOWN before TEXTINPUT. A printable key (including one
+    // with an inactive Ctrl shortcut) must not collapse the selection first.
+    const bool navigation = dik == SDL_SCANCODE_LEFT || dik == SDL_SCANCODE_RIGHT ||
+        dik == SDL_SCANCODE_HOME || dik == SDL_SCANCODE_END || dik == SDL_SCANCODE_UP || dik == SDL_SCANCODE_DOWN;
+    if (m_mark && (!empty_inserted() ||
+        (!get_key_state(ks_Shift) && (navigation || m_cur_pos != previous_cursor))))
     {
         m_select_start = m_cur_pos;
     }
@@ -420,6 +427,7 @@ void line_edit_control::on_text_input(const char *text)
     m_edit_str[m_buffer_size - 1] = 0;
     m_select_start = m_cur_pos;
 
+    compute_positions();
     update_bufs();
 }
 
@@ -589,6 +597,8 @@ void line_edit_control::add_inserted_text()
 
 void line_edit_control::copy_to_clipboard()
 {
+    if (m_password)
+        return;
     if (m_p1 >= m_p2)
     {
         return;
@@ -608,6 +618,8 @@ void line_edit_control::paste_from_clipboard()
 }
 void line_edit_control::cut_to_clipboard()
 {
+    if (m_password)
+        return;
     copy_to_clipboard();
     delete_selected_forward();
 }

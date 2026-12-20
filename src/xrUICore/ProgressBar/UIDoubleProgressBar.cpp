@@ -1,4 +1,5 @@
 #include "pch.hpp"
+#include "UITheme.h"
 #include "UIDoubleProgressBar.h"
 #include "XML/UIXmlInitBase.h"
 
@@ -33,6 +34,7 @@ void CUIDoubleProgressBar::InitFromXml(CUIXml& xml_doc, LPCSTR path)
 
     m_progress_one.ShowBackground(true);
     m_progress_two.ShowBackground(false);
+    UITheme::AutoBind(*this, "native_double_progress");
 }
 
 void CUIDoubleProgressBar::SetTwoPos(float cur_value, float compare_value)
@@ -41,17 +43,19 @@ void CUIDoubleProgressBar::SetTwoPos(float cur_value, float compare_value)
     {
         m_progress_one.SetProgressPos(compare_value);
         m_progress_two.SetProgressPos(cur_value);
-        m_progress_one.m_UIProgressItem.SetTextureColor(m_less_color);
+        m_progress_one.m_comparison = CUIProgressBar::Comparison::Lower;
+        m_progress_one.m_comparisonColor = m_less_color;
     }
     else if (cur_value > compare_value) // green
     {
         m_progress_one.SetProgressPos(cur_value);
         m_progress_two.SetProgressPos(compare_value);
-        m_progress_one.m_UIProgressItem.SetTextureColor(m_more_color);
+        m_progress_one.m_comparison = CUIProgressBar::Comparison::Higher;
+        m_progress_one.m_comparisonColor = m_more_color;
     }
     else
     {
-        m_progress_one.m_UIProgressItem.SetTextureColor(m_progress_two.m_UIProgressItem.GetTextureColor());
+        m_progress_one.m_comparison = CUIProgressBar::Comparison::None;
         m_progress_one.SetProgressPos(cur_value);
         m_progress_two.SetProgressPos(cur_value);
     }
@@ -71,6 +75,6 @@ void CUIDoubleProgressBar::FillDebugInfo()
 
     color = m_more_color;
     if (ImGui::ColorEdit4("More color", reinterpret_cast<float*>(&color)))
-        m_less_color = color.get();
+        m_more_color = color.get();
 #endif
 }

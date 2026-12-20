@@ -28,6 +28,9 @@ CUICDkey::CUICDkey()
 
 void CUICDkey::assign_callbacks()
 {
+    // This field formats and masks the key itself, outside password mode.
+    m_editor_control->set_password(true);
+    m_editor_control->set_selected_mode(false);
     m_editor_control->assign_callback(
         SDL_SCANCODE_V, text_editor::ks_Ctrl, Callback(this, &CUICDkey::paste_from_clipboard));
     m_editor_control->assign_callback(

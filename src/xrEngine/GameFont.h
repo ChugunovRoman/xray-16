@@ -101,6 +101,8 @@ public:
     CGameFont(pcstr section, u8 flags = 0);
     virtual ~CGameFont();
 
+    static bool CanLoadSection(pcstr section);
+    static bool ReadInterval(pcstr section, float& x, float& y);
     void ReInit();
 
     void SetColor(u32 C) override { dwCurrentColor = C; }
@@ -112,6 +114,7 @@ public:
     float GetHeight() const override { return fCurrentHeight; }
 
     void SetAligment(EAligment aligment) override { eCurrentAlignment = aligment; }
+    EAligment GetAlignment() const { return eCurrentAlignment; }
 
     void SetInterval(float x, float y) override { vInterval.set(x, y); }
     void SetInterval(const Fvector2& v) override { vInterval.set(v); }

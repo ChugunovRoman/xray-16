@@ -14,7 +14,11 @@
 //   [slots_declare]
 //   my_menu.theme = st_my_menu_theme_slot[, save_bound][, restart][, live]
 // The base is the provider "core" of every slot: nothing is mounted for it (its preview: the key preview of the slot in
-// slots.ltx). The location packs are the providers of the slot "world" (level_pack.h): the built-in pack is its base.
+// slots.ltx). The base may give a slot variants of its own - the sections [<slot>.provider.<id>] of slots.ltx (name,
+// description: string ids, preview: a texture of the base): no files of their own, no Lua entry of an addon, builtin,
+// the scripts of the base read the choice (addons.slot_active) - they are listed and chosen as any other provider (the
+// options window, appdata\addons.ltx [slots], -slot <slot>=<id>). The location packs are the providers of the slot
+// "world" (level_pack.h): the built-in pack is its base.
 //
 // A slot with apply = live (the flag live of [slots_declare]) switches during a game too, without a restart of Lua
 // (plans/ui_appearance_options/plan.md): only the layer of the set changes and the UI is built again

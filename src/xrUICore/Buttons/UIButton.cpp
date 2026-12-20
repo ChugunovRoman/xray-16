@@ -1,4 +1,5 @@
 #include "pch.hpp"
+#include "UITheme.h"
 #include "UIButton.h"
 #include "UIBtnHint.h"
 #include "Cursor/UICursor.h"
@@ -101,24 +102,30 @@ void CUIButton::DrawTexture()
     Frect rect;
     GetAbsoluteRect(rect);
 
-    if (m_bTextureEnable && GetShader() && GetShader()->inited())
+    auto& item = TextureForDraw();
+    if (m_bTextureEnable && item.GetShader() && item.GetShader()->inited())
     {
+        const u32 original = item.GetTextureColor();
+        if (themeBinding)
+            item.SetTextureColor(UITheme::View(themeBinding).Color(m_UIStaticItem.GetTextureColor()));
         if (GetButtonState() == BUTTON_UP || GetButtonState() == BUTTON_NORMAL)
-            m_UIStaticItem.SetPos(rect.left + m_TextureOffset.x, rect.top + m_TextureOffset.y);
+            item.SetPos(rect.left + m_TextureOffset.x, rect.top + m_TextureOffset.y);
         else
-            m_UIStaticItem.SetPos(
+            item.SetPos(
                 rect.left + PUSH_OFFSET_RIGHT + m_TextureOffset.x, rect.top + PUSH_OFFSET_DOWN + m_TextureOffset.y);
 
         if (m_bStretchTexture)
-            m_UIStaticItem.SetSize(Fvector2().set(rect.width(), rect.height()));
+            item.SetSize(Fvector2().set(rect.width(), rect.height()));
         else
-            m_UIStaticItem.SetSize(
-                Fvector2().set(m_UIStaticItem.GetTextureRect().width(), m_UIStaticItem.GetTextureRect().height()));
+            item.SetSize(
+                Fvector2().set(item.GetTextureRect().width(), item.GetTextureRect().height()));
 
         if (Heading())
-            m_UIStaticItem.Render(GetHeading());
+            item.Render(GetHeading());
         else
-            m_UIStaticItem.Render();
+            item.Render();
+        if (themeBinding)
+            item.SetTextureColor(original);
     }
 }
 

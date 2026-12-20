@@ -4,7 +4,11 @@ target_sources(xrUICore PRIVATE
     pch.cpp
     pch.hpp
     ui_base.cpp
+    UITheme.cpp
+    UIThemeParts.cpp
     ui_base.h
+    UITheme.h
+    EditBox/UIEditPaint.h
     ui_debug.cpp
     ui_debug.h
     ui_defs.h

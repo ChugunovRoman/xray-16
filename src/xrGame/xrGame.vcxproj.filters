@@ -5986,6 +5986,9 @@
     <ClInclude Include="ui\UIMessageBoxEx.h">
       <Filter>UI\UIWindows\MessageBox</Filter>
     </ClInclude>
+    <ClInclude Include="ui\UIThemeBridge.h">
+      <Filter>UI\UIWindows\MessageBox</Filter>
+    </ClInclude>
     <ClInclude Include="ui\UIDialogWnd.h">
       <Filter>UI\UIWindows\Windows</Filter>
     </ClInclude>
@@ -9373,6 +9376,9 @@
       <Filter>UI\UIWindows\XML</Filter>
     </ClCompile>
     <ClCompile Include="ui\UIMessageBoxEx.cpp">
+      <Filter>UI\UIWindows\MessageBox</Filter>
+    </ClCompile>
+    <ClCompile Include="ui\UIThemeBridge.cpp">
       <Filter>UI\UIWindows\MessageBox</Filter>
     </ClCompile>
     <ClCompile Include="ui\UIDialogWnd.cpp">

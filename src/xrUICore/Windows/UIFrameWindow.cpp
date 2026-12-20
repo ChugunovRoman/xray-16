@@ -1,6 +1,8 @@
 #include "pch.hpp"
 
 #include "UIFrameWindow.h"
+#include "UITheme.h"
+#include <cmath>
 
 #include "Static/UIStatic.h"
 #include "XML/UITextureMaster.h"
@@ -179,15 +181,23 @@ CUIStatic* CUIFrameWindow::GetTitleText(bool create_on_demand /*= false*/)
 }
 
 
+// Small theme tiles on a large window can exceed the dynamic vertex stream.
+// Bound every lock, including after a resolution change or a window resize.
+static constexpr u32 MaxFrameTiles = 8192;
+
 void CUIFrameWindow::DrawElements()
 {
-    GEnv.UIRender->SetShader(*m_shader);
+    const auto visual = UITheme::View(themeBinding);
+    const auto* parts = visual.rects ? visual.rects : m_tex_rect;
+    const auto& shader = visual.shaders ? visual.shaders[0] : m_shader;
+    const u32 color = visual.Color(m_texture_color);
+    GEnv.UIRender->SetShader(*shader);
     // 50r-slow-disk-async-textures.md: the texture is still being read (a slow disk) - not drawn this frame
-    if (m_shader->BaseTexturePending())
+    if (shader->BaseTexturePending())
         return;
 
     Fvector2 ts{};
-    m_shader->GetBaseTextureResolution(ts);
+    shader->GetBaseTextureResolution(ts);
 
     Frect rect;
     GetAbsoluteRect(rect);
@@ -195,107 +205,100 @@ void CUIFrameWindow::DrawElements()
     UI().ClientToScreenScaled(rect.rb);
 
     Fvector2 back_len = {0.0f, 0.0f};
-    u32 rect_count = 4; // lt+rt+lb+rb
-    back_len.x = rect.width() - m_tex_rect[fmLT].width() - m_tex_rect[fmRT].width();
-    back_len.y = rect.height() - m_tex_rect[fmLT].height() - m_tex_rect[fmRB].height();
-    // R_ASSERT(back_len.x + EPS_L >= 0.0f && back_len.y + EPS_L >= 0.0f);
+    back_len.x = rect.width() - parts[fmLT].width() - parts[fmRT].width();
+    back_len.y = rect.height() - parts[fmLT].height() - parts[fmRB].height();
+    // Estimate the first batch. Count actual tiles as well, since the float
+    // loop can round a partial last tile differently from the estimate.
+    float tiles = 4.f;
+    if (back_len.x > 0.f)
+        tiles += 2.f * std::ceil(back_len.x / parts[fmT].width());
+    if (back_len.y > 0.f)
+        tiles += 2.f * std::ceil(back_len.y / parts[fmL].height());
+    if (back_len.x > 0.f && back_len.y > 0.f)
+        tiles += std::ceil(back_len.x / parts[fmBK].width()) * std::ceil(back_len.y / parts[fmBK].height());
 
-    u32 cnt = 0;
-    if (back_len.x > 0.0f) // top+bottom
-        cnt = 2 * iCeil(back_len.x / m_tex_rect[fmT].width());
-    rect_count += cnt;
-
-    if (back_len.y > 0.0f) // left+right
-        cnt = 2 * iCeil(back_len.y / m_tex_rect[fmL].height());
-    rect_count += cnt;
-
-    if (back_len.x > 0.0f && back_len.y > 0.0f) // back
-        cnt = iCeil(back_len.x / m_tex_rect[fmBK].width()) * iCeil(back_len.y / m_tex_rect[fmBK].height());
-
-    rect_count += cnt;
-
-    rect_count *= 6;
-
-    GEnv.UIRender->StartPrimitive(rect_count, IUIRender::ptTriList, UI().m_currentPointType);
+    const u32 first = tiles < MaxFrameTiles ? u32(tiles) : MaxFrameTiles;
+    u32 remaining = first - 4; // four corners below
+    GEnv.UIRender->StartPrimitive(6 * first, IUIRender::ptTriList, UI().m_currentPointType);
 
     Fvector2 LTt, RBt;
     Fvector2 LTp, RBp;
 
     Frect tmp = rect;
-    get_points(tmp, fmLT, LTp, RBp, LTt, RBt);
-    draw_rect(LTp, RBp, LTt, RBt, m_texture_color, ts);
+    get_points(parts, tmp, fmLT, LTp, RBp, LTt, RBt);
+    draw_rect(LTp, RBp, LTt, RBt, color, ts);
 
     tmp.lt.x = rect.lt.x;
-    tmp.lt.y = rect.rb.y - m_tex_rect[fmLB].height();
-    get_points(tmp, fmLB, LTp, RBp, LTt, RBt);
-    draw_rect(LTp, RBp, LTt, RBt, m_texture_color, ts);
+    tmp.lt.y = rect.rb.y - parts[fmLB].height();
+    get_points(parts, tmp, fmLB, LTp, RBp, LTt, RBt);
+    draw_rect(LTp, RBp, LTt, RBt, color, ts);
 
-    tmp.lt.x = rect.rb.x - m_tex_rect[fmRT].width();
+    tmp.lt.x = rect.rb.x - parts[fmRT].width();
     tmp.lt.y = rect.lt.y;
     ;
-    get_points(tmp, fmRT, LTp, RBp, LTt, RBt);
-    draw_rect(LTp, RBp, LTt, RBt, m_texture_color, ts);
+    get_points(parts, tmp, fmRT, LTp, RBp, LTt, RBt);
+    draw_rect(LTp, RBp, LTt, RBt, color, ts);
 
-    tmp.lt.x = rect.rb.x - m_tex_rect[fmRB].width();
-    tmp.lt.y = rect.rb.y - m_tex_rect[fmRB].height();
-    get_points(tmp, fmRB, LTp, RBp, LTt, RBt);
-    draw_rect(LTp, RBp, LTt, RBt, m_texture_color, ts);
+    tmp.lt.x = rect.rb.x - parts[fmRB].width();
+    tmp.lt.y = rect.rb.y - parts[fmRB].height();
+    get_points(parts, tmp, fmRB, LTp, RBp, LTt, RBt);
+    draw_rect(LTp, RBp, LTt, RBt, color, ts);
 
     if (back_len.x > 0.0f)
     {
         tmp.lt = rect.lt;
-        tmp.lt.x += m_tex_rect[fmLT].width();
-        tmp.rb.x = rect.rb.x - m_tex_rect[fmRT].width();
-        tmp.rb.y = rect.lt.y + m_tex_rect[fmT].height();
-        draw_tile_line(tmp, fmT, true, ts);
+        tmp.lt.x += parts[fmLT].width();
+        tmp.rb.x = rect.rb.x - parts[fmRT].width();
+        tmp.rb.y = rect.lt.y + parts[fmT].height();
+        draw_tile_line(parts, color, tmp, fmT, true, ts, remaining);
 
-        tmp.lt.x = rect.lt.x + m_tex_rect[fmLT].width();
-        tmp.lt.y = rect.rb.y - m_tex_rect[fmB].height();
-        tmp.rb.x = rect.rb.x - m_tex_rect[fmRT].width();
+        tmp.lt.x = rect.lt.x + parts[fmLT].width();
+        tmp.lt.y = rect.rb.y - parts[fmB].height();
+        tmp.rb.x = rect.rb.x - parts[fmRT].width();
         tmp.rb.y = rect.rb.y;
-        draw_tile_line(tmp, fmB, true, ts);
+        draw_tile_line(parts, color, tmp, fmB, true, ts, remaining);
     }
 
     if (back_len.y > 0.0f)
     {
         tmp.lt = rect.lt;
-        tmp.lt.y += m_tex_rect[fmLT].height();
-        tmp.rb.x = rect.lt.x + m_tex_rect[fmL].width();
-        tmp.rb.y = rect.rb.y - m_tex_rect[fmLB].height();
-        draw_tile_line(tmp, fmL, false, ts);
+        tmp.lt.y += parts[fmLT].height();
+        tmp.rb.x = rect.lt.x + parts[fmL].width();
+        tmp.rb.y = rect.rb.y - parts[fmLB].height();
+        draw_tile_line(parts, color, tmp, fmL, false, ts, remaining);
 
-        tmp.lt.x = rect.rb.x - m_tex_rect[fmR].width();
-        tmp.lt.y = rect.lt.y + m_tex_rect[fmRT].height();
+        tmp.lt.x = rect.rb.x - parts[fmR].width();
+        tmp.lt.y = rect.lt.y + parts[fmRT].height();
         ;
         tmp.rb.x = rect.rb.x;
-        tmp.rb.y = rect.rb.y - m_tex_rect[fmRB].height();
-        draw_tile_line(tmp, fmR, false, ts);
+        tmp.rb.y = rect.rb.y - parts[fmRB].height();
+        draw_tile_line(parts, color, tmp, fmR, false, ts, remaining);
     }
 
     if (back_len.x > 0.0f && back_len.y > 0.0f)
     {
-        tmp.lt.x = rect.lt.x + m_tex_rect[fmLT].width();
-        tmp.lt.y = rect.lt.y + m_tex_rect[fmLT].height();
-        tmp.rb.x = rect.rb.x - m_tex_rect[fmRB].width();
-        tmp.rb.y = rect.rb.y - m_tex_rect[fmRB].height();
-        draw_tile_rect(tmp, fmBK, ts);
+        tmp.lt.x = rect.lt.x + parts[fmLT].width();
+        tmp.lt.y = rect.lt.y + parts[fmLT].height();
+        tmp.rb.x = rect.rb.x - parts[fmRB].width();
+        tmp.rb.y = rect.rb.y - parts[fmRB].height();
+        draw_tile_rect(parts, color, tmp, fmBK, ts, remaining);
     }
 
     GEnv.UIRender->FlushPrimitive();
 }
 
-bool CUIFrameWindow::get_points(Frect const& r, int i, Fvector2& LTp, Fvector2& RBp, Fvector2& LTt, Fvector2& RBt)
+bool CUIFrameWindow::get_points(const Frect* parts, Frect const& r, int i, Fvector2& LTp, Fvector2& RBp, Fvector2& LTt, Fvector2& RBt)
 {
-    LTt = m_tex_rect[i].lt;
-    RBt = m_tex_rect[i].rb;
+    LTt = parts[i].lt;
+    RBt = parts[i].rb;
 
     LTp = r.lt;
     RBp = r.lt;
-    RBp.x += m_tex_rect[i].width();
-    RBp.y += m_tex_rect[i].height();
+    RBp.x += parts[i].width();
+    RBp.y += parts[i].height();
 
-    float rem_x = r.width() - m_tex_rect[i].width();
-    float rem_y = r.height() - m_tex_rect[i].height();
+    float rem_x = r.width() - parts[i].width();
+    float rem_y = r.height() - parts[i].height();
     if (rem_x < 0.0f)
     {
         RBt.x += rem_x;
@@ -310,38 +313,40 @@ bool CUIFrameWindow::get_points(Frect const& r, int i, Fvector2& LTp, Fvector2& 
     return true;
 }
 
-void CUIFrameWindow::draw_tile_line(Frect rect, int i, bool b_horz, Fvector2 const& ts)
+void CUIFrameWindow::draw_tile_line(const Frect* parts, u32 color, Frect rect, int i, bool b_horz, Fvector2 const& ts, u32& remaining)
 {
     Fvector2 LTt, RBt;
     Fvector2 LTp, RBp;
 
-    if (b_horz)
+    float& cursor = b_horz ? rect.lt.x : rect.lt.y;
+    const float end = b_horz ? rect.rb.x : rect.rb.y;
+    while (cursor + EPS_L < end)
     {
-        while (rect.lt.x + EPS_L < rect.rb.x)
+        get_points(parts, rect, i, LTp, RBp, LTt, RBt);
+        const float next = b_horz ? RBp.x : RBp.y;
+        if (!(next > cursor))
+            break;
+        cursor = next;
+        if (!remaining)
         {
-            get_points(rect, i, LTp, RBp, LTt, RBt);
-            rect.lt.x = RBp.x;
-            draw_rect(LTp, RBp, LTt, RBt, m_texture_color, ts);
+            GEnv.UIRender->FlushPrimitive();
+            GEnv.UIRender->StartPrimitive(6 * MaxFrameTiles, IUIRender::ptTriList, UI().m_currentPointType);
+            remaining = MaxFrameTiles;
         }
-    }
-    else
-    {
-        while (rect.lt.y + EPS_L < rect.rb.y)
-        {
-            get_points(rect, i, LTp, RBp, LTt, RBt);
-            rect.lt.y = RBp.y;
-            draw_rect(LTp, RBp, LTt, RBt, m_texture_color, ts);
-        }
+        --remaining;
+        draw_rect(LTp, RBp, LTt, RBt, color, ts);
     }
 }
 
-void CUIFrameWindow::draw_tile_rect(Frect rect, int i, Fvector2 const& ts)
+void CUIFrameWindow::draw_tile_rect(const Frect* parts, u32 color, Frect rect, int i, Fvector2 const& ts, u32& remaining)
 {
     Frect tmp = rect;
     while (rect.lt.x + EPS_L < rect.rb.x)
     {
-        draw_tile_line(rect, i, false, ts);
-        rect.lt.x += m_tex_rect[i].width();
-        rect.lt.x = _min(rect.lt.x, tmp.rb.x);
+        draw_tile_line(parts, color, rect, i, false, ts, remaining);
+        const float next = rect.lt.x + parts[i].width();
+        if (!(next > rect.lt.x))
+            break;
+        rect.lt.x = _min(next, tmp.rb.x);
     }
 }

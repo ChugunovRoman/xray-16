@@ -8,6 +8,7 @@ class CUIFixedScrollBar;
 
 class XRUICORE_API CUIScrollView : public CUIWindow, public CUIWndCallback
 {
+    friend struct UITheme::Parts;
     typedef CUIWindow inherited;
     friend class CUIXmlInitBase; // for init
 protected:
@@ -20,6 +21,9 @@ protected:
         eInverseDir = (1 << 4) /*,eMultiSelect=(1<<5)*/
     };
     CUIScrollBar* m_VScrollBar{};
+    Fvector2 m_scrollSize{};
+    float m_barWidth{};
+    bool m_drawBar{true};
     CUIWindow* m_pad{};
 
     float m_rightIndent{};
@@ -66,6 +70,9 @@ public:
     WINDOW_LIST& Items() { return m_pad->GetChildWndList(); }
     CUIWindow* GetItem(u32 idx);
     void SetFixedScrollBar(bool b);
+    void SetScrollBarWidth(float width);
+    bool HasBarWidthOverride() const { return m_barWidth > 0.f; }
+    void SetScrollBarVisible(bool visible) { m_drawBar = visible; }
     float GetDesiredChildWidth() const;
     virtual void SetSelected(CUIWindow*);
     bool SelectFirst();

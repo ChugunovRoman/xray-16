@@ -1,5 +1,6 @@
 #include "pch.hpp"
 #include "UIMessageBox.h"
+#include "UITheme.h"
 #include "XML/UIXmlInitBase.h"
 #include "Buttons/UI3tButton.h"
 #include "EditBox/UIEditBox.h"
@@ -27,8 +28,67 @@ CUIMessageBox::~CUIMessageBox() { Clear(); }
 #define BUTTON_UP_OFFSET 75
 #define BUTTON_WIDTH 140
 
+void CUIMessageBox::SetThemeId(pcstr id)
+{
+    m_themeId = id ? id : "";
+    if (!m_preset.empty())
+        ApplyTheme();
+}
+
+void CUIMessageBox::RegisterDecoration(CUIWindow* child, pcstr id, pcstr part)
+{
+    // Keep ownership separate from the key. Generated window names are unstable.
+    xr_string key;
+    if (id && *id && xr_strlen(id) < 180)
+        key = xr_string("@") + part + "/" + id;
+    m_decorations.emplace_back(child, std::move(key));
+}
+
+void CUIMessageBox::ApplyTheme()
+{
+    pcstr context = m_themeId.empty() ? m_preset.c_str() : m_themeId.c_str();
+    const auto bind = [context](CUIWindow* node, pcstr key)
+    {
+        if (node)
+            UITheme::Bind(*node, "message_box", context, key);
+    };
+    bind(this, "background");
+    bind(m_UIStaticText, "message_text");
+    bind(m_UIStaticCaption, "caption_text");
+    bind(m_UIStaticPicture, "picture");
+    bind(m_UIButtonYesOk, m_eMessageBoxStyle == MESSAGEBOX_OK ? "button_ok" : "button_yes");
+    bind(m_UIButtonNo, "button_no");
+    bind(m_UIButtonCancel, "button_cancel");
+    bind(m_UIButtonCopy, "button_copy");
+    const bool login = m_eMessageBoxStyle == MESSAGEBOX_RA_LOGIN;
+    bind(m_UIStaticHost, "cap_host");
+    bind(m_UIStaticPass, "cap_password");
+    bind(m_UIStaticUserPass, login ? "cap_login" : "cap_user_password");
+    bind(m_UIEditHost, "edit_host");
+    bind(m_UIEditPass, "edit_password");
+    bind(m_UIEditUserPass, login ? "edit_login" : "edit_user_password");
+    bind(m_UIEditURL, "edit_url");
+    for (const auto& [child, key] : m_decorations)
+        if (!key.empty() && IsChild(child))
+            bind(child, key.c_str());
+}
+
+void CUIMessageBox::TraceTheme()
+{
+    UITheme::Trace(*this);
+    for (auto* child : GetChildWndList())
+        if (child && child->themeBinding)
+            UITheme::Trace(*child);
+}
+
 void CUIMessageBox::Clear()
 {
+    UITheme::Unbind(*this);
+    m_preset.clear();
+    for (const auto& [child, key] : m_decorations)
+        if (IsChild(child))
+            DetachChild(child);
+    m_decorations.clear();
     xr_delete(m_UIButtonYesOk);
     xr_delete(m_UIButtonNo);
     xr_delete(m_UIButtonCancel);
@@ -326,6 +386,8 @@ bool CUIMessageBox::InitMessageBox(LPCSTR box_template)
         m_UIButtonCopy->SetAccelerator(kUI_ACTION_1, false, 2);
     }
 
+    m_preset = box_template;
+    ApplyTheme();
     return true;
 }
 

@@ -1353,6 +1353,7 @@
     <ClInclude Include="ui\UIMapWndActions.h" />
     <ClInclude Include="ui\UIMapWndActionsSpace.h" />
     <ClInclude Include="ui\UIMessageBoxEx.h" />
+    <ClInclude Include="ui\UIThemeBridge.h" />
     <ClInclude Include="ui\UIMessagesWindow.h" />
     <ClInclude Include="ui\UIMMShniaga.h" />
     <ClInclude Include="ui\UIMoneyIndicator.h" />
@@ -3316,6 +3317,7 @@
     <ClCompile Include="ui\UIMapWnd2.cpp" />
     <ClCompile Include="ui\UIMapWndActions.cpp" />
     <ClCompile Include="ui\UIMessageBoxEx.cpp" />
+    <ClCompile Include="ui\UIThemeBridge.cpp" />
     <ClCompile Include="ui\UIMessagesWindow.cpp" />
     <ClCompile Include="ui\UIMMShniaga.cpp" />
     <ClCompile Include="ui\UIMoneyIndicator.cpp" />

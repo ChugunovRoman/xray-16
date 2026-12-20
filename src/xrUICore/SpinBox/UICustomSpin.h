@@ -16,6 +16,7 @@ class CUILines;
 
 class XRUICORE_API CUICustomSpin : public CUIWindow, public CUIOptionsItem
 {
+    friend struct UITheme::Parts;
 public:
     CUICustomSpin();
     virtual ~CUICustomSpin();

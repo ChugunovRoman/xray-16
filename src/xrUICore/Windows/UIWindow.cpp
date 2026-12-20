@@ -3,11 +3,26 @@
 #include "xrCore/Profiling/PerfMetrics.hpp"
 
 #include "UIWindow.h"
+#include "UITheme.h"
+#include "EditBox/UICustomEdit.h"
+#include "EditBox/UIMultiLineEdit.h"
 
 #include <algorithm>
 
 #include "Cursor/UICursor.h"
 #include "xrEngine/editor_helper.h"
+
+// Removing a live panel must also stop its editor's text input. A normal
+// lost-focus message can commit the value and re-enter the child list.
+static void CancelEditorCapture(CUIWindow* current)
+{
+    while (current->GetKeyboardCapturer())
+        current = current->GetKeyboardCapturer();
+    if (auto* edit = smart_cast<CUICustomEdit*>(current))
+        edit->CaptureFocus(false);
+    else if (auto* multi = smart_cast<CUIMultiLineEdit*>(current))
+        multi->CaptureFocus(false);
+}
 
 void CUIWindow::DetachChildImpl(CUIWindow* self, CUIWindow* pChild)
 {
@@ -33,12 +48,22 @@ void CUIWindow::DetachChildImpl(CUIWindow* self, CUIWindow* pChild)
             pChild->SetParent(nullptr);
         return;
     }
+    if (self->m_pKeyboardCapturer == pChild)
+    {
+        if (pChild->GetParent() == self)
+            CancelEditorCapture(pChild);
+        if (self->m_pKeyboardCapturer == pChild)
+            self->SetKeyboardCapture(pChild, false);
+    }
     self->m_ChildWndList.erase(it);
 
     // A deferred detach whose child was attached elsewhere meanwhile (moved between lists during the walk): the
     // new parent owns it now - neither unparent nor delete it
     if (pChild->GetParent() != self)
         return;
+
+    if (pChild->themeBinding)
+        UITheme::Detach(*pChild);
 
     pChild->SetParent(NULL);
 
@@ -61,6 +86,8 @@ void CUIWindow::SetDestroyHook(DestroyHook hook) { s_destroy_hook = hook; }
 
 CUIWindow::~CUIWindow()
 {
+    if (themeBinding)
+        UITheme::Forget(*this);
     if (s_destroy_hook)
         s_destroy_hook(this);
 
@@ -83,6 +110,8 @@ CUIWindow::~CUIWindow()
 
 void CUIWindow::ForgetDestroyedChild(CUIWindow* child)
 {
+    if (m_pKeyboardCapturer == child)
+        SetKeyboardCapture(child, false);
     if (m_pMouseCapturer == child)
         SetCapture(child, false);
 
@@ -147,6 +176,9 @@ void CUIWindow::Update()
         else
             OnFocusLost();
     }
+
+    if (themeBinding)
+        UITheme::Update(*themeBinding);
 
     ++m_iterating_depth;
     for (CUIWindow* child : m_ChildWndList)
@@ -480,18 +512,23 @@ bool CUIWindow::OnTextInput(pcstr text)
 
 void CUIWindow::SetKeyboardCapture(CUIWindow* pChildWindow, bool capture_status)
 {
-    if (NULL != GetParent())
+    if (!capture_status && m_pKeyboardCapturer != pChildWindow)
+        return;
+    if (GetParent() && (capture_status || GetParent()->GetKeyboardCapturer() == this))
         GetParent()->SetKeyboardCapture(this, capture_status);
 
     if (capture_status)
     {
         if (m_pKeyboardCapturer != pChildWindow)
         {
-            //оповестить дочернее окно о потере фокуса клавиатуры
-            if (m_pKeyboardCapturer)
-                m_pKeyboardCapturer->SendMessage(this, WINDOW_KEYBOARD_CAPTURE_LOST);
-
+            // The old editor may release capture from its lost-focus callback.
+            // Publish the new receiver first so that callback cannot clear its path.
+            auto* previous = m_pKeyboardCapturer;
             m_pKeyboardCapturer = pChildWindow;
+            if (previous && previous->GetKeyboardCapturer())
+                previous->ReleaseFocusCapture();
+            else if (previous)
+                previous->SendMessage(this, WINDOW_KEYBOARD_CAPTURE_LOST);
         }
     }
     else
@@ -505,11 +542,12 @@ void CUIWindow::ReleaseFocusCapture()
 {
     if (!m_pKeyboardCapturer)
         return;
-    if (m_pKeyboardCapturer->GetKeyboardCapturer())
-        m_pKeyboardCapturer->ReleaseFocusCapture();
-    else
-        m_pKeyboardCapturer->SendMessage(this, WINDOW_KEYBOARD_CAPTURE_LOST);
+    auto* previous = m_pKeyboardCapturer;
     m_pKeyboardCapturer = nullptr;
+    if (previous->GetKeyboardCapturer())
+        previous->ReleaseFocusCapture();
+    else
+        previous->SendMessage(this, WINDOW_KEYBOARD_CAPTURE_LOST);
 }
 
 //обработка сообщений
@@ -555,6 +593,8 @@ CUIWindow* CUIWindow::GetChildMouseHandler()
 //для перевода окна и потомков в исходное состояние
 void CUIWindow::Reset()
 {
+    if (m_pKeyboardCapturer)
+        CancelEditorCapture(m_pKeyboardCapturer);
     m_pMouseCapturer    = nullptr;
     m_pKeyboardCapturer = nullptr;
 }

@@ -14,6 +14,7 @@ public:
 public:
     CUIWeightBar() : CUIWindow("CUIWeightBar") {}
     void init_from_xml(CUIXml& uiXml, pcstr path);
+    void ApplyMenuTheme(pcstr context);
     void UpdateData(float weight);
     void UpdateData(CInventoryOwner* pInvOwner);
     pcstr GetDebugType() override { return "CUIWeightBar"; }

@@ -1,5 +1,7 @@
 #include "pch.hpp"
 #include "UI3tButton.h"
+#include "UITheme.h"
+#include "XML/UITextureMaster.h"
 #include "Hint/UIHint.h"
 
 CUI3tButton::CUI3tButton()
@@ -98,6 +100,38 @@ void CUI3tButton::SetHeight(float height)
     }
 }
 
+bool CUI3tButton::TrySetThemeTexture(pcstr texture)
+{
+    if (!m_background && !m_back_frameline)
+        return false;
+
+    const pcstr kind = m_background ? "button" : (vertical ? "button_line_vertical" : "button_line");
+    if (!CUITextureMaster::CanUseTexture(texture, kind, true))
+        return false;
+
+    // InitState selects each new state. Preserve the active state of a live button.
+    const auto currentState = [](auto* background)
+    {
+        auto* current = background->Get(S_Current);
+        for (IBState state : { S_Disabled, S_Touched, S_Highlighted })
+            if (current && current == background->Get(state))
+                return state;
+        return S_Enabled;
+    };
+    const IBState active = m_background ? currentState(m_background) : currentState(m_back_frameline);
+    if (!InitTexture(texture, false))
+        return false;
+    if (m_background)
+        m_background->SetCurrentState(active);
+    else
+    {
+        for (IBState state : { S_Enabled, S_Disabled, S_Touched, S_Highlighted })
+            m_back_frameline->Get(state)->SetHorizontal(!vertical);
+        m_back_frameline->SetCurrentState(active);
+    }
+    return true;
+}
+
 bool CUI3tButton::InitTexture(pcstr tex_name, bool fatal /*= true*/)
 {
     string_path tex_enabled;
@@ -154,7 +188,25 @@ void CUI3tButton::SetTextureOffset(float x, float y)
     }
 }
 
-void CUI3tButton::Draw() { inherited::Draw(); }
+void CUI3tButton::Draw()
+{
+    // DrawTexture renders the active state itself. A second child pass with
+    // the XML texture would cover the themed image, including a transparent one.
+    CUIWindow* background = m_background ? static_cast<CUIWindow*>(m_background) : m_back_frameline;
+    if (themeBinding && m_bTextureEnable && background && !background->GetCustomDraw())
+    {
+        const auto visual = UITheme::View(themeBinding);
+        if (visual.image || visual.shaders || (visual.paint && (visual.paint->fields & (UITheme::RGB | UITheme::Alpha))))
+        {
+            background->SetCustomDraw(true);
+            inherited::Draw();
+            background->SetCustomDraw(false);
+            return;
+        }
+    }
+    inherited::Draw();
+}
+
 void CUI3tButton::DrawTexture()
 {
     if (m_bTextureEnable)
@@ -162,11 +214,17 @@ void CUI3tButton::DrawTexture()
         if (m_background)
         {
             m_background->SetStretchTexture(true);
-            m_background->Draw();
+            if (themeBinding && m_background->Get(S_Current))
+                UITheme::DrawBackground(*m_background->Get(S_Current), themeBinding);
+            else
+                m_background->Draw();
         }
         else if (m_back_frameline)
         {
-            m_back_frameline->Draw();
+            if (themeBinding && m_back_frameline->Get(S_Current))
+                UITheme::DrawBackground(*m_back_frameline->Get(S_Current), themeBinding);
+            else
+                m_back_frameline->Draw();
         }
     }
 }
@@ -242,5 +300,7 @@ void CUI3tButton::Update()
         textColor = m_dwTextColor[S_Enabled];
     }
 
+    // Keep the XML state colors and their fallback flags intact. CUILines
+    // composes the active caption over this native state, including its alpha.
     TextItemControl()->SetTextColor(textColor);
 }

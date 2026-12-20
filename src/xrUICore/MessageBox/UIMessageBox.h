@@ -29,6 +29,9 @@ public:
 
     virtual bool InitMessageBox(LPCSTR xml_template);
     void Clear();
+    void SetThemeId(pcstr id);
+    void RegisterDecoration(CUIWindow* child, pcstr id, pcstr part);
+    void TraceTheme();
     virtual void SetText(LPCSTR str);
     virtual LPCSTR GetText() const;
     LPCSTR GetHost();
@@ -69,5 +72,8 @@ protected:
     bool m_allowInputHandling{};
 
 private:
+    void ApplyTheme();
+    xr_string m_themeId, m_preset;
+    xr_vector<std::pair<CUIWindow*, xr_string>> m_decorations;
     DECLARE_SCRIPT_REGISTER_FUNCTION(CUIStatic);
 };

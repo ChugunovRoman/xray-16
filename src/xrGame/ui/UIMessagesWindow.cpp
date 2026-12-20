@@ -7,6 +7,8 @@
 // Copyright 2005 GSC Game World
 
 #include "StdAfx.h"
+#include "xrUICore/Static/UIStatic.h"
+#include "xrUICore/UITheme.h"
 #include "UIMessagesWindow.h"
 #include "../bodycam_motion.h"
 #include "../CommandMode.h"
@@ -61,9 +63,11 @@ void CUIMessagesWindow::Init(float x, float y, float width, float height)
     m_pGameLog->SetAutoDelete(true);
     m_pGameLog->Show(true);
     AttachChild(m_pGameLog);
+    UITheme::Bind(m_bodycamFrame, "messages", "", "bodycam_frame");
     if (IsGameTypeSingle())
     {
         CUIXmlInit::InitScrollView(xml, "sp_log_list", 0, m_pGameLog);
+        UITheme::Bind(*m_pGameLog, "messages", "", "sp_log_list");
     }
     else
     {
@@ -79,10 +83,12 @@ void CUIMessagesWindow::Init(float x, float y, float width, float height)
         AttachChild(m_pChatWnd);
 
         CUIXmlInit::InitScrollView(xml, "mp_log_list", 0, m_pGameLog);
+        UITheme::Bind(*m_pGameLog, "messages", "", "mp_log_list");
         CUIXmlInit::InitFont(xml, "mp_log_list:font", 0, color, pFont);
         m_pGameLog->SetTextAtrib(pFont, color);
 
         CUIXmlInit::InitScrollView(xml, "chat_log_list", 0, m_pChatLog);
+        UITheme::Bind(*m_pChatLog, "messages", "", "chat_log_list");
         m_inprogress_chat_log_rect = m_pChatLog->GetWndRect();
 
         m_in_pending_mode = false;
@@ -154,8 +160,7 @@ void CUIMessagesWindow::AddIconedPdaMessage(const GAME_NEWS_DATA* news)
     pItem->UIMsgText.SetTextST(news->news_text.c_str());
     pItem->UIMsgText.AdjustHeightToText();
 
-    pItem->SetColorAnimation(
-        "ui_main_msgs_short", LA_ONLYALPHA | LA_TEXTCOLOR | LA_TEXTURECOLOR, float(news->show_time));
+    pItem->SetMessageLifetime(float(news->show_time));
     if (news->faction_name.c_str() != nullptr)
     {
         pcstr icon = pSettingsFE->read_if_exists<pcstr>(news->faction_name.c_str(), "icon", make_string("icons\\patches\\%s", news->faction_name.c_str()).c_str());

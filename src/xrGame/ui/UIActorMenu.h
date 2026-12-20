@@ -300,6 +300,7 @@ protected:
     // Old style UI
     void InitializeInventoryMode(CUIXml& uiXml);
     void InitializeTradeMode(CUIXml& uiXml);
+    void ApplyMenuTheme(pcstr context);
     void InitializeSearchLootMode(CUIXml& uiXml);
     // Old style UI
 

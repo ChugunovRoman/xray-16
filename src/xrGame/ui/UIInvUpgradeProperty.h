@@ -41,6 +41,7 @@ protected:
 public:
     UIProperty();
 
+    void ApplyMenuTheme(pcstr context);
     void init_from_xml(CUIXml& ui_xml);
     bool init_property(shared_str const& property_id);
     Property_type* get_property();
@@ -65,11 +66,12 @@ private:
 protected:
     Properties_type m_properties_ui;
     ItemUpgrades_type m_temp_upgrade_vector;
-    CUIStatic* m_Upgr_line;
+    CUIStatic* m_Upgr_line{};
 
 public:
     UIInvUpgPropertiesWnd();
     ~UIInvUpgPropertiesWnd() override;
+    void ApplyMenuTheme(pcstr context);
     bool init_from_xml(LPCSTR xml_name);
 
     void set_upgrade_info(Upgrade_type& upgrade);

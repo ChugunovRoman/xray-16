@@ -1,4 +1,5 @@
 #include "pch.hpp"
+#include "UITheme.h"
 #include "UITabControl.h"
 #include "UITabButton.h"
 
@@ -71,6 +72,15 @@ bool CUITabControl::AddItem(LPCSTR pItemName, LPCSTR pTexName, Fvector2 pos, Fve
     return AddItem(pNewButton);
 }
 
+// Named tabs use their actual IDs, including buttons inserted after XML initialization.
+void CUITabControl::SetThemeWindow(pcstr window)
+{
+    m_themeWindow = window;
+    UITheme::Unbind(*this);
+    for (auto* tab : m_TabsArr)
+        UITheme::Bind(*tab, window, tab->m_btn_id.c_str(), "tab");
+}
+
 bool CUITabControl::AddItem(CUITabButton* pButton)
 {
     pButton->SetAutoDelete(true);
@@ -80,6 +90,12 @@ bool CUITabControl::AddItem(CUITabButton* pButton)
 
     AttachChild(pButton);
     m_TabsArr.push_back(pButton);
+    if (!m_themeWindow.empty())
+        UITheme::Bind(*pButton, m_themeWindow.c_str(), pButton->m_btn_id.c_str(), "tab");
+    else if (!themeBinding)
+        UITheme::AutoBind(*this, "native_tabs");
+    else
+        UITheme::Link(*this, *pButton, UITheme::Background, UITheme::Caption);
     R_ASSERT(pButton->m_btn_id.size());
     return true;
 }

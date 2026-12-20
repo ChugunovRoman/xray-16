@@ -7,6 +7,7 @@
 #endif
 
 #include "xrUICore/Static/UIStatic.h"
+#include "UIEditPaint.h"
 
 namespace text_editor
 {
@@ -19,6 +20,7 @@ class CUILines;
 
 class XRUICORE_API CUIMultiLineEdit : public CUIStatic
 {
+    friend struct UITheme::Parts;
 protected:
     using inherited = CUIStatic;
     typedef fastdelegate::FastDelegate0<void> Callback;
@@ -47,6 +49,14 @@ public:
     void Enable(bool status) override;
 
     void CaptureFocus(bool bCapture);
+    bool HasInputFocus() const { return m_bInputFocus; }
+    void SetCaretColor(u32 color) { m_paint.caret = color; m_paint.customCaret = true; }
+    u32 GetCaretColor()
+    {
+        return UITheme::Style(themeBinding, UITheme::Caret).Color(m_paint.customCaret ? m_paint.caret : GetTextColor());
+    }
+    void SetSelectionColor(u32 color) { m_paint.highlight = color; }
+    u32 GetSelectionColor() const { return UITheme::Style(themeBinding, UITheme::Selection).Color(m_paint.highlight); }
     void SetNextFocusCapturer(CUIMultiLineEdit* next_capturer) { m_next_focus_capturer = next_capturer; }
 
     void ClearText();
@@ -78,7 +88,8 @@ private:
 
     text_editor::multiline_edit_control* m_editor_control;
     u32 m_last_key_state_time;
-    bool m_bInputFocus;
+    UIEditPaint::Palette m_paint;
+    bool m_bInputFocus{};
     bool m_force_update;
     bool m_read_mode;
     CUIMultiLineEdit* m_next_focus_capturer;

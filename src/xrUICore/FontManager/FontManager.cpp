@@ -2,7 +2,8 @@
 #include "FontManager.h"
 #include "xrEngine/GameFont.h"
 
-CFontManager::CFontManager()
+// Refresh font metrics before UICore refits surviving themed labels.
+CFontManager::CFontManager() : CUIResetNotifier(REG_PRIORITY_HIGH)
 {
     m_all_fonts.push_back(&pFontMedium);
     m_all_fonts.push_back(&pFontDI);
@@ -54,8 +55,9 @@ void CFontManager::InitializeFont(CGameFont*& F, LPCSTR section, u32 flags)
     F->m_font_name = section;
 #endif
 
-    if (pSettings->line_exist(section, "interval"))
-        F->SetInterval(pSettings->r_fvector2(section, "interval"));
+    float x, y;
+    if (CGameFont::ReadInterval(section, x, y))
+        F->SetInterval(x, y);
 }
 
 CFontManager::~CFontManager()

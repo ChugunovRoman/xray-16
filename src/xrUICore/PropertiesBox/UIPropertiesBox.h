@@ -5,6 +5,7 @@
 
 class XRUICORE_API CUIPropertiesBox final : public CUIFrameWindow, public CUIWndCallback
 {
+    friend struct UITheme::Parts;
 private:
     typedef CUIFrameWindow inherited;
 

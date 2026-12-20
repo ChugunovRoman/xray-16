@@ -6,6 +6,7 @@ class CUIStatic;
 
 class XRUICORE_API CUIListBoxItem : public CUIFrameLineWnd, public CUISelectable
 {
+    friend struct UITheme::Parts;
     typedef CUIFrameLineWnd inherited;
 
 public:
@@ -39,6 +40,7 @@ public:
 
 protected:
     CUIStatic* m_text;
+    xr_vector<CUIStatic*> m_textFields;
     u32 tag;
     void* pData;
     float FieldsLength() const;

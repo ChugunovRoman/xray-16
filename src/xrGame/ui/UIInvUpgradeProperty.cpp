@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "xrUICore/UITheme.h"
 #include "UIInvUpgradeProperty.h"
 #include "UIInvUpgradeInfo.h"
 
@@ -33,6 +34,18 @@ void UIProperty::init_from_xml(CUIXml& ui_xml)
 
     m_ui_icon = UIHelper::CreateStatic(ui_xml, "properties:icon", this);
     m_ui_text = UIHelper::CreateStatic(ui_xml, "properties:text", this);
+}
+
+void UIProperty::ApplyMenuTheme(pcstr context)
+{
+    UITheme::Named(m_ui_text, "actor_menu", "property_text", context);
+}
+
+void UIInvUpgPropertiesWnd::ApplyMenuTheme(pcstr context)
+{
+    UITheme::Named(m_Upgr_line, "actor_menu", "upgr_line", context);
+    for (auto* property : m_properties_ui)
+        property->ApplyMenuTheme(context);
 }
 
 bool UIProperty::init_property(shared_str const& property_id)

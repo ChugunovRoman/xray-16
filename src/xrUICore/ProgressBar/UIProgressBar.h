@@ -30,6 +30,11 @@ protected:
     float m_MaxPos{ 1.0f + EPS };
 
     float m_CurrentLength{};
+    bool m_allowThemeColors{};
+    enum class Comparison : u8 { None, Lower, Higher } m_comparison{Comparison::None};
+    u32 m_comparisonColor{};
+    float Fraction() const;
+    u32 FillColor(u32 base) const;
 
     Fcolor m_minColor{};
     Fcolor m_middleColor{};
@@ -69,6 +74,8 @@ public:
     bool IsShownBackground() const { return m_UIBackgroundItem.GetVisible(); }
     void ShowBackground(bool status) { m_UIBackgroundItem.SetVisible(status); }
 
+    void SetThemeColorsAllowed(bool allowed) { m_allowThemeColors = allowed; }
+    bool UsesGradient() const { return m_bUseGradient; }
     void UseGradient(bool status) { m_bUseGradient = status; }
     void UseColor(bool status) { m_bUseColor = status; }
 

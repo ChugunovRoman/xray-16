@@ -1,4 +1,5 @@
 #include "pch.hpp"
+#include "UITheme.h"
 #include "UIListBoxItem.h"
 #include "ScrollView/UIScrollView.h"
 #include "Common/object_broker.h"
@@ -21,7 +22,9 @@ void CUIListBoxItem::SetTAG(u32 value) { tag = value; }
 u32 CUIListBoxItem::GetTAG() { return tag; }
 void CUIListBoxItem::Draw()
 {
-    if (m_bSelected)
+    const auto visual = UITheme::View(themeBinding);
+    if (visual.shaders || (m_bTextureVisible && (m_bSelected ||
+        (visual.paint && (visual.paint->fields & (UITheme::RGB | UITheme::Alpha))))))
         DrawElements();
 
     CUIWindow::Draw();
@@ -113,10 +116,15 @@ CUIStatic* CUIListBoxItem::AddTextField(LPCSTR txt, float width)
 
     AttachChild(st);
 
-    st->SetFont(GetFont());
-    st->SetTextColor(GetTextColor());
+    // A column added after binding must inherit the unpainted values.
+    st->SetFont(m_text ? m_text->TextItemControl()->GetUnstyledFont() : nullptr);
+    st->SetTextColor(m_text ? m_text->TextItemControl()->GetUnstyledTextColor() : 0xffffffff);
     st->SetText(txt);
     st->SetVTextAlignment(valCenter);
+    const auto index = m_textFields.size();
+    m_textFields.push_back(st);
+    if (themeBinding)
+        UITheme::Link(*this, *st, UITheme::NoPart, index < 128 ? UITheme::Part(UITheme::Column + index) : UITheme::RowText, true);
     return st;
 }
 

@@ -112,6 +112,8 @@
     <ClInclude Include="ui_focus.h" />
     <ClInclude Include="ui_styles.h" />
     <ClInclude Include="ui_base.h" />
+    <ClInclude Include="UITheme.h" />
+    <ClInclude Include="EditBox\UIEditPaint.h" />
     <ClInclude Include="ui_defs.h" />
     <ClInclude Include="Windows\UIFrameLineWnd.h" />
     <ClInclude Include="Windows\UIFrameWindow.h" />
@@ -175,6 +177,8 @@
     <ClCompile Include="ui_focus.cpp" />
     <ClCompile Include="ui_styles.cpp" />
     <ClCompile Include="ui_base.cpp" />
+    <ClCompile Include="UITheme.cpp" />
+    <ClCompile Include="UIThemeParts.cpp" />
     <ClCompile Include="Windows\UIFrameLineWnd.cpp" />
     <ClCompile Include="Windows\UIFrameWindow.cpp" />
     <ClCompile Include="Windows\UIWindow.cpp" />

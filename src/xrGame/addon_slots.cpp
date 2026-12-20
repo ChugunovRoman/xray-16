@@ -1,6 +1,7 @@
 #include "StdAfx.h"
 
 #include "addon_slots.h"
+#include "xrUICore/UITheme.h"
 #include "addon_host.h"
 #include "addon_content.h"
 #include "addon_event_bus.h"
@@ -64,6 +65,9 @@ constexpr pcstr kSlotDefaultFiles = "slots"; // [slot.<slot>] files: <addon>\slo
 constexpr pcstr kSlotWorldGroup = "world"; // the group of the layers of the pack (LevelPackLayers)
 constexpr pcstr kSlotLayerPrefix = "slot:";
 constexpr pcstr kSlotAddonLayerPrefix = "addon:";
+// The providers of the base: [<slot>.provider.<id>] of slots.ltx (a variant the base itself gives, not an addon)
+constexpr pcstr kSlotProviderMark = ".provider.";
+constexpr pcstr kSlotProviderName = "st_slot_provider_"; // the default string id of such a provider: + its id
 
 xr_vector<SlotInfo> g_slot_list;
 bool g_slot_initialized = false;
@@ -199,7 +203,10 @@ SlotInfo MakeSlot(const xr_string& id, const xr_string& owner)
 }
 
 // configs\misc\slots\slots.ltx: [<slot>] name = <string id>, apply = menu | restart | live, save_bound = true | false,
-// preview = <texture of the base (core)>. Read before anything is mounted: the file of the base, not of an addon.
+// preview = <texture of the base (core)>; [<slot>.provider.<id>] name = <string id>, description = <string id>,
+// preview = <texture of the base> - a variant the base itself gives for the slot (not an addon): it brings no files of
+// its own and no Lua entry of an addon, the scripts of the base read the choice (addons.slot_active). Read before
+// anything is mounted: the file of the base, not of an addon.
 void ReadBaseSlots()
 {
     string_path file_name;
@@ -209,10 +216,17 @@ void ReadBaseSlots()
         Msg("! [slots] '%s' not found: the base declares the slot %s only", file_name, kWorldSlot);
         return;
     }
+    xr_vector<const CInifile::Sect*> provider_sections; // [<slot>.provider.<id>]: read after the slots
     const CInifile ini(file_name, true, true, false);
     for (const CInifile::Sect* section : ini.sections())
     {
         const xr_string id = SlotLower(section->Name.c_str());
+        // The variants of the base: not slots of their own, read once the slots are known (the loop below)
+        if (id.find(kSlotProviderMark) != xr_string::npos)
+        {
+            provider_sections.push_back(section);
+            continue;
+        }
         if (!SlotIdValid(id) || FindSlotMutable(id))
         {
             Msg("! [slots] %s: [%s] is not a slot id (a-z 0-9 _ .) or is there twice, ignored", kSlotCatalog,
@@ -251,6 +265,59 @@ void ReadBaseSlots()
             slot.live = false;
         }
         g_slot_list.push_back(std::move(slot));
+    }
+
+    // The variants the base itself gives for a slot: no files of their own, no Lua entry of an addon (builtin); the base
+    // scripts read the choice (addons.slot_active). name / description - string ids, preview - texture of the base
+    for (const CInifile::Sect* section : provider_sections)
+    {
+        const pcstr sect = section->Name.c_str();
+        const xr_string id = SlotLower(sect);
+        const size_t mark = id.find(kSlotProviderMark);
+        const xr_string slot_id = id.substr(0, mark);
+        const xr_string provider_id = id.substr(mark + xr_strlen(kSlotProviderMark));
+        if (!SlotIdValid(provider_id) || provider_id == kCoreProvider)
+        {
+            Msg("! [slots] %s: [%s] a provider of the base is [<slot>.provider.<id>] (a-z 0-9 _ ., not '%s'), ignored",
+                kSlotCatalog, sect, kCoreProvider);
+            continue;
+        }
+        SlotInfo* slot = FindSlotMutable(slot_id);
+        if (!slot)
+        {
+            Msg("! [slots] %s: [%s] the slot %s is not declared in this file, ignored", kSlotCatalog, sect,
+                slot_id.c_str());
+            continue;
+        }
+        if (slot->id == kWorldSlot)
+        {
+            Msg("~ [slots] %s: [%s] the location packs provide the slot %s, ignored", kSlotCatalog, sect, kWorldSlot);
+            continue;
+        }
+        if (slot->find(provider_id.c_str()))
+        {
+            Msg("! [slots] %s: [%s] the slot %s has the provider %s already, ignored", kSlotCatalog, sect,
+                slot->id.c_str(), provider_id.c_str());
+            continue;
+        }
+        for (const CInifile::Item& line : section->Data)
+        {
+            const pcstr key = line.first.c_str();
+            if (0 != xr_stricmp(key, "name") && 0 != xr_stricmp(key, "description") && 0 != xr_stricmp(key, "preview"))
+                Msg("~ [slots] %s: [%s] '%s' is not read for a provider of the base (name, description, preview), "
+                    "ignored", kSlotCatalog, sect, key);
+        }
+        ProviderInfo& provider = slot->providers.emplace_back();
+        provider.id = provider_id;
+        provider.builtin = true; // no files of its own and no addon: the base scripts read the choice
+        provider.name = kSlotProviderName + provider_id;
+        if (ini.line_exist(sect, "name") && ini.r_string(sect, "name")[0])
+            provider.name = ini.r_string(sect, "name");
+        if (ini.line_exist(sect, "description"))
+            provider.description = ini.r_string(sect, "description");
+        if (ini.line_exist(sect, "preview"))
+            provider.preview = ini.r_string(sect, "preview");
+        Msg("* [slots] %s = %s, a variant of the base", slot->id.c_str(), provider_id.c_str());
     }
 }
 
@@ -873,11 +940,20 @@ void ApplyContentSet(const LevelPackInfo* world, xr_vector<size_t> target, bool 
     // (with the persistent), IGame_Persistent::OnAppStart (Environment().load()) does not read them again
     if (g_pGamePersistent->pEnvironment)
         g_pGamePersistent->Environment().OnContentChanged();
+    bool providers_changed = world != &ActiveLevelPack();
+    for (size_t i = 0; i < g_slot_list.size() && !providers_changed; ++i)
+        providers_changed = g_slot_list[i].id != kWorldSlot && target[i] != g_slot_list[i].active;
+    const bool restart_scripts = content_changed || providers_changed;
     // The ids of the ui textures (ui\textures_descr\ of the layers: the spots and the maps of a pack, the icons of an
     // addon) and the color defs: read with the UI at the start, before any layer, as ui_restart reads them. A window
     // copies what it takes from there; the menu is built again below
     if (GEnv.UI)
+    {
+        // slot.active still describes the old layers. Publish only in the new Lua state.
+        if (restart_scripts)
+            UITheme::Clear();
         UI().OnUIReset();
+    }
     // The loading screen: its layout (ui_mm_loading_screen.xml) and textures from the new layers, after the ui
     // textures. Never shown here: no level, no precache (OnFrame, ApplyStartupNow). Only once it is made: at the early
     // mount of the start the loading screen of OnAppStart is not there yet (it reads the layers mounted now)
@@ -898,9 +974,6 @@ void ApplyContentSet(const LevelPackInfo* world, xr_vector<size_t> target, bool 
     // A provider that brings no files (only [slot.*] entry, a plugin) changes no layer: the Lua state is made again
     // all the same - only a new state runs the entry of the provider now active (gw_slots.run_next_entry, on_load) and
     // drops the registrations of the one that went. The configs and the strings above stay (their files are the same)
-    bool providers_changed = world != &ActiveLevelPack();
-    for (size_t i = 0; i < g_slot_list.size() && !providers_changed; ++i)
-        providers_changed = g_slot_list[i].id != kWorldSlot && target[i] != g_slot_list[i].active;
     SetActiveLevelPack(*world);
     if (world != requested_world)
     {
@@ -928,7 +1001,7 @@ void ApplyContentSet(const LevelPackInfo* world, xr_vector<size_t> target, bool 
     // must not take a model of the same name from there. Only over a content or a set of providers that is not what it
     // was, and only when there is a menu: at the early mount of the start (no CMainMenu yet) the Lua state is made
     // again right after this (gw::RestartLuaForStartupContent) and the menu is built on the new content
-    if ((content_changed || providers_changed) && MainMenu())
+    if (restart_scripts && MainMenu())
         MainMenu()->RestartScripts([] { GEnv.Render->models_Clear(true); });
 
     CSpawnSmartTerrainMapDataSource::StartSharedLoadingWhenIdle("all");
@@ -1536,8 +1609,10 @@ void RequestStartup(pcstr pack_id)
         if (slot.id == kWorldSlot)
             continue;
         const ProviderInfo* provider = ChosenProvider(slot);
-        if (!provider->builtin)
-            QueueProvider(slot.id, provider->id);
+        // A variant of the base is not the base itself: the scripts of the base read the choice
+        if (provider->id == kCoreProvider)
+            continue;
+        QueueProvider(slot.id, provider->id);
     }
     if (g_slot_request.world_set || !g_slot_request.providers.empty() || !g_slot_base_content.empty())
         g_slot_request.pending = true;

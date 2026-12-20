@@ -1,4 +1,6 @@
 #include "StdAfx.h"
+#include "xrUICore/Static/UIStatic.h"
+#include "xrUICore/UITheme.h"
 #include "bodycam_motion.h"
 #include "UIZoneMap.h"
 #include "CommandMode.h"
@@ -119,12 +121,32 @@ void CUIZoneMap::Init(bool motionIconAttached)
         m_originalAlignments[i]=windows[i]->GetAlignment();
     }
     m_originalTexture=uiXml.Read("minimap:background:texture",0,"ui_inGame2_Radar_main_window");
-    if(m_clock_wnd)m_clockColor=m_clock_wnd->GetTextColor();
-    m_counterColor=m_Counter_text.GetTextColor();
-    if(m_clock_wnd){m_clockVAlign=m_clock_wnd->TextItemControl()->GetVTextAlignment();m_clockAlign=m_clock_wnd->TextItemControl()->GetTextAlignment();}
-    m_counterVAlign=m_Counter_text.TextItemControl()->GetVTextAlignment();m_counterAlign=m_Counter_text.TextItemControl()->GetTextAlignment();
-    m_clockFont=m_clock_wnd?m_clock_wnd->GetFont():nullptr;
-    m_counterFont=m_Counter_text.GetFont();
+    if (m_clock_wnd)
+    {
+        auto* clock = m_clock_wnd->TextItemControl();
+        m_clockColor = clock->GetUnstyledTextColor();
+        m_clockFont = clock->GetUnstyledFont();
+        m_clockVAlign = clock->GetVTextAlignment();
+        m_clockAlign = clock->GetTextAlignment();
+    }
+    auto* counter = m_Counter_text.TextItemControl();
+    m_counterColor = counter->GetUnstyledTextColor();
+    m_counterFont = counter->GetUnstyledFont();
+    m_counterVAlign = counter->GetVTextAlignment();
+    m_counterAlign = counter->GetTextAlignment();
+
+    UITheme::Bind(m_background, "minimap", "", "background");
+    UITheme::Bind(m_compass, "minimap", "", "compass");
+    if (IsGameTypeSingle())
+    {
+        UITheme::Bind(m_Counter, "minimap", "", "static_counter");
+        UITheme::Bind(m_Counter_text, "minimap", "", "counter_text");
+    }
+    UITheme::Named(m_clock_wnd, "minimap", "clock_wnd");
+    UITheme::Named(m_pointerDistanceText, "minimap", "dist_text");
+    for (auto& edge : m_commandEdges)
+        UITheme::Bind(edge, "minimap", "", "command_edge");
+
     m_background.AttachChild(&m_bodycamContacts);m_bodycamContacts.Show(false);
     m_bodycamLamp.SetStretchTexture(true);
     m_background.AttachChild(&m_bodycamLamp);
@@ -377,9 +399,12 @@ void CUIZoneMap::ApplyBodycamStyle()
                 Frect().set(x-tx,y,x,y+h),Frect().set(x+w,y,x+w+tx,y+h)};
             for(u32 i=0;i<4;++i)
             {
-                m_commandEdges[i].InitTexture("ui\\gw_command\\white");
-                m_commandEdges[i].SetStretchTexture(true);
-                m_commandEdges[i].SetTextureColor(color_rgba(201,175,137,210));
+                if (reset)
+                {
+                    m_commandEdges[i].InitTexture("ui\\gw_command\\white");
+                    m_commandEdges[i].SetStretchTexture(true);
+                    m_commandEdges[i].SetTextureColor(color_rgba(201,175,137,210));
+                }
                 m_commandEdges[i].SetWndRect(edges[i]);
             }
         }

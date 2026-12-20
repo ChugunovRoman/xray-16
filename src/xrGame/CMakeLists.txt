@@ -2376,7 +2376,9 @@ target_sources(xrGame PRIVATE
     ui/UIMapWnd.cpp
     ui/UIMapWnd.h
     ui/UIMessageBoxEx.cpp
+    ui/UIThemeBridge.cpp
     ui/UIMessageBoxEx.h
+    ui/UIThemeBridge.h
     ui/UIMessagesWindow.cpp
     ui/UIMessagesWindow.h
     ui/UIMMShniaga.cpp

@@ -8,6 +8,7 @@
 
 #include "pch.hpp"
 #include "UILines.h"
+#include "UITheme.h"
 #include "XML/UIXmlInitBase.h"
 #include "xrCore/Text/StringConversion.hpp"
 #include "xrCore/Text/Utf8Utils.hpp"
@@ -164,8 +165,8 @@ void CUILines::SetEllipsis(bool mode) { uFlags.set(flEllipsis, mode); }
 void CUILines::SetUseNewLineMode(bool mode) { uFlags.set(flRecognizeNewLine, mode); }
 void CUILines::SetText(const char* text)
 {
-    if (!m_pFont)
-        m_pFont = UI().Font().pFontLetterica16Russian;
+    if (!m_unstyledFont)
+        SetFont(UI().Font().pFontLetterica16Russian);
 
     if (text && text[0] != 0)
     {
@@ -364,8 +365,21 @@ float CUILines::GetVisibleHeight()
     }
 }
 
+void CUILines::SetTheme(const UITheme::Paint& paint, bool refresh)
+{
+    // ReInit may change metrics without replacing the font object.
+    if (refresh)
+        uFlags.set(flNeedReparse, true);
+    m_themeText = paint.fields ? &paint : nullptr;
+    SetTextColor(m_unstyledColor);
+    SetFont(m_unstyledFont);
+}
+
 void CUILines::SetTextColor(u32 color)
 {
+    m_unstyledColor = color;
+    if (m_themeText)
+        color = m_themeText->Color(color);
     if (color == m_dwTextColor)
         return;
     uFlags.set(flNeedReparse, true);
@@ -374,6 +388,9 @@ void CUILines::SetTextColor(u32 color)
 
 void CUILines::SetFont(CGameFont* pFont)
 {
+    m_unstyledFont = pFont;
+    if (m_themeText && m_themeText->font)
+        pFont = m_themeText->font;
     if (pFont == m_pFont)
         return;
     uFlags.set(flNeedReparse, true);
@@ -835,7 +852,10 @@ u32 CUILines::GetColorFromText(const xr_string& str) const
     single_color = str.substr(comma3_pos + 1, end - 1);
     const u32 b = atoi(single_color.c_str());
 
-    return color_argb(a, r, g, b);
+    const u32 parsed = color_argb(a, r, g, b);
+    if (m_themeColorAlias && parsed == m_themeColorAlias && m_themeText && (m_themeText->fields & UITheme::RGB))
+        return m_dwTextColor;
+    return parsed;
 }
 
 CUILine CUILines::ParseTextToColoredLine(const std::string_view& str)

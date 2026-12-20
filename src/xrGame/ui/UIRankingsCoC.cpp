@@ -1,4 +1,6 @@
 #include "StdAfx.h"
+#include "xrUICore/Static/UIStatic.h"
+#include "xrUICore/UITheme.h"
 
 #include "UIRankingsCoC.h"
 #include "UIXmlInit.h"
@@ -26,8 +28,8 @@ void CUIRankingsCoC::init_from_xml(CUIXml& xml, u8 index, bool bUnique)
     xml.SetLocalRoot(node);
 
     m_index = index;
-    m_name  = UIHelper::CreateStatic(xml, "name", this);
-    m_descr = UIHelper::CreateStatic(xml, "descr", this);
+    m_name  = UITheme::Named(UIHelper::CreateStatic(xml, "name", this), "pda_ranking", "name", "ranking");
+    m_descr = UITheme::Named(UIHelper::CreateStatic(xml, "descr", this), "pda_ranking", "descr", "ranking");
     m_icon  = UIHelper::CreateStatic(xml, "icon", this);
     m_hint  = UIHelper::CreateHint(xml, "hint_wnd");
     //m_border = UIHelper::CreateStatic(xml, "border", this);

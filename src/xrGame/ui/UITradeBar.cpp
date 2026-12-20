@@ -1,4 +1,6 @@
 #include "StdAfx.h"
+#include "xrUICore/Static/UIStatic.h"
+#include "xrUICore/UITheme.h"
 #include "UITradeBar.h"
 #include "UIHelper.h"
 
@@ -7,17 +9,18 @@ void CUITradeBar::init_from_xml(CUIXml& uiXml, pcstr path)
     const XML_NODE stored_root = uiXml.GetLocalRoot();
 
     CUIXmlInit::InitStatic(uiXml, path, 0, this);
+    UITheme::Bind(*this, "actor_menu", "trade", "trade_bar");
 
     uiXml.SetLocalRoot(uiXml.NavigateToNode(path, 0));
 
     if (!CallOfPripyatMode)
     {
-        m_TradeCaption = UIHelper::CreateStatic(uiXml, "trade_caption", this, false);
+        m_TradeCaption = UITheme::Named(UIHelper::CreateStatic(uiXml, "trade_caption", this, false), "actor_menu", "trade_caption", "trade");
         if (m_TradeCaption)
             m_TradeCaption->AdjustWidthToText();
     }
-    m_TradePrice = UIHelper::CreateStatic(uiXml, "trade_price", this);
-    m_TradeWeightMax = UIHelper::CreateStatic(uiXml, "trade_weight_max", this);
+    m_TradePrice = UITheme::Named(UIHelper::CreateStatic(uiXml, "trade_price", this), "actor_menu", "trade_price", "trade");
+    m_TradeWeightMax = UITheme::Named(UIHelper::CreateStatic(uiXml, "trade_weight_max", this), "actor_menu", "trade_weight_max", "trade");
 
     uiXml.SetLocalRoot(stored_root);
 }

@@ -1,5 +1,6 @@
 #include "pch.hpp"
 #include "ui_base.h"
+#include "UITheme.h"
 #include "Cursor/UICursor.h"
 #include "xrCore/XML/XMLDocument.hpp"
 #include "XML/UIXmlInitBase.h"
@@ -205,7 +206,8 @@ void UICore::PopScissor()
     }
 }
 
-UICore::UICore()
+// Resolve atlases and themes after fonts, before ordinary windows rebuild.
+UICore::UICore() : CUIResetNotifier(REG_PRIORITY_HIGH - 1)
 {
     if (!GEnv.isDedicatedServer)
     {
@@ -241,10 +243,13 @@ void UICore::OnUIReset()
 
     ReadTextureInfo();
     CUIXmlInitBase::InitColorDefs();
+    if (GEnv.UI == this)
+        UITheme::ResetResources();
 }
 
 UICore::~UICore()
 {
+    UITheme::Clear();
     xr_delete(m_pFontManager);
     xr_delete(m_pUICursor);
     CUIXmlInitBase::DeleteColorDefs();

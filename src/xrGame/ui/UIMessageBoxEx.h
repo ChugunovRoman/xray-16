@@ -9,6 +9,8 @@ class CUIMessageBoxEx final : public CUIDialogWnd, public CUIWndCallback
 public:
     CUIMessageBoxEx();
     virtual ~CUIMessageBoxEx();
+    void SetThemeId(pcstr id);
+    void TraceTheme();
     void SetText(LPCSTR text);
     LPCSTR GetText();
     virtual bool InitMessageBox(LPCSTR xml_template);

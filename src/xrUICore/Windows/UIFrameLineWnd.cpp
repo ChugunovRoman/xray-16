@@ -1,6 +1,7 @@
 #include "pch.hpp"
 
 #include "UIFrameLineWnd.h"
+#include "UITheme.h"
 
 #include "Static/UIStatic.h"
 #include "XML/UITextureMaster.h"
@@ -90,14 +91,18 @@ void draw_rect(Fvector2 LTp, Fvector2 RBp, Fvector2 LTt, Fvector2 RBt, u32 clr, 
 
 void CUIFrameLineWnd::DrawElements() const
 {
+    const auto visual = UITheme::View(themeBinding);
+    const auto* parts = visual.rects ? visual.rects : m_tex_rect;
+    const auto* shaders = visual.shaders ? visual.shaders : m_shader;
+    const u32 color = visual.Color(m_texture_color);
     Frect rect;
     GetAbsoluteRect(rect);
     UI().ClientToScreenScaled(rect.lt);
     UI().ClientToScreenScaled(rect.rb);
 
-    float first_len  = bHorizontal ? m_tex_rect[flFirst].width()  : m_tex_rect[flFirst].height();
-    float second_len = bHorizontal ? m_tex_rect[flSecond].width() : m_tex_rect[flSecond].height();
-    float back_len   = bHorizontal ? m_tex_rect[flBack].width()   : m_tex_rect[flBack].height();
+    float first_len  = bHorizontal ? parts[flFirst].width()  : parts[flFirst].height();
+    float second_len = bHorizontal ? parts[flSecond].width() : parts[flSecond].height();
+    float back_len   = bHorizontal ? parts[flBack].width()   : parts[flBack].height();
 
     if (bHorizontal)
     {
@@ -126,12 +131,13 @@ void CUIFrameLineWnd::DrawElements() const
         back_tiles     = iFloor(back_tiles_full);
         back_remainder = back_tiles_full - float(back_tiles);
     }
-    else if (back_available_len < 0.0f)
+    else if (back_available_len < 0.0f && first_len + second_len > 0.f)
     {
-        if (bHorizontal)
-            rect.x2 -= back_len;
-        else
-            rect.y2 -= back_len;
+        // Short thumbs still have to fit between the two arrow hit targets.
+        const float span = _max(0.f, total_line_len);
+        const float scale = span / (first_len + second_len);
+        first_len *= scale;
+        second_len = span - first_len;
     }
 
     float cursor{};
@@ -168,25 +174,25 @@ void CUIFrameLineWnd::DrawElements() const
 
         // 50r-slow-disk-async-textures.md: bound first - a texture still being read (a slow disk) is not drawn and
         // its size not asked (that would read it now)
-        GEnv.UIRender->SetShader(*m_shader[segment]);
-        if (m_shader[segment]->BaseTexturePending())
+        GEnv.UIRender->SetShader(*shaders[segment]);
+        if (shaders[segment]->BaseTexturePending())
             return;
         Fvector2 ts{};
-        m_shader[segment]->GetBaseTextureResolution(ts);
+        shaders[segment]->GetBaseTextureResolution(ts);
 
-        draw_rect(lt, rb, tex_rect.lt, tex_rect.rb, m_texture_color, ts);
+        draw_rect(lt, rb, tex_rect.lt, tex_rect.rb, color, ts);
     };
 
     bool one_shader = false;
-    if (m_shader[flFirst] == m_shader[flBack] && m_shader[flBack] == m_shader[flSecond])
+    if (shaders[flFirst] == shaders[flBack] && shaders[flBack] == shaders[flSecond])
         one_shader = true;
 
     // first
     const auto first_tiles = one_shader ? total_tiles + 2 : 1;
     GEnv.UIRender->StartPrimitive(6 * first_tiles, IUIRender::ptTriList, UI().m_currentPointType);
-    draw_tile(first_len, m_tex_rect[flFirst], flFirst);
+    draw_tile(first_len, parts[flFirst], flFirst);
 
-    if (!one_shader)
+    if (!one_shader && total_tiles)
     {
         GEnv.UIRender->FlushPrimitive();
         GEnv.UIRender->StartPrimitive(6 * total_tiles, IUIRender::ptTriList, UI().m_currentPointType);
@@ -195,12 +201,12 @@ void CUIFrameLineWnd::DrawElements() const
     // back
     for (u32 i = 0; i < back_tiles; ++i)
     {
-        draw_tile(back_len, m_tex_rect[flBack], flBack);
+        draw_tile(back_len, parts[flBack], flBack);
     }
 
     if (back_remainder > 0.0f)
     {
-        Frect remainder_tc = m_tex_rect[flBack];
+        Frect remainder_tc = parts[flBack];
         if (bHorizontal)
             remainder_tc.rb.x = remainder_tc.lt.x + remainder_tc.width() * back_remainder;
         else
@@ -216,7 +222,7 @@ void CUIFrameLineWnd::DrawElements() const
     }
 
     // second
-    draw_tile(second_len, m_tex_rect[flSecond], flSecond);
+    draw_tile(second_len, parts[flSecond], flSecond);
     GEnv.UIRender->FlushPrimitive();
 }
 

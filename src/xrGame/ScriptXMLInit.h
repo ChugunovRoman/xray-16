@@ -39,6 +39,8 @@ class CScriptXmlInit
 public:
     void ParseFile(LPCSTR xml_file);
     void ParseShTexInfo(pcstr xml_file);
+    bool HasNode(pcstr path, double index = 0) const;
+    bool HasTextTemplate(pcstr path, double index = 0) const;
     void InitWindow(LPCSTR path, int index, CUIWindow* pWnd);
     UIHint* InitHint(pcstr path, CUIWindow* parent);
     CUIFrameWindow* InitFrame(LPCSTR path, CUIWindow* parent);

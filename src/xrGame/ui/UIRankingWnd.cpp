@@ -6,6 +6,9 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "xrUICore/Static/UIStatic.h"
+#include "xrUICore/Windows/UIFrameWindow.h"
+#include "xrUICore/UITheme.h"
 #include "UIRankingWnd.h"
 #include "UIXmlInit.h"
 #include "xrUICore/ProgressBar/UIProgressBar.h"
@@ -88,11 +91,11 @@ bool CUIRankingWnd::Init()
     CUIXmlInit::InitWindow(xml, "main_wnd", 0, this);
     m_delay = (u32)xml.ReadAttribInt("main_wnd", 0, "delay", 3000);
 
-    if (!UIHelper::CreateFrameWindow(xml, "background", this, false))
-        std::ignore = UIHelper::CreateFrameLine(xml, "background", this, false);
+    if (!UITheme::Named(UIHelper::CreateFrameWindow(xml, "background", this, false), "pda_ranking", "background"))
+        UITheme::Named(UIHelper::CreateFrameLine(xml, "background", this, false), "pda_ranking", "background_line");
 
-    std::ignore = UIHelper::CreateStatic(xml, "center_background", this, false);
-    std::ignore = UIHelper::CreateFrameWindow(xml, "down_background", this, false);
+    UITheme::Named(UIHelper::CreateStatic(xml, "center_background", this, false), "pda_ranking", "center_background");
+    UITheme::Named(UIHelper::CreateFrameWindow(xml, "down_background", this, false), "pda_ranking", "down_background");
 
     if (xml.NavigateToNode("actor_ch_info"))
     {
@@ -113,10 +116,10 @@ bool CUIRankingWnd::Init()
         }
     }
 
-    std::ignore = UIHelper::CreateFrameWindow(xml, "actor_icon_over", this, false);
+    UITheme::Named(UIHelper::CreateFrameWindow(xml, "actor_icon_over", this, false), "pda_ranking", "actor_icon_over");
 
-    auto* money_caption = UIHelper::CreateStatic(xml, "money_caption", this, false);
-    m_money_value = UIHelper::CreateStatic(xml, "money_value", this, false);
+    auto* money_caption = UITheme::Named(UIHelper::CreateStatic(xml, "money_caption", this, false), "pda_ranking", "money_caption");
+    m_money_value = UITheme::Named(UIHelper::CreateStatic(xml, "money_value", this, false), "pda_ranking", "money_value");
     if (money_caption && m_money_value)
     {
         money_caption->AdjustWidthToText();
@@ -125,7 +128,7 @@ bool CUIRankingWnd::Init()
         m_money_value->SetWndPos(pos);
     }
 
-    if (auto* center_caption = UIHelper::CreateStatic(xml, "center_caption", this, false))
+    if (auto* center_caption = UITheme::Named(UIHelper::CreateStatic(xml, "center_caption", this, false), "pda_ranking", "center_caption"))
     {
         string256 buf;
         xr_strcpy(buf, center_caption->GetText());
@@ -133,9 +136,9 @@ bool CUIRankingWnd::Init()
         center_caption->SetText(buf);
     }
 
-    std::ignore = UIHelper::CreateStatic   (xml, "fraction_static", this, false);
-    std::ignore = UIHelper::CreateFrameLine(xml, "fraction_line1", this, false);
-    std::ignore = UIHelper::CreateFrameLine(xml, "fraction_line2", this, false);
+    UITheme::Named(UIHelper::CreateStatic   (xml, "fraction_static", this, false), "pda_ranking", "fraction_static");
+    UITheme::Named(UIHelper::CreateFrameLine(xml, "fraction_line1", this, false), "pda_ranking", "fraction_line1");
+    UITheme::Named(UIHelper::CreateFrameLine(xml, "fraction_line2", this, false), "pda_ranking", "fraction_line2");
 
     // Dynamic stats
     XML_NODE stored_root = xml.GetLocalRoot();
@@ -148,11 +151,13 @@ bool CUIRankingWnd::Init()
     for (size_t i = 0; i < stat_count; ++i)
     {
         auto* stat_caption = UIHelper::CreateStatic(xml, "stat", i, this);
+        UITheme::Bind(*stat_caption, "pda_ranking", "", "stat_caption");
         stat_caption->AdjustWidthToText();
 
         auto* stat_info = m_stat_info.emplace_back(UIHelper::CreateStatic(xml, "stat", i, this));
 
         stat_info->SetTextColor(value_color);
+        UITheme::Bind(*stat_info, "pda_ranking", "", "stat_info");
 
         pos.y = stat_caption->GetWndPos().y;
         pos.x = stat_caption->GetWndPos().x + stat_caption->GetWndSize().x + 5.0f;
@@ -160,7 +165,7 @@ bool CUIRankingWnd::Init()
     }
     xml.SetLocalRoot(stored_root);
 
-    m_factions_list = UIHelper::CreateScrollView(xml, "fraction_list", this, false);
+    m_factions_list = UITheme::Named(UIHelper::CreateScrollView(xml, "fraction_list", this, false), "pda_ranking", "fraction_list");
     if (m_factions_list)
     {
         m_factions_list->SetWindowName("---fraction_list");
@@ -185,17 +190,17 @@ bool CUIRankingWnd::Init()
     // Monsters & weapons
     m_monster_icon_back = UIHelper::CreateStatic(xml, "monster_icon_back", this, false);
     m_monster_icon = UIHelper::CreateStatic(xml, "monster_icon", this, false);
-    std::ignore = UIHelper::CreateFrameWindow(xml, "monster_background", this, false);
-    std::ignore = UIHelper::CreateFrameWindow(xml, "monster_over", this, false);
+    UITheme::Named(UIHelper::CreateFrameWindow(xml, "monster_background", this, false), "pda_ranking", "monster_background");
+    UITheme::Named(UIHelper::CreateFrameWindow(xml, "monster_over", this, false), "pda_ranking", "monster_over");
 
-    std::ignore = UIHelper::CreateStatic(xml, "favorite_weapon_back", this, false);
+    UITheme::Named(UIHelper::CreateStatic(xml, "favorite_weapon_back", this, false), "pda_ranking", "favorite_weapon_back");
     m_favorite_weapon_icon = UIHelper::CreateStatic(xml, "favorite_weapon_icon", this, false);
-    std::ignore = UIHelper::CreateFrameWindow(xml, "favorite_weapon_ramka", this, false);
-    std::ignore = UIHelper::CreateFrameWindow(xml, "favorite_weapon_over", this, false);
+    UITheme::Named(UIHelper::CreateFrameWindow(xml, "favorite_weapon_ramka", this, false), "pda_ranking", "favorite_weapon_ramka");
+    UITheme::Named(UIHelper::CreateFrameWindow(xml, "favorite_weapon_over", this, false), "pda_ranking", "favorite_weapon_over");
 
     // Achievements
-    std::ignore = UIHelper::CreateFrameWindow(xml, "achievements_background", this, false);
-    m_achievements = UIHelper::CreateScrollView(xml, "achievements_wnd", this, false);
+    UITheme::Named(UIHelper::CreateFrameWindow(xml, "achievements_background", this, false), "pda_ranking", "achievements_background");
+    m_achievements = UITheme::Named(UIHelper::CreateScrollView(xml, "achievements_wnd", this, false), "pda_ranking", "achievements_wnd");
     if (m_achievements)
     {
         m_achievements->SetWindowName("achievements_list");
@@ -219,8 +224,8 @@ bool CUIRankingWnd::Init()
         topRankCount = getRankingArraySize();
     }
 
-    std::ignore = UIHelper::CreateFrameWindow(xml, "coc_ranking_background", this, false);
-    if (auto* coc_ranking = UIHelper::CreateScrollView(xml, "coc_ranking_wnd", this, false))
+    UITheme::Named(UIHelper::CreateFrameWindow(xml, "coc_ranking_background", this, false), "pda_ranking", "coc_ranking_background");
+    if (auto* coc_ranking = UITheme::Named(UIHelper::CreateScrollView(xml, "coc_ranking_wnd", this, false), "pda_ranking", "coc_ranking_wnd"))
     {
         coc_ranking->SetWindowName("coc_ranking_list");
 
@@ -231,7 +236,7 @@ bool CUIRankingWnd::Init()
         }
     }
 
-    if (auto* coc_ranking_actor_view = UIHelper::CreateScrollView(xml, "coc_ranking_wnd_actor", this, false))
+    if (auto* coc_ranking_actor_view = UITheme::Named(UIHelper::CreateScrollView(xml, "coc_ranking_wnd_actor", this, false), "pda_ranking", "coc_ranking_wnd_actor"))
     {
         coc_ranking_actor_view->SetWindowName("coc_ranking_list_actor");
 

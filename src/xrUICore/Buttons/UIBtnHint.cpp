@@ -1,5 +1,7 @@
 #include "pch.hpp"
+#include "UITheme.h"
 #include "UIBtnHint.h"
+#include "Lines/UILines.h"
 #include "Static/UIStatic.h"
 #include "Windows/UIFrameLineWnd.h"
 #include "XML/UIXmlInitBase.h"
@@ -28,6 +30,11 @@ CUIButtonHint::CUIButtonHint() : CUIFrameWindow(CUIButtonHint::GetDebugType())
     m_text->SetAutoDelete(true);
     CUIWindow::AttachChild(m_text);
     CUIXmlInitBase::InitStatic(uiXml, "button_hint:description", 0, m_text);
+    if (m_border)
+        UITheme::Bind(*m_border, "hint", "", "frame_line");
+    else
+        UITheme::Bind(*this, "hint", "", "frame");
+    UITheme::Bind(*m_text, "hint", "", "description");
 }
 
 void CUIButtonHint::OnRender()
@@ -36,7 +43,7 @@ void CUIButtonHint::OnRender()
     {
         m_text->Update();
 
-        const u32 color = color_rgba(255, 255, 255, color_get_A(m_text->GetTextColor()));
+        const u32 color = color_rgba(255, 255, 255, color_get_A(m_text->TextItemControl()->GetUnstyledTextColor()));
 
         if (m_border)
             m_border->SetTextureColor(color);

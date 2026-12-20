@@ -1,4 +1,5 @@
 #include "pch.hpp"
+#include "UITheme.h"
 #include "UITrackBar.h"
 #include "Buttons/UI3tButton.h"
 #include "Cursor/UICursor.h"
@@ -174,6 +175,7 @@ void CUITrackBar::InitTrackBar(Fvector2 pos, Fvector2 size)
        m_pSlider->InitTexture(SLIDER_BUTTON_TEXTURE, false);
 
     SetCurrentState(S_Enabled);
+    UITheme::AutoBind(*this, "native_track");
 }
 
 void CUITrackBar::Draw()

@@ -31,6 +31,7 @@ class CAI_ObjectLocation;
 
 void CUIActorMenu::InitTradeMode()
 {
+    ApplyMenuTheme("trade");
     ShowIfExist(m_pTradeWnd, true);
     m_pLists[eInventoryBagList]->Show(false);
     GetModeSpecificPartnerInfo(mmTrade)->Show(true);

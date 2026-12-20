@@ -1,4 +1,5 @@
 #include "StdAfx.h"
+#include "xrUICore/UITheme.h"
 #include "../bodycam_motion.h"
 #include "UIHudStatesWnd.h"
 #include "Actor.h"
@@ -93,8 +94,8 @@ void CUIHudStatesWnd::InitFromXml(CUIXml& xml, LPCSTR path)
     XML_NODE new_root = xml.NavigateToNode(path, 0);
     xml.SetLocalRoot(new_root);
 
-    m_back = UIHelper::CreateStatic(xml, "back", this);
-    m_back_v = UIHelper::CreateStatic(xml, "back_v", this, false);
+    m_back = UITheme::Named(UIHelper::CreateStatic(xml, "back", this), "hud", "back");
+    m_back_v = UITheme::Named(UIHelper::CreateStatic(xml, "back_v", this, false), "hud", "back_v");
 
     // XXX: replace with UIHelper
     if (xml.NavigateToNode("arrow"))
@@ -110,10 +111,11 @@ void CUIHudStatesWnd::InitFromXml(CUIXml& xml, LPCSTR path)
         m_arrow_shadow->init_from_xml(xml, "arrow_shadow", this);
     }
 
-    m_back_over_arrow = UIHelper::CreateStatic(xml, "back_over_arrow", this, false);
-    m_static_health = UIHelper::CreateStatic(xml, "static_health", this, false);
-    m_static_armor = UIHelper::CreateStatic(xml, "static_armor", this, false);
-    m_static_weapon = UIHelper::CreateStatic(xml, "static_weapon", this, false);;
+    m_back_over_arrow = UITheme::Named(
+        UIHelper::CreateStatic(xml, "back_over_arrow", this, false), "hud", "back_over_arrow");
+    m_static_health = UITheme::Named(UIHelper::CreateStatic(xml, "static_health", this, false), "hud", "static_health");
+    m_static_armor = UITheme::Named(UIHelper::CreateStatic(xml, "static_armor", this, false), "hud", "static_armor");
+    m_static_weapon = UITheme::Named(UIHelper::CreateStatic(xml, "static_weapon", this, false), "hud", "static_weapon");
 
     CUIWindow* healthBarParent = this;
     CUIWindow* armorBarParent = this;
@@ -128,9 +130,12 @@ void CUIHudStatesWnd::InitFromXml(CUIXml& xml, LPCSTR path)
         weaponsParent = m_static_weapon;
     }
 
-    m_ui_health_bar = UIHelper::CreateProgressBar(xml, "progress_bar_health", healthBarParent);
-    m_ui_stamina_bar = UIHelper::CreateProgressBar(xml, "progress_bar_stamina", this, false);
-    m_ui_armor_bar = UIHelper::CreateProgressBar(xml, "progress_bar_armor", armorBarParent, false);
+    m_ui_health_bar = UITheme::Named(
+        UIHelper::CreateProgressBar(xml, "progress_bar_health", healthBarParent), "hud", "progress_bar_health");
+    m_ui_stamina_bar = UITheme::Named(
+        UIHelper::CreateProgressBar(xml, "progress_bar_stamina", this, false), "hud", "progress_bar_stamina");
+    m_ui_armor_bar = UITheme::Named(
+        UIHelper::CreateProgressBar(xml, "progress_bar_armor", armorBarParent, false), "hud", "progress_bar_armor");
 
     if (m_static_armor || m_ui_armor_bar)
     {
@@ -139,10 +144,14 @@ void CUIHudStatesWnd::InitFromXml(CUIXml& xml, LPCSTR path)
             xml.m_xml_file_name);
     }
 
-    m_resist_back[ALife::infl_rad] = UIHelper::CreateStatic(xml, "resist_back_rad", this, false);
-    m_resist_back[ALife::infl_fire] = UIHelper::CreateStatic(xml, "resist_back_fire", this, false);
-    m_resist_back[ALife::infl_acid] = UIHelper::CreateStatic(xml, "resist_back_acid", this, false);
-    m_resist_back[ALife::infl_psi] = UIHelper::CreateStatic(xml, "resist_back_psi", this, false);
+    m_resist_back[ALife::infl_rad] = UITheme::Named(
+        UIHelper::CreateStatic(xml, "resist_back_rad", this, false), "hud", "resist_back_rad");
+    m_resist_back[ALife::infl_fire] = UITheme::Named(
+        UIHelper::CreateStatic(xml, "resist_back_fire", this, false), "hud", "resist_back_fire");
+    m_resist_back[ALife::infl_acid] = UITheme::Named(
+        UIHelper::CreateStatic(xml, "resist_back_acid", this, false), "hud", "resist_back_acid");
+    m_resist_back[ALife::infl_psi] = UITheme::Named(
+        UIHelper::CreateStatic(xml, "resist_back_psi", this, false), "hud", "resist_back_psi");
     // electra = no has CStatic!!
 
     m_indik[ALife::infl_rad] = UIHelper::CreateStatic(xml, "indik_rad", this);
@@ -152,19 +161,24 @@ void CUIHudStatesWnd::InitFromXml(CUIXml& xml, LPCSTR path)
 
     m_lanim_name = xml.ReadAttrib("indik_rad", 0, "light_anim", "");
 
-    m_ui_weapon_sign_ammo = UIHelper::CreateStatic(xml, "static_ammo", weaponsParent, false);
+    m_ui_weapon_sign_ammo = UITheme::Named(
+        UIHelper::CreateStatic(xml, "static_ammo", weaponsParent, false), "hud", "static_ammo");
     //m_ui_weapon_sign_ammo->SetEllipsis( CUIStatic::eepEnd, 2 );
 
-    m_ui_weapon_cur_ammo = UIHelper::CreateStatic(xml, "static_cur_ammo", this, false);
-    m_ui_weapon_fmj_ammo = UIHelper::CreateStatic(xml, "static_fmj_ammo", this, false);
-    m_ui_weapon_ap_ammo = UIHelper::CreateStatic(xml, "static_ap_ammo", this, false);
-    m_ui_weapon_third_ammo = UIHelper::CreateStatic(xml, "static_third_ammo", this, false); //Alundaio: Option to display a third ammo type
-    m_fire_mode = UIHelper::CreateStatic(xml, "static_fire_mode", this);
-    m_ui_grenade = UIHelper::CreateStatic(xml, "static_grenade", this, false);
+    m_ui_weapon_cur_ammo = UITheme::Named(
+        UIHelper::CreateStatic(xml, "static_cur_ammo", this, false), "hud", "static_cur_ammo");
+    m_ui_weapon_fmj_ammo = UITheme::Named(
+        UIHelper::CreateStatic(xml, "static_fmj_ammo", this, false), "hud", "static_fmj_ammo");
+    m_ui_weapon_ap_ammo = UITheme::Named(
+        UIHelper::CreateStatic(xml, "static_ap_ammo", this, false), "hud", "static_ap_ammo");
+    m_ui_weapon_third_ammo = UITheme::Named(
+        UIHelper::CreateStatic(xml, "static_third_ammo", this, false), "hud", "static_third_ammo"); //Alundaio: Option to display a third ammo type
+    m_fire_mode = UITheme::Named(UIHelper::CreateStatic(xml, "static_fire_mode", this), "hud", "static_fire_mode");
+    m_ui_grenade = UITheme::Named(UIHelper::CreateStatic(xml, "static_grenade", this, false), "hud", "static_grenade");
 
     m_ui_weapon_icon = UIHelper::CreateStatic(xml, "static_wpn_icon", weaponsParent);
 
-    m_progress_self = UIHelper::CreateProgressShape(xml, "progress", this, false);
+    m_progress_self = UITheme::Named(UIHelper::CreateProgressShape(xml, "progress", this, false), "hud", "progress");
 
     if ((m_bleeding = UIHelper::CreateStatic(xml, "bleeding", this, false)))
     {
@@ -1031,8 +1045,9 @@ void CUIHudStatesWnd::DrawBodycam(CActor* actor)
     {
         CUIXml xml;xml.Load(CONFIG_PATH,UI_PATH,UI_PATH_DEFAULT,"gw_bodycam_hud.xml");
         m_bodycamAmmoIcon=UIHelper::CreateStatic(xml,"ammo_icon",&m_bodycamAmmo);
-        m_bodycamAmmoClip=UIHelper::CreateStatic(xml,"ammo_clip",&m_bodycamAmmo);
-        m_bodycamAmmoReserve=UIHelper::CreateStatic(xml,"ammo_reserve",&m_bodycamAmmo);
+        m_bodycamAmmoClip = UITheme::Named(UIHelper::CreateStatic(xml, "ammo_clip", &m_bodycamAmmo), "hud", "ammo_clip");
+        m_bodycamAmmoReserve = UITheme::Named(
+            UIHelper::CreateStatic(xml, "ammo_reserve", &m_bodycamAmmo), "hud", "ammo_reserve");
         for(CUIStatic* w:{m_bodycamAmmoIcon,m_bodycamAmmoClip,m_bodycamAmmoReserve})
         {
             auto p=w->GetWndPos();p.x*=k;w->SetWndPos(p);w->SetWidth(w->GetWidth()*k);

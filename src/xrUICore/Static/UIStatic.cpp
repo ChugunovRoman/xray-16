@@ -1,4 +1,5 @@
 #include "pch.hpp"
+#include "UITheme.h"
 #include "Windows/UIWindow.h"
 #include "UIStatic.h"
 
@@ -92,19 +93,37 @@ void CUIStatic::DrawText()
 
 #include "Include/xrRender/UIShader.h"
 
+CUIStaticItem& CUIStatic::TextureForDraw()
+{
+    auto* image = themeBinding ? UITheme::View(themeBinding).image : nullptr;
+    if (!image)
+        return m_UIStaticItem;
+    image->eMirrorMode = m_UIStaticItem.eMirrorMode;
+    if (m_UIStaticItem.uFlags.test(CUIStaticItem::flValidHeadingPivot))
+        image->SetHeadingPivot(m_UIStaticItem.vHeadingPivot, m_UIStaticItem.vHeadingOffset,
+            m_UIStaticItem.GetFixedLTWhileHeading());
+    else
+        image->ResetHeadingPivot();
+    return *image;
+}
+
 void CUIStatic::DrawTexture()
 {
-    if (m_bTextureEnable && GetShader() && GetShader()->inited())
+    auto& item = TextureForDraw();
+    if (m_bTextureEnable && item.GetShader() && item.GetShader()->inited())
     {
+        const u32 original = item.GetTextureColor();
+        if (themeBinding)
+            item.SetTextureColor(UITheme::View(themeBinding).Color(m_UIStaticItem.GetTextureColor()));
         Frect rect;
         GetAbsoluteRect(rect);
-        m_UIStaticItem.SetPos(rect.left + m_TextureOffset.x, rect.top + m_TextureOffset.y);
+        item.SetPos(rect.left + m_TextureOffset.x, rect.top + m_TextureOffset.y);
 
         if (m_bStretchTexture)
         {
             if (Heading())
             {
-                if (m_UIStaticItem.GetFixedLTWhileHeading())
+                if (item.GetFixedLTWhileHeading())
                 {
                     const float t1 = rect.width();
                     const float t2 = rect.height();
@@ -112,11 +131,11 @@ void CUIStatic::DrawTexture()
                     rect.x2 = rect.x1 + t2;
                 }
             }
-            m_UIStaticItem.SetSize(Fvector2().set(rect.width(), rect.height()));
+            item.SetSize(Fvector2().set(rect.width(), rect.height()));
         }
         else
         {
-            const Frect r = { 0.0f, 0.0f, m_UIStaticItem.GetTextureRect().width(), m_UIStaticItem.GetTextureRect().height() };
+            const Frect r = { 0.0f, 0.0f, item.GetTextureRect().width(), item.GetTextureRect().height() };
 
             if (Heading())
             {
@@ -126,15 +145,17 @@ void CUIStatic::DrawTexture()
                 rect.x2 = rect.x1 + t2;
             }
 
-            m_UIStaticItem.SetSize(Fvector2().set(r.width(), r.height()));
+            item.SetSize(Fvector2().set(r.width(), r.height()));
         }
 
         if (Heading())
         {
-            m_UIStaticItem.Render(GetHeading());
+            item.Render(GetHeading());
         }
         else
-            m_UIStaticItem.Render();
+            item.Render();
+        if (themeBinding)
+            item.SetTextureColor(original);
     }
 }
 
@@ -215,6 +236,18 @@ CUILines* CUIStatic::TextItemControl()
     return m_pTextControl;
 }
 
+void CUIStatic::ApplyTextTheme(const UITheme::Paint& paint, bool refresh)
+{
+    auto* text = TextItemControl();
+    const auto* previous = text->GetFont();
+    text->SetTheme(paint, refresh);
+    // Refit only controls previously sized to their text. Respect explicit XML
+    // and later owner-driven height changes, including fixed button rectangles.
+    if (m_fittedTextHeight >= 0 && fsimilar(GetHeight(), m_fittedTextHeight) && text->GetFont() &&
+        GetWidth() > 0 && (refresh || previous != text->GetFont()))
+        AdjustHeightToText();
+}
+
 void CUIStatic::AdjustHeightToText()
 {
     if (!fsimilar(TextItemControl()->m_wndSize.x, GetWidth()))
@@ -222,7 +255,8 @@ void CUIStatic::AdjustHeightToText()
         TextItemControl()->m_wndSize.x = GetWidth();
         TextItemControl()->ParseText(true);
     }
-    SetHeight(TextItemControl()->GetVisibleHeight());
+    m_fittedTextHeight = TextItemControl()->GetVisibleHeight();
+    SetHeight(m_fittedTextHeight);
 }
 
 void CUIStatic::AdjustWidthToText()
@@ -241,7 +275,7 @@ void CUIStatic::ColorAnimationSetTextureColor(u32 color, bool only_alpha)
 
 void CUIStatic::ColorAnimationSetTextColor(u32 color, bool only_alpha)
 {
-    SetTextColor((only_alpha) ? subst_alpha(GetTextColor(), color) : color);
+    SetTextColor(only_alpha ? subst_alpha(TextItemControl()->GetUnstyledTextColor(), color) : color);
 }
 
 void CUIStatic::FillDebugInfo()

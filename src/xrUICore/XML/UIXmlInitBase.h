@@ -55,6 +55,9 @@ public:
     static bool Init3tButton(CUIXml& xml_doc, pcstr path, int index, CUI3tButton* pWnd, bool fatal = true);
     static bool InitProgressBar(CUIXml& xml_doc, pcstr path, int index, CUIProgressBar* pWnd, bool fatal = true);
     static bool InitProgressShape(CUIXml& xml_doc, pcstr path, int index, CUIProgressShape* pWnd, bool fatal = true);
+    // Non-fatal lookup for optional layouts which can fall back before constructing the widgets.
+    static bool ResolveFont(pcstr font_name, CGameFont*& pFnt);
+    static bool CanResolveFont(pcstr name);
     static bool InitFont(const CUIXml& xml_doc, pcstr path, int index, u32& color, CGameFont*& pFnt);
     static bool InitTabControl(CUIXml& xml_doc, pcstr path,
         int index, CUITabControl* pWnd, bool fatal = true, bool defaultIdsAllowed = false);

@@ -19,7 +19,7 @@ class CUIMapLocationHint final : public CUIFrameWindow
 public:
     CUIMapLocationHint() : CUIFrameWindow(CUIMapLocationHint::GetDebugType()) {}
 
-    void Init(CUIXml& uiXml, LPCSTR path);
+    void Init(CUIXml& uiXml, LPCSTR path, pcstr context = "pda");
 
     void SetInfoStr(LPCSTR text);
     void SetInfoMSpot(CMapSpot* spot);

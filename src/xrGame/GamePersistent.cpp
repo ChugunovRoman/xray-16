@@ -8,6 +8,7 @@
 #include "addon_object_events.h"
 #include "level_pack.h"
 #include "GamePersistent.h"
+#include "ui/UIThemeBridge.h"
 #include "MutantEvolution.h"
 #include "xrCore/FMesh.hpp"
 #include "xrEngine/XR_IOConsole.h"
@@ -372,6 +373,8 @@ void CGamePersistent::OnAppStart()
         // the menu (they talk to the menu, addon_slots.cpp FinishStartupContentApplied)
         gw::RestartLuaForStartupContent();
     }
+    else
+        gw::native_ui::Publish();
     m_pMainMenu = xr_new<CMainMenu>();
     xray::StartupMark("app_main_menu_object"); // 50z1: the script engine (plugins, class scripts), CMainMenu
     if (GEnv.isDedicatedServer)

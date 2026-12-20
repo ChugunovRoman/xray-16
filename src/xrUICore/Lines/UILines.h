@@ -13,9 +13,12 @@
 #include "xrUICore/Lines/UILine.h"
 #include "xrUICore/uiabstract.h"
 
+namespace UITheme { struct Paint; }
+
 class XRUICORE_API CUILines final : public CDeviceResetNotifier
 {
     friend class CUICustomEdit;
+    friend class CUIMultiLineEdit;
 
 public:
     CUILines();
@@ -24,10 +27,15 @@ public:
     void SetTextST(LPCSTR text);
     LPCSTR GetText() const;
     //--
+    void SetTheme(const UITheme::Paint& paint, bool refresh);
+    // Only the owner's exact legacy default tag follows a new theme color.
+    void SetThemeColorAlias(u32 color) { m_themeColorAlias = color; }
     void SetTextColor(u32 color);
     u32 GetTextColor() { return m_dwTextColor; }
+    u32 GetUnstyledTextColor() const { return m_unstyledColor; }
     void SetFont(CGameFont* pFont);
     CGameFont* GetFont() { return m_pFont; }
+    CGameFont* GetUnstyledFont() const { return m_unstyledFont; }
     void SetTextAlignment(ETextAlignment al) { m_eTextAlign = al; }
     ETextAlignment GetTextAlignment() { return m_eTextAlign; }
     void SetVTextAlignment(EVTextAlignment al) { m_eVTextAlign = al; }
@@ -90,6 +98,10 @@ protected:
     Flags8 uFlags{};
     ETextAlignment m_eTextAlign{ CGameFont::alLeft };
     EVTextAlignment m_eVTextAlign{ valTop };
+    u32 m_unstyledColor{ 0xffffffff };
+    CGameFont* m_unstyledFont{};
+    const UITheme::Paint* m_themeText{};
+    u32 m_themeColorAlias{};
     u32 m_dwTextColor{ 0xffffffff };
 
     xr_vector<CUILine> m_lines; // parsed text

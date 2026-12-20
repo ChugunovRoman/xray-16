@@ -1,4 +1,6 @@
 #include "StdAfx.h"
+#include "xrUICore/Static/UIStatic.h"
+#include "xrUICore/UITheme.h"
 #include "../bodycam_motion.h"
 #include "../CommandMode.h"
 #include "UIMainIngameWnd.h"
@@ -102,11 +104,11 @@ void CUIMainIngameWnd::Init()
     //---------------------------------------------------------
 
     // Подсказки, которые возникают при наведении прицела на объект
-    UIStaticQuickHelp = UIHelper::CreateStatic(uiXml, "quick_info", this);
+    UIStaticQuickHelp = UITheme::Named(UIHelper::CreateStatic(uiXml, "quick_info", this), "hud", "quick_info");
 
     uiXml.SetLocalRoot(uiXml.GetRoot());
 
-    m_UIIcons = UIHelper::CreateScrollView(uiXml, "icons_scroll_view", this);
+    m_UIIcons = UITheme::Named(UIHelper::CreateScrollView(uiXml, "icons_scroll_view", this), "hud", "icons_scroll_view");
 
     m_ind_bleeding = UIHelper::CreateStatic(uiXml, "indicator_bleeding", this, false);
     m_ind_radiation = UIHelper::CreateStatic(uiXml, "indicator_radiation", this, false);
@@ -216,7 +218,7 @@ void CUIMainIngameWnd::Init()
         AttachChild(UIMotionIcon);
     }
 
-    UIStaticDiskIO = UIHelper::CreateStatic(uiXml, "disk_io", this);
+    UIStaticDiskIO = UITheme::Named(UIHelper::CreateStatic(uiXml, "disk_io", this), "hud", "disk_io");
 
     if (IsGameTypeSingle() && uiXml.NavigateToNode("artefact_panel", 0))
     {
@@ -241,12 +243,12 @@ void CUIMainIngameWnd::Init()
             break;
 
         xr_strcat(path, ":counter");
-        UIHelper::CreateStatic(uiXml, path, slot);
+        UITheme::Named(UIHelper::CreateStatic(uiXml, path, slot), "hud", "quick_counter");
 
         m_quick_slots_icons.push_back(slot);
 
         xr_sprintf(path, "quick_slot%d_text", i);
-        m_quick_slots_texts.emplace_back(UIHelper::CreateStatic(uiXml, path, this));
+        m_quick_slots_texts.emplace_back(UITheme::Named(UIHelper::CreateStatic(uiXml, path, this), "hud", "quick_key"));
 
         i++;
     }

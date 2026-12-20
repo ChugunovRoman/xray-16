@@ -10,6 +10,7 @@ struct SLuaWpnParams;
 class CUIWpnParams final : public CUIWindow
 {
 public:
+    void ApplyMenuTheme(pcstr context);
     CUIWpnParams();
 
     bool InitFromXml(CUIXml& xml_doc);
@@ -48,6 +49,7 @@ protected:
 class CUIConditionParams final : public CUIWindow
 {
 public:
+    void ApplyMenuTheme(pcstr context);
     CUIConditionParams();
 
     bool InitFromXml(CUIXml& xml_doc);

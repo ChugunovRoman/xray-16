@@ -12,6 +12,7 @@ class XRUICORE_API CUITabControl : public CUIWindow, public CUIOptionsItem
 
 public:
     CUITabControl();
+    void SetThemeWindow(pcstr window);
     virtual ~CUITabControl();
 
     // options item
@@ -71,6 +72,7 @@ public:
 protected:
     // Список кнопок - переключателей закладок
     TABS_VECTOR m_TabsArr;
+    xr_string m_themeWindow;
 
     shared_str m_sPushedId;
     shared_str m_sPrevPushedId;

@@ -23,6 +23,7 @@ public:
     // appearance
 
     virtual void InitButton(Fvector2 pos, Fvector2 size);
+    bool TrySetThemeTexture(pcstr texture);
     bool InitTexture(pcstr texture, bool fatal = true) override;
     virtual bool InitTexture(pcstr tex_enabled, pcstr tex_disabled, pcstr tex_touched, pcstr tex_highlighted, bool fatal = true);
 
@@ -51,7 +52,7 @@ public:
     bool m_bUseTextColor[4]; // note: 0 index will be ignored
 
     bool m_frameline_mode;
-    bool vertical;
+    bool vertical{};
     CUI_IB_Static* m_background;
     CUI_IB_FrameLineWnd* m_back_frameline;
 

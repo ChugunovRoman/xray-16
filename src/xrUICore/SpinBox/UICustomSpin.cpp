@@ -7,6 +7,7 @@
 // copyright 2005 GSC Game World
 
 #include "pch.hpp"
+#include "UITheme.h"
 #include "Buttons/UI3tButton.h"
 #include "Windows/UIFrameLineWnd.h"
 #include "Lines/UILines.h"
@@ -88,6 +89,7 @@ void CUICustomSpin::InitSpin(Fvector2 pos, Fvector2 size)
         m_pBtnDown->InitButton({ size.x - BTN_SIZE_SOC_CS.x - 1.0f, BTN_SIZE_SOC_CS.y + 1.0f }, BTN_SIZE_SOC_CS);
         m_pBtnDown->InitTexture("ui_spiner_button_b", false);
     }
+    UITheme::AutoBind(*this, "native_spin");
 }
 
 void CUICustomSpin::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)

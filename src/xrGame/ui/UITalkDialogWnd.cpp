@@ -1,4 +1,6 @@
 #include "StdAfx.h"
+#include "xrUICore/Lines/UILines.h"
+#include "xrUICore/UITheme.h"
 #include "UITalkDialogWnd.h"
 
 #include "xrUICore/XML/xrUIXmlParser.h"
@@ -48,8 +50,13 @@ void CUITalkDialogWnd::InitTalkDialogWnd()
     if (!CUIXmlInit::InitWindow(*m_uiXml, "main", 0, this, false))
         SetWndRect({ 0, 0, UI_BASE_WIDTH, UI_BASE_HEIGHT });
 
-    std::ignore = UIHelper::CreateStatic(*m_uiXml, "top_background", this, false);
-    std::ignore = UIHelper::CreateStatic(*m_uiXml, "bottom_background", this, false);
+    const auto bind = [](CUIWindow* node, pcstr id)
+    {
+        if (node)
+            UITheme::Bind(*node, "talk", "", id);
+    };
+    for (pcstr id : { "top_background", "bottom_background" })
+        bind(UIHelper::CreateStatic(*m_uiXml, id, this, false), id);
 
     pcstr ourTag = "right_character_icon";
     pcstr othersTag = "left_character_icon";
@@ -133,6 +140,14 @@ void CUITalkDialogWnd::InitTalkDialogWnd()
 
     CGameFont* pFont = nullptr;
     CUIXmlInit::InitFont(*m_uiXml, "font", 1, m_uOurReplicsColor, pFont);
+
+    bind(UIDialogFrameTop, "frame_top");
+    bind(UIDialogFrameBottom, "frame_bottom");
+    bind(UIAnswersList, "answers_list");
+    bind(UIQuestionsList, "questions_list");
+    bind(&UIToTradeButton, "button");
+    bind(UIToUpgradeButton, "button_upgrade");
+    bind(UIToExitButton, "button_exit");
 
     Register(&UIToTradeButton);
     AddCallbackStr("question_item", LIST_ITEM_CLICKED, CUIWndCallback::void_function(this, &CUITalkDialogWnd::OnQuestionClicked));
@@ -511,6 +526,9 @@ CUIQuestionItem::CUIQuestionItem(CUIXml* xml_doc, LPCSTR path)
 
     strconcat(sizeof(str), str, path, ":num_text");
     m_num_text = UIHelper::CreateStatic(*xml_doc, str, this, false);
+    UITheme::Bind(*m_text, "talk", path, "question");
+    if (m_num_text)
+        UITheme::Bind(*m_num_text, "talk", path, "num_text");
 }
 
 void CUIQuestionItem::Init(LPCSTR val, LPCSTR text)
@@ -520,6 +538,13 @@ void CUIQuestionItem::Init(LPCSTR val, LPCSTR text)
     m_text->AdjustHeightToText();
     float new_h = _max(m_min_height, m_text->GetWndPos().y + m_text->GetHeight());
     SetHeight(new_h);
+}
+
+void CUIQuestionItem::Update()
+{
+    inherited::Update();
+    // The scroll pad observes the row, while state fonts resize its button.
+    SetHeight(_max(m_min_height, m_text->GetWndPos().y + m_text->GetHeight()));
 }
 
 void CUIQuestionItem::OnTextClicked(CUIWindow* w, void*)
@@ -542,6 +567,9 @@ CUIAnswerItem::CUIAnswerItem(CUIXml* xml_doc, LPCSTR path)
 
     strconcat(sizeof(str), str, path, ":name_caption");
     m_name = UIHelper::CreateStatic(*xml_doc, str, this);
+    m_text->TextItemControl()->SetThemeColorAlias(color_argb(250, 255, 232, 208));
+    UITheme::Bind(*m_text, "talk", path, "content_text");
+    UITheme::Bind(*m_name, "talk", path, "name_caption");
 
     SetAutoDelete(true);
 }
@@ -554,6 +582,12 @@ void CUIAnswerItem::Init(LPCSTR text, LPCSTR name)
     float new_h = _max(m_min_height, m_text->GetWndPos().y + m_text->GetHeight());
     new_h += m_bottom_footer;
     SetHeight(new_h);
+}
+
+void CUIAnswerItem::Update()
+{
+    inherited::Update();
+    SetHeight(_max(m_min_height, m_text->GetWndPos().y + m_text->GetHeight()) + m_bottom_footer);
 }
 
 CUIAnswerItemIconed::CUIAnswerItemIconed(CUIXml* xml_doc, LPCSTR path) : CUIAnswerItem(xml_doc, path)

@@ -42,6 +42,7 @@ public:
     // an id two addons give is a conflict in the log (the later file wins as before)
     static void ParseShTexInfo(pcstr path, pcstr xml_file, pcstr owner = nullptr);
     static void ParseShTexInfo(CUIXml& xml, bool override, pcstr owner = nullptr);
+    static bool CanUseTexture(pcstr name, pcstr kind, bool report = false);
     static void FreeTexInfo();
     static void FreeCachedShaders();
 

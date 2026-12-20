@@ -7,6 +7,7 @@ class CUIFrameLineWnd;
 
 class XRUICORE_API CUIFixedScrollBar final : public CUIScrollBar
 {
+    friend struct UITheme::Parts;
 private:
     using inherited = CUIWindow;
 
@@ -25,7 +26,6 @@ public:
 
     void SetWidth(float /*width*/) override {}
     void SetHeight(float /*height*/) override {}
-    void Draw() override { inherited::Draw(); }
     void SendMessage(CUIWindow* pWnd, s16 msg, void* pData) override;
     bool OnMouseAction(float x, float y, EUIMessages mouse_action) override;
     bool OnMouseDown(int mouse_btn) override;

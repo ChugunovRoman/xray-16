@@ -37,6 +37,7 @@ public:
     UICore();
     ~UICore();
     void ReadTextureInfo();
+    bool HasFontManager() const { return m_pFontManager != nullptr; }
     CFontManager& Font() { return *m_pFontManager; }
     CUICursor& GetUICursor() { return *m_pUICursor; }
     auto& Focus() { return m_focusSystem; }

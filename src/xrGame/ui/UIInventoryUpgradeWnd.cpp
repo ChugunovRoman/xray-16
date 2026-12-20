@@ -7,6 +7,8 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "xrUICore/Static/UIStatic.h"
+#include "xrUICore/UITheme.h"
 #include "Common/object_broker.h"
 #include "UIInventoryUpgradeWnd.h"
 
@@ -67,7 +69,7 @@ bool CUIInventoryUpgradeWnd::Init()
     m_border_texture = uiXml.ReadAttrib("border", 0, "texture");
     m_ink_texture = uiXml.ReadAttrib("inking", 0, "texture");
 
-    m_background = UIHelper::CreateStatic(uiXml, "background", this, false);
+    m_background = UITheme::Named(UIHelper::CreateStatic(uiXml, "background", this, false), "actor_menu", "upgrade_background", "upgrade");
     m_item = UIHelper::CreateStatic(uiXml, "item_static", this, false);
     m_back = UIHelper::CreateNormalWindow(uiXml, "back", this, false);
     m_scheme_wnd = UIHelper::CreateNormalWindow(uiXml, "scheme", this);
@@ -76,6 +78,7 @@ bool CUIInventoryUpgradeWnd::Init()
     if (m_item_info->InitItemInfo("inventory_upgrade_info.xml"))
     {
         m_item_info->SetAutoDelete(true);
+        m_item_info->ApplyMenuTheme("upgrade");
         AttachChild(m_item_info);
     }
     else
@@ -83,7 +86,7 @@ bool CUIInventoryUpgradeWnd::Init()
         xr_delete(m_item_info);
     }
 
-    m_btn_repair = UIHelper::Create3tButton(uiXml, "repair_button", this);
+    m_btn_repair = UITheme::Named(UIHelper::Create3tButton(uiXml, "repair_button", this), "actor_menu", "repair_button", "upgrade");
     CUIActorMenu* parent_wnd = smart_cast<CUIActorMenu*>(m_pParentWnd);
     if (parent_wnd)
     {

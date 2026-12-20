@@ -1,4 +1,7 @@
 #include "StdAfx.h"
+#include "xrUICore/ScrollView/UIScrollView.h"
+#include "xrUICore/Windows/UIFrameWindow.h"
+#include "xrUICore/UITheme.h"
 #include "UIActorInfo.h"
 #include "UIXmlInit.h"
 
@@ -32,11 +35,13 @@ bool CUIActorInfoWnd::Init()
     UICharIconFrame = xr_new<CUIFrameWindow>("Character icon frame");
     UICharIconFrame->SetAutoDelete(true);
     CUIXmlInit::InitFrameWindow(uiXml, "chicon_frame_window", 0, UICharIconFrame);
+    UITheme::Bind(*UICharIconFrame, "pda_statistic", "", "chicon_frame_window");
     AttachChild(UICharIconFrame);
 
     UICharIconHeader = xr_new<CUIFrameLineWnd>("Character icon header");
     UICharIconHeader->SetAutoDelete(true);
     CUIXmlInit::InitFrameLine(uiXml, "chicon_frame_line", 0, UICharIconHeader);
+    UITheme::Bind(*UICharIconHeader, "pda_statistic", "", "chicon_frame_line");
     UICharIconFrame->AttachChild(UICharIconHeader);
 
     UIAnimatedIcon = xr_new<CUIAnimatedStatic>();
@@ -47,22 +52,26 @@ bool CUIActorInfoWnd::Init()
     UIInfoFrame = xr_new<CUIFrameWindow>("Info frame");
     UIInfoFrame->SetAutoDelete(true);
     CUIXmlInit::InitFrameWindow(uiXml, "info_frame_window", 0, UIInfoFrame);
+    UITheme::Bind(*UIInfoFrame, "pda_statistic", "", "info_frame_window");
     AttachChild(UIInfoFrame);
 
     UIInfoHeader = xr_new<CUIFrameLineWnd>("Info header");
     UIInfoHeader->SetAutoDelete(true);
     CUIXmlInit::InitFrameLine(uiXml, "info_frame_line", 0, UIInfoHeader);
+    UITheme::Bind(*UIInfoHeader, "pda_statistic", "", "info_frame_line");
     UIInfoFrame->AttachChild(UIInfoHeader);
 
     UIDetailList = xr_new<CUIScrollView>();
     UIDetailList->SetAutoDelete(true);
     UIInfoFrame->AttachChild(UIDetailList);
     CUIXmlInit::InitScrollView(uiXml, "detail_list", 0, UIDetailList);
+    UITheme::Bind(*UIDetailList, "pda_statistic", "", "detail_list");
 
     UIMasterList = xr_new<CUIScrollView>();
     UIMasterList->SetAutoDelete(true);
     UICharIconFrame->AttachChild(UIMasterList);
     CUIXmlInit::InitScrollView(uiXml, "master_list", 0, UIMasterList);
+    UITheme::Bind(*UIMasterList, "pda_statistic", "", "master_list");
 
     UICharacterWindow = xr_new<CUIWindow>("Character window");
     UICharacterWindow->SetAutoDelete(true);
@@ -320,6 +329,7 @@ void CUIActorStaticticHeader::Init(CUIXml* xml, LPCSTR path, int idx_in_xml)
 #endif
 
     m_stored_alpha = color_get_A(m_text1->TextItemControl()->GetTextColor());
+    UITheme::Bind(*m_text1, "pda_statistic", "header", "text_1");
     xml->SetLocalRoot(_stored_root);
 }
 
@@ -336,7 +346,9 @@ bool CUIActorStaticticHeader::OnMouseDown(int mouse_btn)
 void CUIActorStaticticHeader::SetSelected(bool b)
 {
     CUISelectable::SetSelected(b);
-    m_text1->TextItemControl()->SetTextColor(subst_alpha(m_text1->TextItemControl()->GetTextColor(), b ? 255 : m_stored_alpha));
+    UITheme::Select(*m_text1, b);
+    auto* text = m_text1->TextItemControl();
+    text->SetTextColor(subst_alpha(text->GetUnstyledTextColor(), b ? 255 : m_stored_alpha));
     if (b)
     {
         m_actorInfoWnd->FillPointsDetail(m_id);
@@ -371,6 +383,11 @@ void CUIActorStaticticDetail::Init(CUIXml* xml, LPCSTR path, int idx)
     m_text3->SetAutoDelete(true);
     AttachChild(m_text3);
     CUIXmlInit::InitStatic(*xml, "text_3", 0, m_text3);
+
+    // text_2 carries the game's reputation and goodwill colors.
+    UITheme::Bind(*m_text0, "pda_statistic", "detail", "text_0");
+    UITheme::Bind(*m_text1, "pda_statistic", "detail", "text_1");
+    UITheme::Bind(*m_text3, "pda_statistic", "detail", "text_3");
 
     CUIXmlInit::InitAutoStaticGroup(*xml, "auto", 0, this);
 

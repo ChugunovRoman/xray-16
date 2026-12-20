@@ -7,6 +7,7 @@ class CUIFrameLineWnd;
 
 class XRUICORE_API CUIScrollBar : public CUIWindow
 {
+    friend struct UITheme::Parts;
 private:
     typedef CUIWindow inherited;
 
@@ -26,7 +27,11 @@ protected:
 
     int m_iPageSize{ 1 };
 
-    int m_ScrollWorkArea;
+    int m_ScrollWorkArea{};
+    bool m_themeHidden{};
+    float m_profileWidth{};
+    void SetThemeWidth(float width);
+    Fvector2 LayoutThumb(int inset);
     bool m_b_enabled{ true };
     bool m_bIsHorizontal{ false };
 
@@ -72,6 +77,7 @@ public:
 
     virtual void Reset();
     void Refresh();
+    void SetBarWidth(float width);
     void SetStepSize(int step);
     IC int GetStepSize() const { return m_iStepSize; }
     void SetRange(int iMin, int iMax);
@@ -85,6 +91,7 @@ public:
     void SetPageSize(int iPage)
     {
         m_iPageSize = _max(0, iPage);
+        SetScrollPosClamped(m_iScrollPos);
         UpdateScrollBar();
     }
     int GetPageSize() const { return m_iPageSize; }

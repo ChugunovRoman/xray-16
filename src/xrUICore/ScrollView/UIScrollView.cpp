@@ -1,4 +1,7 @@
 #include "pch.hpp"
+#include "UITheme.h"
+#include "ListBox/UIListBoxItem.h"
+#include "ListBox/UIListBox.h"
 #include "UIScrollView.h"
 #include "ScrollBar/UIScrollBar.h"
 #include "ScrollBar/UIFixedScrollBar.h"
@@ -64,14 +67,17 @@ void CUIScrollView::InitScrollView()
     }
     m_pad->SetWndPos(Fvector2().set(0, 0));
 
+    pcstr profile = !!m_scrollbar_profile ? m_scrollbar_profile.c_str() : nullptr;
     CUIFixedScrollBar* tmp_scroll = smart_cast<CUIFixedScrollBar*>(m_VScrollBar);
     if (tmp_scroll)
     {
-        if (!tmp_scroll->InitScrollBar(Fvector2().set(GetWndSize().x, 0.0f), false, m_scrollbar_profile.c_str()))
+        if (!tmp_scroll->InitScrollBar({ GetWidth(), 0.f }, false, profile ? profile : "pda"))
         {
             Msg("! Failed to init ScrollView with FixedScrollBar, trying to init with ScrollBar");
             DetachChild(m_VScrollBar);
             m_VScrollBar = nullptr;
+            tmp_scroll = nullptr;
+            profile = nullptr;
         }
     }
 
@@ -84,22 +90,15 @@ void CUIScrollView::InitScrollView()
         AddCallback(m_VScrollBar, SCROLLBAR_VSCROLL, CUIWndCallback::void_function(this, &CUIScrollView::OnScrollV));
     }
 
-    if (!!m_scrollbar_profile && !tmp_scroll)
-    {
-        m_VScrollBar->InitScrollBar(Fvector2().set(GetWndSize().x, 0.0f),
-            GetWndSize().y, false, m_scrollbar_profile.c_str());
-    }
-    else
-    {
-        m_VScrollBar->InitScrollBar(Fvector2().set(GetWndSize().x, 0.0f),
-            GetWndSize().y, false);
-    }
+    if (!tmp_scroll)
+        m_VScrollBar->InitScrollBar({ GetWidth(), 0.f }, GetHeight(), false, profile ? profile : "default");
 
-    const Fvector2 sc_pos = {m_VScrollBar->GetWndPos().x - m_VScrollBar->GetWndSize().x, m_VScrollBar->GetWndPos().y};
-    m_VScrollBar->SetWndPos(sc_pos);
+    m_VScrollBar->SetWndPos({ GetWidth() - m_VScrollBar->GetWidth(), 0.f });
     m_VScrollBar->SetWindowName("scroll_v");
     m_VScrollBar->SetStepSize(_max(1, iFloor(GetHeight() / 10)));
     m_VScrollBar->SetPageSize(iFloor(GetHeight()));
+    if (smart_cast<CUIListBox*>(this))
+        UITheme::AutoBind(*this, "native_list");
 }
 
 void CUIScrollView::SetScrollBarProfile(LPCSTR profile) { m_scrollbar_profile = profile; }
@@ -109,6 +108,8 @@ void CUIScrollView::AddWindow(CUIWindow* pWnd, bool auto_delete)
         pWnd->SetAutoDelete(true);
 
     m_pad->AttachChild(pWnd);
+    if (themeBinding && smart_cast<CUIListBoxItem*>(pWnd))
+        UITheme::Link(*this, *pWnd, UITheme::Row);
     m_flags.set(eNeedRecalc, true);
 }
 
@@ -135,6 +136,8 @@ Fvector2 CUIScrollView::GetPadSize()
 
 void CUIScrollView::Update()
 {
+    if (m_scrollSize.x != GetWidth() || m_scrollSize.y != GetHeight())
+        ForceUpdate();
     if (m_flags.test(eNeedRecalc))
         RecalcSize();
 
@@ -215,19 +218,40 @@ void CUIScrollView::RecalcSize()
     m_visible_rgn.set(-1, -1);
 }
 
+void CUIScrollView::SetScrollBarWidth(float width)
+{
+    m_barWidth = _max(1.f, width);
+    if (m_VScrollBar && m_pad)
+    {
+        UpdateScroll();
+        ForceUpdate();
+    }
+}
+
 void CUIScrollView::UpdateScroll()
 {
-    const Fvector2 w_pos = m_pad->GetWndPos();
+    // The pad is authoritative. Never round-trip its position through the thumb.
+    const float y = m_pad->GetWndPos().y;
+    const int position = iFloor(-y);
+    const int page = _max(1, iFloor(GetHeight()));
+    m_scrollSize = GetWndSize();
+    if (m_barWidth > 0.f && m_barWidth != m_VScrollBar->GetWidth() && !smart_cast<CUIFixedScrollBar*>(m_VScrollBar))
+        m_VScrollBar->SetBarWidth(m_barWidth);
+    m_VScrollBar->SetWndPos({ GetWidth() - m_VScrollBar->GetWidth(), 0.f });
     m_VScrollBar->SetHeight(GetHeight());
-    m_VScrollBar->SetRange(0, iFloor(m_pad->GetHeight() * Scroll2ViewV()));
-
-    m_VScrollBar->SetScrollPos(iFloor(-w_pos.y));
+    m_VScrollBar->SetStepSize(_max(1, page / 10));
+    m_VScrollBar->SetPageSize(page);
+    // SetRange uses an inclusive last coordinate. The pad already includes indents.
+    m_VScrollBar->SetRange(0, _max(0, iFloor(m_pad->GetHeight()) - 1));
+    m_VScrollBar->SetScrollPos(position);
+    if (position != m_VScrollBar->GetScrollPos() && !(y > 0.f && m_flags.test(eInverseDir)))
+        OnScrollV(nullptr, nullptr);
 }
 
 float CUIScrollView::Scroll2ViewV() const
 {
     const float h = m_VScrollBar->GetHeight();
-    return (h + GetVertIndent()) / h;
+    return h > 0.f ? (h + GetVertIndent()) / h : 1.f;
 }
 
 void CUIScrollView::SetFixedScrollBar(bool b) { m_flags.set(eFixedScrollBar, b); }
@@ -276,7 +300,7 @@ void CUIScrollView::Draw()
         }
     UI().PopScissor();
 
-    if (NeedShowScrollBar())
+    if (m_drawBar && NeedShowScrollBar())
         m_VScrollBar->Draw();
 }
 

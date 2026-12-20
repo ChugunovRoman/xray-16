@@ -1,4 +1,6 @@
 #include "StdAfx.h"
+#include "xrUICore/Static/UIStatic.h"
+#include "xrUICore/UITheme.h"
 #include "UIWeightBar.h"
 #include "UIHelper.h"
 #include "UIInventoryUtilities.h"
@@ -20,6 +22,13 @@ void CUIWeightBar::init_from_xml(CUIXml& uiXml, pcstr path)
         m_Weight_end_x = weightLabel->GetWndPos().x;
     }
     m_BottomInfo->AdjustWidthToText();
+}
+
+void CUIWeightBar::ApplyMenuTheme(pcstr context)
+{
+    UITheme::Named(m_BottomInfo, "actor_menu", "weight_caption", context);
+    UITheme::Named(m_Weight, "actor_menu", "weight", context);
+    UITheme::Named(m_WeightMax, "actor_menu", "weight_max", context);
 }
 
 void CUIWeightBar::UpdateData(float weight)

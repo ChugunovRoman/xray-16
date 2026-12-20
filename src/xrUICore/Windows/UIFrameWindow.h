@@ -52,9 +52,9 @@ protected:
     CUIStatic* m_title_text{};
 
     void DrawElements();
-    bool get_points(Frect const& r, int i, Fvector2& LTp, Fvector2& RBp, Fvector2& LTt, Fvector2& RBt);
-    void draw_tile_line(Frect rect, int i, bool b_horz, Fvector2 const& ts);
-    void draw_tile_rect(Frect rect, int i, Fvector2 const& ts);
+    bool get_points(const Frect* parts, Frect const& r, int i, Fvector2& LTp, Fvector2& RBp, Fvector2& LTt, Fvector2& RBt);
+    void draw_tile_line(const Frect* parts, u32 color, Frect rect, int i, bool b_horz, Fvector2 const& ts, u32& remaining);
+    void draw_tile_rect(const Frect* parts, u32 color, Frect rect, int i, Fvector2 const& ts, u32& remaining);
 
 private:
     DECLARE_SCRIPT_REGISTER_FUNCTION(CUIWindow);

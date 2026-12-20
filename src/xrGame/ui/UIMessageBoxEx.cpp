@@ -9,6 +9,9 @@ CUIMessageBoxEx::CUIMessageBoxEx() : CUIDialogWnd(CUIMessageBoxEx::GetDebugType(
     m_pMessageBox->SetWindowName("msg_box");
     //	m_pMessageBox->SetAutoDelete(true);
     AttachChild(m_pMessageBox);
+    // The box survives preset changes. Register each callback once per owner.
+    AddCallback(m_pMessageBox, MESSAGE_BOX_YES_CLICKED, CUIWndCallback::void_function(this, &CUIMessageBoxEx::OnOKClicked));
+    AddCallback(m_pMessageBox, MESSAGE_BOX_NO_CLICKED, CUIWndCallback::void_function(this, &CUIMessageBoxEx::OnNOClicked));
 }
 
 CUIMessageBoxEx::~CUIMessageBoxEx() { xr_delete(m_pMessageBox); }
@@ -23,14 +26,6 @@ bool CUIMessageBoxEx::InitMessageBox(LPCSTR xml_template)
     SetWndSize(m_pMessageBox->GetWndSize());
     m_pMessageBox->SetWndPos(Fvector2().set(0, 0));
 
-    AddCallback(
-        m_pMessageBox, MESSAGE_BOX_YES_CLICKED, CUIWndCallback::void_function(this, &CUIMessageBoxEx::OnOKClicked));
-    CUIMessageBox::E_MESSAGEBOX_STYLE style = m_pMessageBox->GetBoxStyle();
-    if (style == CUIMessageBox::MESSAGEBOX_YES_NO || style == CUIMessageBox::MESSAGEBOX_QUIT_WINDOWS ||
-        style == CUIMessageBox::MESSAGEBOX_QUIT_GAME)
-        AddCallback(
-            m_pMessageBox, MESSAGE_BOX_NO_CLICKED, CUIWndCallback::void_function(this, &CUIMessageBoxEx::OnNOClicked));
-
     return true;
 }
 
@@ -44,6 +39,10 @@ void CUIMessageBoxEx::OnOKClicked(CUIWindow* w, void* d)
 
 void CUIMessageBoxEx::OnNOClicked(CUIWindow* w, void* d)
 {
+    const auto style = m_pMessageBox->GetBoxStyle();
+    if (style != CUIMessageBox::MESSAGEBOX_YES_NO && style != CUIMessageBox::MESSAGEBOX_QUIT_WINDOWS &&
+        style != CUIMessageBox::MESSAGEBOX_QUIT_GAME)
+        return;
     if (!func_on_no.empty())
     {
         func_on_no(w, d);
@@ -66,6 +65,9 @@ bool CUIMessageBoxEx::NeedCursor() const
 
     return false;
 }
+
+void CUIMessageBoxEx::SetThemeId(pcstr id) { m_pMessageBox->SetThemeId(id); }
+void CUIMessageBoxEx::TraceTheme() { m_pMessageBox->TraceTheme(); }
 
 void CUIMessageBoxEx::SetText(LPCSTR text) { m_pMessageBox->SetText(text); }
 LPCSTR CUIMessageBoxEx::GetText() { return m_pMessageBox->GetText(); }

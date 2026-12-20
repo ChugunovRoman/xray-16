@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "xrUICore/UITheme.h"
 #include "UIInvUpgradeInfo.h"
 #include "Actor.h"
 
@@ -33,16 +34,17 @@ void UIInvUpgradeInfo::init_from_xml(LPCSTR xml_name)
 
     CUIXmlInit::InitWindow(ui_xml, "main_frame", 0, this);
 
-    m_background = UIHelper::CreateFrameWindow(ui_xml, "background_frame", this);
-    m_name = UIHelper::CreateStatic(ui_xml, "info_name", this);
-    m_cost = UIHelper::CreateStatic(ui_xml, "info_cost", this, false);
-    m_desc = UIHelper::CreateStatic(ui_xml, "info_desc", this);
-    m_prereq = UIHelper::CreateStatic(ui_xml, "info_prerequisites", this);
+    m_background = UITheme::Named(UIHelper::CreateFrameWindow(ui_xml, "background_frame", this), "actor_menu", "upgrade_frame", "upgrade");
+    m_name = UITheme::Named(UIHelper::CreateStatic(ui_xml, "info_name", this), "actor_menu", "info_name", "upgrade");
+    m_cost = UITheme::Named(UIHelper::CreateStatic(ui_xml, "info_cost", this, false), "actor_menu", "info_cost", "upgrade");
+    m_desc = UITheme::Named(UIHelper::CreateStatic(ui_xml, "info_desc", this), "actor_menu", "info_desc", "upgrade");
+    m_prereq = UITheme::Named(UIHelper::CreateStatic(ui_xml, "info_prerequisites", this), "actor_menu", "info_prerequisites", "upgrade");
 
     m_properties_wnd = xr_new<UIInvUpgPropertiesWnd>();
     AttachChild(m_properties_wnd);
     m_properties_wnd->SetAutoDelete(true);
     m_properties_wnd->init_from_xml(xml_name);
+    m_properties_wnd->ApplyMenuTheme("upgrade");
 
     m_properties_wnd->Show(false);
     ui_xml.SetLocalRoot(stored_root);

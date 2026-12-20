@@ -48,6 +48,7 @@ void CUIFactionEditorMapWnd::BuildMapWnd()
     Msg("[fe_map] build map window: root [%s]", m_gamedataRoot.c_str() ? m_gamedataRoot.c_str() : "");
     m_mapWnd = xr_new<CUIMapWnd>(nullptr);
     m_mapWnd->SetAutoDelete(true);
+    m_mapWnd->SetThemeContext("faction_editor");
     m_mapWnd->SetMapsGamedataRoot(m_gamedataRoot.c_str());
     string_path mapPath;
     strconcat(sizeof(mapPath), mapPath, m_xmlPath, ":map_wnd");

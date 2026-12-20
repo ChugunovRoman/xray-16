@@ -87,6 +87,7 @@ public:
     virtual void DrawTexture();
     virtual void DrawText();
 
+    void ApplyTextTheme(const UITheme::Paint& paint, bool refresh);
     void AdjustHeightToText();
     void AdjustWidthToText();
 
@@ -108,7 +109,9 @@ public:
 
 protected:
     CUILines* m_pTextControl{};
+    float m_fittedTextHeight{ -1.0f };
 
+    CUIStaticItem& TextureForDraw();
     CUIStaticItem m_UIStaticItem;
     Fvector2 m_TextureOffset;
     bool m_bStretchTexture{};

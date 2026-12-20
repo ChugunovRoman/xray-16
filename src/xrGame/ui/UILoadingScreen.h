@@ -31,7 +31,26 @@ class UILoadingScreen final : public ILoadingScreen, public CUIWindow
     CUIStatic* loadingTipNumber;
     CUIStatic* loadingTip;
 
-    bool finalStyle{};
+    enum class Style { Classic, V6, Layers };
+    Style style{Style::Classic};
+    struct Layer
+    {
+        enum class When { Both, Loading, Ready };
+        enum class Source { Static, Progress, Percent, Phase, Level };
+        When when{When::Both};
+        Source source{Source::Static};
+        CUIStatic* control{};
+        Fvector2 size{};
+        u32 textureColor{}, textColor{};
+        float pulseMs{}, offsetMs{};
+        shared_str caption;
+    };
+    xr_vector<Layer> layers;
+    shared_str musicPath;
+
+    bool LoadLayers();
+    void AnimateLayers(float elapsed);
+
     bool sessionActive{};
     bool worldReady{};
     float progressFraction{};

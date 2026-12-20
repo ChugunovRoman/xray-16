@@ -1,4 +1,7 @@
 #include "StdAfx.h"
+#include "UIThemeBridge.h"
+#include "xrUICore/Static/UIStatic.h"
+#include "xrUICore/UITheme.h"
 #include "UIActorMenu.h"
 #include "UIXmlInit.h"
 #include "xrUICore/XML/xrUIXmlParser.h"
@@ -148,6 +151,40 @@ void CUIActorMenu::Construct()
 
     // We have shortcuts both for keyboard and gamepad
     UI().Focus().UnregisterFocusable(m_exit_button);
+}
+
+void CUIActorMenu::ApplyMenuTheme(pcstr context)
+{
+    // One CoP window is reused for every mode. Do this before filling the lists.
+    if (!ShadowOfChernobylMode)
+    {
+        UITheme::Named(gw::native_ui::Decoration(this, "auto_static_0"), "actor_menu", "background", context);
+        UITheme::Named(gw::native_ui::Decoration(this, "auto_static_1"), "actor_menu", "right_background", context);
+    }
+    UITheme::Named(m_LeftBackground, "actor_menu", "left_background", context);
+    UITheme::Named(m_clock_value, "actor_menu", "clock_value", context);
+    UITheme::Named(m_ActorMoney, "actor_menu", "actor_money_static", context);
+    UITheme::Named(m_PartnerMoney, "actor_menu", "partner_money_static", context);
+    UITheme::Named(m_partner_equipment_caption, "actor_menu", "partner_equipment_caption", context);
+    UITheme::Named(m_trade_button, "actor_menu", "trade_button", context);
+    UITheme::Named(m_trade_buy_button, "actor_menu", "trade_buy_button", context);
+    UITheme::Named(m_trade_sell_button, "actor_menu", "trade_sell_button", context);
+    UITheme::Named(m_takeall_button, "actor_menu", "takeall_button", context);
+    UITheme::Named(m_exit_button, "actor_menu", "exit_button", context);
+    UITheme::Named(m_UIPropertiesBox, "actor_menu", "properties_box", context);
+    if (m_TradeActorMoney != m_ActorMoney)
+        UITheme::Named(m_TradeActorMoney, "actor_menu", "actor_money_static", context);
+    m_ActorWeightBar->ApplyMenuTheme(context);
+    m_PartnerWeightBar->ApplyMenuTheme(context);
+    if (m_ItemInfo)
+        m_ItemInfo->ApplyMenuTheme(context);
+    if (m_ItemInfoSearchLootMode && m_currMenuMode == mmDeadBodySearch)
+        m_ItemInfoSearchLootMode->ApplyMenuTheme(context);
+    for (auto* list : m_pLists)
+        if (list)
+            list->SetThemeContext(context);
+    if (m_pQuickSlot)
+        m_pQuickSlot->SetThemeContext(context);
 }
 
 void CUIActorMenu::InitializeUniversal(CUIXml& uiXml)
@@ -323,6 +360,7 @@ void CUIActorMenu::InitializeInventoryMode(CUIXml& uiXml)
     m_ItemInfoInventoryMode->SetAutoDelete(true);
     descWnd->AttachChild(m_ItemInfoInventoryMode);
     m_ItemInfoInventoryMode->InitItemInfo({ 0.f, 0.f }, descWnd->GetWndSize(), INVENTORY_ITEM_XML);
+    m_ItemInfoInventoryMode->ApplyMenuTheme("inventory");
 
     CUIStatic* progressBack = UIHelper::CreateStatic(uiXml, "progress_background", m_pInventoryWnd);
     progressBack->AttachChild(m_ActorStateInfo);
@@ -424,6 +462,7 @@ void CUIActorMenu::InitializeTradeMode(CUIXml& uiXml)
     m_ItemInfoTradeMode->SetAutoDelete(true);
     descWnd->AttachChild(m_ItemInfoTradeMode);
     m_ItemInfoTradeMode->InitItemInfo({ 0.f, 0.f }, descWnd->GetWndSize(), TRADE_ITEM_XML);
+    m_ItemInfoTradeMode->ApplyMenuTheme("trade");
 
     CUIXmlInit::InitAutoStaticGroup(uiXml, "", 0, m_pTradeWnd);
 

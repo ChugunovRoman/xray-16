@@ -1,4 +1,5 @@
 #include "StdAfx.h"
+#include "xrUICore/UITheme.h"
 #include "UICellItem.h"
 #include "xrUICore/Cursor/UICursor.h"
 #include "inventory_item.h"
@@ -136,7 +137,11 @@ void CUICellItem::init()
             m_pConditionState = UIHelper::CreateProgressBar(uiXml, "condition_progess_bar", this, false);
     
         if (m_pConditionState)
-            m_pConditionState->Show(true);
+        {
+            m_conditionBackground = m_pConditionState->IsShownBackground();
+            m_conditionGradient = m_pConditionState->UsesGradient();
+            m_pConditionState->Show(false);
+        }
     }
 }
 
@@ -314,8 +319,33 @@ CUIDragItem* CUICellItem::CreateDragItem()
 
 void CUICellItem::SetOwnerList(CUIDragDropListEx* p)
 {
+    if (p == m_pParentList)
+        return;
     m_pParentList = p;
-    //UpdateConditionProgressBar();
+    ApplyOwnerTheme();
+    for (auto* child : m_childs)
+        child->SetOwnerList(p);
+}
+
+void CUICellItem::ApplyOwnerTheme()
+{
+    const pcstr context = m_pParentList ? m_pParentList->ThemeContext() : nullptr;
+    auto* label = m_text ? m_text : static_cast<CUIStatic*>(this);
+    if (context && *context)
+    {
+        // Only bind the counter. Never tint the item sprite or its attachments.
+        UITheme::Bind(*label, "actor_menu", context, "cell_item_text");
+        UITheme::Named(m_pConditionState, "actor_menu", "condition_progress_bar", context);
+        m_hasOwnerTheme = true;
+    }
+    else if (m_hasOwnerTheme)
+    {
+        UITheme::Unbind(*label);
+        UITheme::Named(m_pConditionState, "native_controls", "native_progress");
+        m_hasOwnerTheme = false;
+    }
+    if (m_pConditionState)
+        m_pConditionState->Show(false); // wait for the new owner's visibility and value
 }
 
 void CUICellItem::UpdateConditionProgressBar()
@@ -323,6 +353,9 @@ void CUICellItem::UpdateConditionProgressBar()
     if (!m_pConditionState)
         return;
 
+    // Consumables change these flags. A stack split may swap the data in place.
+    m_pConditionState->ShowBackground(m_conditionBackground);
+    m_pConditionState->UseGradient(m_conditionGradient);
     if (m_pParentList && m_pParentList->GetConditionProgBarVisibility())
     {
         float cond = 1.f;
@@ -415,6 +448,8 @@ CUICellItem* CUICellItem::PopChild(CUICellItem* needed)
     else
     {
         std::swap(itm->m_pData, m_pData);
+        if (m_pConditionState)
+            m_pConditionState->Show(false);
     }
     UpdateItemText();
     R_ASSERT(itm->ChildsCount() == 0);

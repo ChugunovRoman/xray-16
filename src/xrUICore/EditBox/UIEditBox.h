@@ -6,6 +6,7 @@ class CUIFrameLineWnd;
 
 class XRUICORE_API CUIEditBox : public CUIOptionsItem, public CUICustomEdit
 {
+    friend struct UITheme::Parts;
 public:
     CUIEditBox();
 

@@ -7,6 +7,8 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "ui/UIThemeBridge.h"
+#include "xrUICore/UITheme.h"
 
 #include "xrAICore/Navigation/game_graph.h"
 #include "xrAICore/Navigation/game_level_cross_table.h"
@@ -77,6 +79,7 @@ CAI_Space::~CAI_Space()
     {
         // The Lua parts of the addons end with the Lua state (the exit of the game): on_unload, Lua is still whole
         gw::addons::RunLuaUnloadEntries();
+        UITheme::Clear();
         m_events_notifier.FireEvent(EVENT_SCRIPT_ENGINE_RESET);
     }
 
@@ -215,6 +218,7 @@ void CAI_Space::RestartScriptEngine()
         // The Lua parts of the addons end with the old Lua state: on_unload before anything of it goes (no call
         // when no entry ran in it - the first restart has no Lua state yet)
         gw::addons::RunLuaUnloadEntries();
+        UITheme::Clear();
         m_events_notifier.FireEvent(EVENT_SCRIPT_ENGINE_RESET);
     }
 
@@ -225,6 +229,7 @@ void CAI_Space::RestartScriptEngine()
 
     if (GEnv.ScriptEngine != nullptr)
     {
+        gw::native_ui::Publish();
         m_events_notifier.FireEvent(EVENT_SCRIPT_ENGINE_STARTED);
         gw::addons::goap::OnScriptRestart();
         gw::addons::events::Emit(gw::addons::events::EBuiltin::EngineOnScriptStart);

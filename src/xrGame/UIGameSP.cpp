@@ -316,7 +316,11 @@ void CChangeLevelWnd::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
     {
         if (msg == MESSAGE_BOX_YES_CLICKED)
         {
-            OnOk();
+            // A replacement XML preset must not enable a forbidden transition.
+            if (m_b_allow_change_level)
+                OnOk();
+            else
+                OnCancel();
         }
         else if (msg == MESSAGE_BOX_NO_CLICKED || msg == MESSAGE_BOX_OK_CLICKED)
         {
@@ -397,8 +401,10 @@ bool CChangeLevelWnd::OnKeyboardAction(int dik, EUIMessages keyboard_action)
 {
     if (keyboard_action == WINDOW_KEY_PRESSED)
     {
-        if (IsBinded(kQUIT, dik))
+        if (IsBinded(kQUIT, dik) || IsBinded(kUI_BACK, dik, EKeyContext::UI))
             OnCancel();
+        else if (IsBinded(kENTER, dik) || IsBinded(kUI_ACCEPT, dik, EKeyContext::UI))
+            m_messageBox->OnYesOk();
         return true;
     }
     return inherited::OnKeyboardAction(dik, keyboard_action);
@@ -412,6 +418,8 @@ void CChangeLevelWnd::Show(bool status)
     inherited::Show(status);
     if (status)
     {
+        // The holder calls Show on entry and exit. Initialize the preset and
+        // change pause state once, including keyboard-initiated transitions.
         m_messageBox->InitMessageBox(
             m_b_allow_change_level ? "message_box_change_level" : "message_box_change_level_disabled");
         SetWndPos(m_messageBox->GetWndPos());
@@ -429,31 +437,6 @@ void CChangeLevelWnd::Show(bool status)
         g_block_pause = false;
         Device.Pause(FALSE, TRUE, TRUE, "CChangeLevelWnd_hide");
     }
-}
-
-void CChangeLevelWnd::ShowDialog(bool bDoHideIndicators)
-{
-    m_messageBox->InitMessageBox(m_b_allow_change_level
-        ? "message_box_change_level"
-        : "message_box_change_level_disabled");
-
-    SetWndPos(m_messageBox->GetWndPos());
-    m_messageBox->SetWndPos(Fvector2().set(0.0f, 0.0f));
-    SetWndSize(m_messageBox->GetWndSize());
-
-    m_messageBox->SetText(m_message_str.c_str());
-
-    g_block_pause = true;
-    Device.Pause(TRUE, TRUE, TRUE, "CChangeLevelWnd_show");
-    bShowPauseString = false;
-    inherited::ShowDialog(bDoHideIndicators);
-}
-
-void CChangeLevelWnd::HideDialog()
-{
-    g_block_pause = false;
-    Device.Pause(FALSE, TRUE, TRUE, "CChangeLevelWnd_hide");
-    inherited::HideDialog();
 }
 
 void CChangeLevelWnd::FillDebugInfo()

@@ -127,6 +127,8 @@
       <Filter>ComboBox</Filter>
     </ClCompile>
     <ClCompile Include="ui_base.cpp" />
+    <ClCompile Include="UITheme.cpp" />
+    <ClCompile Include="UIThemeParts.cpp" />
     <ClCompile Include="Options\UIOptionsItem.cpp">
       <Filter>Options</Filter>
     </ClCompile>
@@ -296,6 +298,8 @@
     <ClInclude Include="uiabstract.h" />
     <ClInclude Include="UIMessages.h" />
     <ClInclude Include="ui_base.h" />
+    <ClInclude Include="UITheme.h" />
+    <ClInclude Include="EditBox\UIEditPaint.h" />
     <ClInclude Include="Options\UIOptionsItem.h">
       <Filter>Options</Filter>
     </ClInclude>

@@ -35,6 +35,7 @@ protected:
     xr_vector<CUICellItem*> m_childs;
 
     CUIDragDropListEx* m_pParentList;
+    bool m_conditionBackground{}, m_conditionGradient{}, m_hasOwnerTheme{};
     CUIProgressBar* m_pConditionState;
     Ivector2 m_grid_size;
     ICustomDrawCellItem* m_custom_draw;
@@ -98,6 +99,7 @@ public:
     IC void SetAmmoCnt(u32 val) { m_iAmmoCount = val; }
 
     CUIDragDropListEx* OwnerList() { return m_pParentList; }
+    void ApplyOwnerTheme();
     void SetOwnerList(CUIDragDropListEx* p);
     void UpdateConditionProgressBar();
     void SetCustomDraw(ICustomDrawCellItem* c);

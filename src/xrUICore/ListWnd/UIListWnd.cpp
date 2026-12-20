@@ -1,4 +1,5 @@
-#include"pch.hpp"
+#include "pch.hpp"
+#include "UITheme.h"
 
 #include "UIListWnd.h"
 #include "ScrollBar/UIScrollBar.h"
@@ -87,6 +88,7 @@ void CUIListWnd::InitListWnd(Fvector2 pos, Fvector2 size, float item_height)
                                          fmod(m_iItemWidth,float(ACTIVE_BACKGROUND_WIDTH)),
                                          fmod(m_iItemHeight,float(ACTIVE_BACKGROUND_HEIGHT)));
     */
+    UITheme::AutoBind(*this, "native_list");
     UpdateList();
 }
 
@@ -357,6 +359,12 @@ void CUIListWnd::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
 
 //////////////////////////////////////////////////////////////////////////
 
+void CUIListWnd::ThemeRow(CUIListItem& row)
+{
+    if (themeBinding)
+        UITheme::Link(*this, row, UITheme::Row, UITheme::RowText);
+}
+
 void CUIListWnd::DrawActiveBackFrame(const Frect& rect, CUIListItem* itm)
 {
     Fvector2 _pos;
@@ -370,7 +378,10 @@ void CUIListWnd::DrawActiveBackFrame(const Frect& rect, CUIListItem* itm)
     if (m_ScrollBar->IsShown())
         _w -= m_ScrollBar->GetWidth();
     m_ActiveBackgroundFrame->SetWidth(_w);
-    m_ActiveBackgroundFrame->Draw();
+    if (itm->themeBinding)
+        UITheme::DrawBackground(*m_ActiveBackgroundFrame, itm->themeBinding);
+    else
+        m_ActiveBackgroundFrame->Draw();
 }
 
 void CUIListWnd::Draw()

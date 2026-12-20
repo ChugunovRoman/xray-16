@@ -6,6 +6,7 @@ class CUI3tButton;
 
 class XRUICORE_API CUITrackBar final : public CUI_IB_FrameLineWnd, public CUIOptionsItem
 {
+    friend struct UITheme::Parts;
 public:
     CUITrackBar();
     ~CUITrackBar() override;

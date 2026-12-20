@@ -1,4 +1,5 @@
 #include "pch_script.h"
+#include "xrUICore/UITheme.h"
 #include "UIAchievements.h"
 #include "xrUICore/ScrollView/UIScrollView.h"
 #include "UIXmlInit.h"
@@ -29,8 +30,8 @@ void CUIAchievements::init_from_xml(CUIXml& xml)
     XML_NODE node = xml.NavigateToNode("achievements_itm", 0);
     xml.SetLocalRoot(node);
 
-    m_name = UIHelper::CreateStatic(xml, "name", this);
-    m_descr = UIHelper::CreateStatic(xml, "descr", this);
+    m_name = UITheme::Named(UIHelper::CreateStatic(xml, "name", this), "pda_ranking", "name", "achievement");
+    m_descr = UITheme::Named(UIHelper::CreateStatic(xml, "descr", this), "pda_ranking", "descr", "achievement");
     m_icon = UIHelper::CreateStatic(xml, "icon", this);
     m_hint = UIHelper::CreateHint(xml, "hint_wnd");
 

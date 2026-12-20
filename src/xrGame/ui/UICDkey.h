@@ -23,6 +23,7 @@ public:
     void assign_callbacks();
 
     virtual void Show(bool status);
+    void DrawText() override { CUIStatic::DrawText(); }
     virtual void Draw();
     virtual void OnFocusLost();
 

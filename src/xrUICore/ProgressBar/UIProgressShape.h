@@ -15,6 +15,7 @@ class CUIStatic;
 */
 class XRUICORE_API CUIProgressShape final : public CUIStatic
 {
+    friend struct UITheme::Parts;
     friend class CUIXmlInitBase;
 
 public:
@@ -23,6 +24,7 @@ public:
     void SetPos(int pos, int max);
     void SetPos(float pos);
     void SetTextVisible(bool b);
+    void SetThemeColorsAllowed(bool allowed) { m_allowThemeColors = allowed; }
 
     virtual void Draw();
 
@@ -35,6 +37,7 @@ protected:
     CUIStatic* m_pTexture{};
     CUIStatic* m_pBackground{};
     bool m_bText{};
+    bool m_allowThemeColors{};
     bool m_blend{ true };
 
     float m_angle_begin{};

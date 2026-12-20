@@ -1,4 +1,6 @@
 #include "StdAfx.h"
+#include "UIThemeBridge.h"
+#include "xrUICore/UITheme.h"
 #include "UINewsItemWnd.h"
 #include "UIXmlInit.h"
 #include "xrUICore/Static/UIStatic.h"
@@ -34,6 +36,17 @@ void CUINewsItemWnd::Init(CUIXml& uiXml, LPCSTR start_from)
         m_UIText = UIHelper::CreateStatic(uiXml, "text_cont", this, false);
     if (!m_UIDate)
         m_UIDate = UIHelper::CreateStatic(uiXml, "date_text_cont", this, false);
+
+    // This class also backs notifications outside the PDA.
+    if (xr_strcmp(start_from, "logs_item") == 0)
+    {
+        UITheme::Named(m_UICaption, "pda_logs", "caption_static");
+        UITheme::Named(gw::native_ui::Decoration(this, "auto_static_0"), "pda_logs", "item_rule");
+        UITheme::Named(m_UIDate, "pda_logs", "date_static");
+        UITheme::Named(m_UIText, "pda_logs", "text_static");
+        if (m_UIText)
+            m_UIText->TextItemControl()->SetThemeColorAlias(color_argb(250, 255, 232, 208));
+    }
 
     uiXml.SetLocalRoot(stored_root);
 }

@@ -28,6 +28,8 @@
 #include "SpinBox/UISpinNum.h"
 #include "SpinBox/UISpinText.h"
 
+#include "xrEngine/xr_input.h"
+
 #include "TrackBar/UITrackBar.h"
 
 #include "TabControl/UITabControl.h"
@@ -109,6 +111,18 @@ void CUIFocusSystem::script_register(lua_State* luaState)
     ];
 }
 
+static pcstr ThemeTextureName(const luabind::object& value)
+{
+    if (luabind::type(value) != LUA_TSTRING)
+        return nullptr;
+    lua_State* L = value.interpreter();
+    value.push(L);
+    size_t length = 0;
+    pcstr name = lua_tolstring(L, -1, &length);
+    lua_pop(L, 1);
+    return length < 200 && xr_strlen(name) == length ? name : nullptr;
+}
+
 void CUITextureMaster::script_register(lua_State* luaState)
 {
     using namespace luabind;
@@ -118,6 +132,11 @@ void CUITextureMaster::script_register(lua_State* luaState)
         class_<TEX_INFO>("TEX_INFO")
             .def("get_file_name", &TEX_INFO::get_file_name)
             .def("get_rect", &TEX_INFO::get_rect),
+
+        def("IsUITextureValid", +[](const luabind::object& name, const luabind::object& kind)
+        {
+            return CUITextureMaster::CanUseTexture(ThemeTextureName(name), ThemeTextureName(kind));
+        }),
 
         def("GetTextureName", +[](pcstr iconName)
         {
@@ -193,6 +212,10 @@ void CUIWindow::script_register(lua_State* luaState)
 
         def("GetCursorPosition", +[] { return GetUICursor().GetCursorPosition(); }),
         def("SetCursorPosition", +[](const Fvector2& pos) { GetUICursor().SetUICursorPosition(pos); }),
+        // GW: the state of a key or of a mouse button of the device by its code (DIK_keys of the scripts). A UI dialog
+        // gets no script callbacks of the mouse (on_key_press is the event of the actor of a level), so a control that
+        // follows the cursor while the button is held (a slider of a Lua UI) polls it in the frame of its window
+        def("IsKeyDown", +[](int dik) { return dik >= 0 && pInput && pInput->iGetAsyncKeyState(dik); }),
 
         def("FitInRect", &fit_in_rect),
 
@@ -387,6 +410,12 @@ void CUIFrameWindow::script_register(lua_State* luaState)
             .def("SetWidth", &CUIFrameWindow::SetWidth)
             .def("SetHeight", &CUIFrameWindow::SetHeight)
             .def("SetColor", &CUIFrameWindow::SetTextureColor)
+            .def("TrySetThemeTexture", +[](CUIFrameWindow* self, const luabind::object& value)
+            {
+                pcstr texture = ThemeTextureName(value);
+                return CUITextureMaster::CanUseTexture(texture, "frame", true) &&
+                    self->InitTexture(texture, false);
+            })
             .def("GetTitleStatic", +[](CUIFrameWindow* self) -> CUIStatic*
             {
                 return self->GetTitleText(true);
@@ -426,6 +455,12 @@ void CUIFrameLineWnd::script_register(lua_State* luaState)
             .def("SetWidth", &CUIFrameLineWnd::SetWidth)
             .def("SetHeight", &CUIFrameLineWnd::SetHeight)
             .def("SetColor", &CUIFrameLineWnd::SetTextureColor)
+            .def("TrySetThemeTexture", +[](CUIFrameLineWnd* self, const luabind::object& value)
+            {
+                pcstr texture = ThemeTextureName(value);
+                return CUITextureMaster::CanUseTexture(texture, self->IsHorizontal() ? "frame_line" : "frame_line_vertical", true) &&
+                    self->InitTexture(texture, false);
+            })
             .def("SetOrientation", &CUIFrameLineWnd::SetHorizontal)
             .def("GetTitleStatic", +[](CUIFrameWindow* self) -> CUIStatic*
             {
@@ -463,19 +498,8 @@ void CUIScrollView::script_register(lua_State* luaState)
             .def("SetFixedScrollBar", &CUIScrollView::SetFixedScrollBar)
             .def("SetScrollPos", &CUIScrollView::SetScrollPos)
             .def("ForceUpdate", &CUIScrollView::ForceUpdate)
-            .def("SetScrollBarWidth", +[](CUIScrollView* self, float width)
-            {
-                if (auto* bar = self->ScrollBar())
-                {
-                    bar->SetWidth(_max(width, 1.f));
-                    bar->SetWndPos({ self->GetWidth() - bar->GetWidth(), 0.f });
-                    bar->SetHeight(self->GetHeight());
-                    bar->SetStepSize(_max(1, iFloor(self->GetHeight() / 10)));
-                    bar->SetPageSize(iFloor(self->GetHeight()));
-                    bar->Refresh();
-                    self->ForceUpdate();
-                }
-            })
+            .def("SetScrollBarWidth", &CUIScrollView::SetScrollBarWidth)
+            .def("SetScrollBarVisible", &CUIScrollView::SetScrollBarVisible)
     ];
 }
 
@@ -740,6 +764,10 @@ void CUIButton::script_register(lua_State* luaState)
             .def(constructor<>()),
 
         class_<CUI3tButton, CUIButton>("CUI3tButton")
+            .def("TrySetThemeTexture", +[](CUI3tButton* self, const luabind::object& value)
+            {
+                return self->TrySetThemeTexture(ThemeTextureName(value));
+            })
             .def(constructor<>()),
 
         class_<CUICheckButton, CUI3tButton>("CUICheckButton")
@@ -853,6 +881,7 @@ void CUIProgressBar::script_register(lua_State* luaState)
     [
         class_<CUIProgressBar, CUIWindow>("CUIProgressBar")
             .def(constructor<>())
+            .def("SetThemeColorsAllowed", &CUIProgressBar::SetThemeColorsAllowed)
             .def("SetProgressPos", &CUIProgressBar::SetProgressPos)
             .def("GetProgressPos", &CUIProgressBar::GetProgressPos)
 
@@ -890,6 +919,13 @@ void CUIEditBox::script_register(lua_State* luaState)
             .def("SetText", &CUICustomEdit::SetText)
             .def("GetText", &CUICustomEdit::GetText)
             .def("CaptureFocus", &CUICustomEdit::CaptureFocus)
+            .def("HasInputFocus", &CUICustomEdit::HasInputFocus)
+            .def("GetCaretColor", &CUICustomEdit::GetCaretColor)
+            .def("SetCaretColor", &CUICustomEdit::SetCaretColor)
+            .def("GetSelectionColor", &CUICustomEdit::GetSelectionColor)
+            .def("SetSelectionColor", &CUICustomEdit::SetSelectionColor)
+            .def("GetTextColor", +[](CUICustomEdit* edit) { return edit->GetTextColor(); })
+            .def("SetTextColor", +[](CUICustomEdit* edit, u32 color) { edit->SetTextColor(color); })
             .def("SetNextFocusCapturer", &CUICustomEdit::SetNextFocusCapturer),
 
         class_<CUIEditBox, CUICustomEdit>("CUIEditBox")
@@ -912,6 +948,11 @@ void CUIMultiLineEdit::script_register(lua_State* luaState)
             .def("SetTextFromLtxLine", &CUIMultiLineEdit::SetTextFromLtxLine)
             .def("GetTextAsLtxLine", &CUIMultiLineEdit::GetTextAsLtxLine)
             .def("CaptureFocus", &CUIMultiLineEdit::CaptureFocus)
+            .def("HasInputFocus", &CUIMultiLineEdit::HasInputFocus)
+            .def("GetCaretColor", &CUIMultiLineEdit::GetCaretColor)
+            .def("SetCaretColor", &CUIMultiLineEdit::SetCaretColor)
+            .def("GetSelectionColor", &CUIMultiLineEdit::GetSelectionColor)
+            .def("SetSelectionColor", &CUIMultiLineEdit::SetSelectionColor)
             .def("SetNextFocusCapturer", &CUIMultiLineEdit::SetNextFocusCapturer)
     ];
 }
@@ -926,6 +967,8 @@ void CUIMessageBox::script_register(lua_State* luaState)
             .def(constructor<>())
             .def("Init", &CUIMessageBox::InitMessageBox)
             .def("InitMessageBox", &CUIMessageBox::InitMessageBox)
+            .def("SetThemeId", &CUIMessageBox::SetThemeId)
+            .def("TraceTheme", &CUIMessageBox::TraceTheme)
             .def("SetText", &CUIMessageBox::SetText)
             .def("GetHost", &CUIMessageBox::GetHost)
             .def("GetPassword", &CUIMessageBox::GetPassword)

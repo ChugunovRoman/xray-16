@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include "xrUICore/Static/UIStatic.h"
 
 #include "xrUICore/Windows/UIWindow.h"
 #include "xrCommon/xr_set.h"
@@ -192,6 +193,12 @@ private:
     mutable TTabNameList m_cachedTabNames;
     mutable bool m_tabNamesDirty{true};
     xr_map<shared_str, shared_str> m_noCacheModelTextures;
+    // Paint sources only. They are never input receivers or preview textures.
+    CUIStatic m_hoverLayer{"Model hover"};
+    CUIStatic m_selectedLayer{"Model selection"};
+    CUIStatic m_loadingLayer{"Model placeholder"};
+    CUIStatic m_outlineLayer{"Model outline"};
+    bool m_explicitHighlight{};
     u32 m_persistentHighlightColor{color_rgba(255, 220, 32, 140)};
     bool m_disablePreviewCache{};
     bool m_previewSettingsDirty{true};

@@ -1,4 +1,6 @@
 #include "StdAfx.h"
+#include "UIThemeBridge.h"
+#include "xrUICore/UITheme.h"
 #include "UIMapWnd.h"
 #include "UIMap.h"
 #include "UIXmlInit.h"
@@ -821,6 +823,12 @@ bool CUIMapWnd::SetActiveLayer(EPdaMapLayer layer, bool preserveViewport)
     return true;
 }
 
+void CUIMapWnd::BindTheme(CUIWindow* node, pcstr element) const
+{
+    if (node)
+        UITheme::Bind(*node, "map", m_themeContext.c_str(), element);
+}
+
 bool CUIMapWnd::Init(cpcstr xml_name, cpcstr start_from, bool critical /*= true*/)
 {
     CUIXml uiXml;
@@ -849,13 +857,20 @@ bool CUIMapWnd::Init(cpcstr xml_name, cpcstr start_from, bool critical /*= true*
         m_UILevelFrame = UIHelper::CreateNormalWindow(uiXml, pth, m_UIMainFrame);
     }
 
-    strconcat(sizeof(pth), pth, start_from, "main_map_header");
+    strconcat(sizeof(pth), pth, start_from, ":main_map_header");
     m_UIMainMapHeader = UIHelper::CreateFrameLine(uiXml, pth, this, false);
     if (!m_UIMainMapHeader)
     {
         strconcat(sizeof(pth), pth, start_from, ":main_wnd:map_header_frame_line");
         m_UIMainMapHeader = UIHelper::CreateFrameLine(uiXml, pth, m_UIMainFrame, false);
     }
+
+    BindTheme(m_UIMainFrame, "main_map_frame");
+    BindTheme(gw::native_ui::Decoration(this, "auto_frameline_0"), "map_background");
+    BindTheme(gw::native_ui::Decoration(m_UIMainFrame, "auto_frameline_0"), "map_frame_line");
+    BindTheme(m_UIMainMapHeader, "main_map_header");
+    if (m_UIMainMapHeader)
+        BindTheme(m_UIMainMapHeader->GetTitleText(), "header_text");
 
     m_scroll_mode = uiXml.ReadAttribInt(start_from, 0, "scroll_enable", 0) == 1;
     if (m_scroll_mode || ShadowOfChernobylMode)
@@ -940,6 +955,8 @@ bool CUIMapWnd::Init(cpcstr xml_name, cpcstr start_from, bool critical /*= true*
     }
 
     init_xml_nav(uiXml, start_from, critical);
+    BindTheme(m_UIMainScrollH, "scroll_h");
+    BindTheme(m_UIMainScrollV, "scroll_v");
     init_xml_layer_switcher(uiXml, start_from, critical);
 
     // The map of the pack the faction editor works on (10-location-packs.md, P6): its game_maps_single.ltx -
@@ -966,7 +983,7 @@ bool CUIMapWnd::Init(cpcstr xml_name, cpcstr start_from, bool critical /*= true*
     m_map_location_hint->SetAutoDelete(false);
     m_map_location_hint->SetCustomDraw(true);
     strconcat(sizeof(pth), pth, start_from, ":map_hint_item");
-    m_map_location_hint->Init(uiXml, pth);
+    m_map_location_hint->Init(uiXml, pth, m_themeContext.c_str());
 
     // Load maps
 
@@ -1067,6 +1084,7 @@ bool CUIMapWnd::Init(cpcstr xml_name, cpcstr start_from, bool critical /*= true*
     m_UIPropertiesBox = xr_new<CUIPropertiesBox>();
     m_UIPropertiesBox->SetAutoDelete(true);
     m_UIPropertiesBox->InitPropertiesBox(Fvector2().set(0, 0), Fvector2().set(300, 300));
+    BindTheme(m_UIPropertiesBox, "properties");
     AttachChild(m_UIPropertiesBox);
     m_UIPropertiesBox->Hide();
     m_UIPropertiesBox->SetWindowName("property_box");
@@ -1248,7 +1266,7 @@ void CUIMapWnd::Draw()
         m_dbg_info->Draw		();
     #endif // DEBUG */
 
-    if (m_btn_nav_parent)
+    if (m_btn_nav_parent && m_btn_nav_parent->IsShown())
         m_btn_nav_parent->Draw();
 }
 

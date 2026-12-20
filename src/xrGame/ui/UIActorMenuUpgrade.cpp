@@ -17,6 +17,7 @@
 
 void CUIActorMenu::InitUpgradeMode()
 {
+    ApplyMenuTheme("upgrade");
     ShowIfExist(GetModeSpecificPartnerInfo(mmUpgrade), true);
     m_PartnerMoney->Show(false);
     ShowIfExist(m_pUpgradeWnd, true);

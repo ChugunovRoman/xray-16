@@ -6,6 +6,9 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "xrUICore/Static/UIStatic.h"
+#include "xrUICore/Windows/UIFrameWindow.h"
+#include "xrUICore/UITheme.h"
 #include "UIFactionWarWnd.h"
 
 #include "UIXmlInit.h"
@@ -61,34 +64,34 @@ bool CUIFactionWarWnd::Init()
 
     CUIXmlInit::InitWindow( xml, "main_wnd", 0, this );
 
-    m_background = UIHelper::CreateFrameWindow(xml, "background", this, false);
-    m_center_background = UIHelper::CreateFrameWindow(xml, "center_background", this, false);
+    m_background = UITheme::Named(UIHelper::CreateFrameWindow(xml, "background", this, false), "pda_war", "background");
+    m_center_background = UITheme::Named(UIHelper::CreateFrameWindow(xml, "center_background", this, false), "pda_war", "center_background");
 
     if (!m_background)
     {
-        m_background2 = UIHelper::CreateFrameLine(xml, "background", this, false);
+        m_background2 = UITheme::Named(UIHelper::CreateFrameLine(xml, "background", this, false), "pda_war", "background_line");
     }
     if (!m_center_background)
     {
-        m_center_background2 = UIHelper::CreateStatic(xml, "center_background", this, false);
+        m_center_background2 = UITheme::Named(UIHelper::CreateStatic(xml, "center_background", this, false), "pda_war", "center_background");
     }
 
-	m_target_static			= UIHelper::CreateStatic( xml, "target_static", this );
-	m_target_caption		= UIHelper::CreateStatic( xml, "target_caption", this );
+	m_target_static			= UITheme::Named(UIHelper::CreateStatic(xml, "target_static", this), "pda_war", "target_static");
+	m_target_caption		= UITheme::Named(UIHelper::CreateStatic(xml, "target_caption", this), "pda_war", "target_caption");
 	//m_target_caption->SetElipsis( 1, 0 );
 	m_tc_pos				= m_target_caption->GetWndPos();
 
-	m_target_desc			= UIHelper::CreateStatic( xml, "target_decs", this );
+	m_target_desc			= UITheme::Named(UIHelper::CreateStatic(xml, "target_decs", this), "pda_war", "target_decs");
 	m_td_pos				= m_target_desc->GetWndPos();
 
-	m_state_static			= UIHelper::CreateStatic( xml, "state_static", this );
+	m_state_static			= UITheme::Named(UIHelper::CreateStatic(xml, "state_static", this), "pda_war", "state_static");
 
 	m_our_icon				= UIHelper::CreateStatic( xml, "static_our_icon", this );
 	m_our_icon_over			= UIHelper::CreateStatic( xml, "static_our_icon_over", this );
-	m_our_name				= UIHelper::CreateStatic( xml, "static_our_name", this );
-	m_st_our_frac_info		= UIHelper::CreateStatic( xml, "static_our_frac_info", this );
-	m_st_our_mem_count		= UIHelper::CreateStatic( xml, "static_our_mem_count", this );
-	m_st_our_resource		= UIHelper::CreateStatic( xml, "static_our_resource", this );
+	m_our_name				= UITheme::Named(UIHelper::CreateStatic(xml, "static_our_name", this), "pda_war", "static_our_name");
+	m_st_our_frac_info		= UITheme::Named(UIHelper::CreateStatic(xml, "static_our_frac_info", this), "pda_war", "static_our_frac_info");
+	m_st_our_mem_count		= UITheme::Named(UIHelper::CreateStatic(xml, "static_our_mem_count", this), "pda_war", "static_our_mem_count");
+	m_st_our_resource		= UITheme::Named(UIHelper::CreateStatic(xml, "static_our_resource", this), "pda_war", "static_our_resource");
 
 	m_pb_our_state			= UIHelper::CreateProgressBar( xml, "progress_our_state", this );
 	m_pb_our_mem_count		= UIHelper::CreateProgressBar( xml, "progress_our_mem_count", this );
@@ -96,21 +99,21 @@ bool CUIFactionWarWnd::Init()
 
 	m_enemy_icon			= UIHelper::CreateStatic( xml, "static_enemy_icon", this );
 	m_enemy_icon_over		= UIHelper::CreateStatic( xml, "static_enemy_icon_over", this );
-	m_enemy_name			= UIHelper::CreateStatic( xml, "static_enemy_name", this );
-	m_st_enemy_frac_info	= UIHelper::CreateStatic( xml, "static_enemy_frac_info", this );
-	m_st_enemy_mem_count	= UIHelper::CreateStatic( xml, "static_enemy_mem_count", this );
-	m_st_enemy_resource		= UIHelper::CreateStatic( xml, "static_enemy_resource", this );
+	m_enemy_name			= UITheme::Named(UIHelper::CreateStatic(xml, "static_enemy_name", this), "pda_war", "static_enemy_name");
+	m_st_enemy_frac_info	= UITheme::Named(UIHelper::CreateStatic(xml, "static_enemy_frac_info", this), "pda_war", "static_enemy_frac_info");
+	m_st_enemy_mem_count	= UITheme::Named(UIHelper::CreateStatic(xml, "static_enemy_mem_count", this), "pda_war", "static_enemy_mem_count");
+	m_st_enemy_resource		= UITheme::Named(UIHelper::CreateStatic(xml, "static_enemy_resource", this), "pda_war", "static_enemy_resource");
 
 	m_pb_enemy_state		= UIHelper::CreateProgressBar( xml, "progress_enemy_state", this );
 	m_pb_enemy_mem_count	= UIHelper::CreateProgressBar( xml, "progress_enemy_mem_count", this );
 	m_pb_enemy_resource		= UIHelper::CreateProgressBar( xml, "progress_enemy_resource", this );
 
-	m_static_line1			= UIHelper::CreateFrameLine( xml, "static_line1", this );
-	m_static_line2			= UIHelper::CreateFrameLine( xml, "static_line2", this );
-	m_static_line3			= UIHelper::CreateFrameLine( xml, "static_line3", this );
-	m_static_line4			= UIHelper::CreateFrameLine( xml, "static_line4", this );
-	m_static_line_left		= UIHelper::CreateFrameLine( xml, "static_line_left", this );
-	m_static_line_right		= UIHelper::CreateFrameLine( xml, "static_line_right", this );
+	m_static_line1			= UITheme::Named(UIHelper::CreateFrameLine(xml, "static_line1", this), "pda_war", "static_line1");
+	m_static_line2			= UITheme::Named(UIHelper::CreateFrameLine(xml, "static_line2", this), "pda_war", "static_line2");
+	m_static_line3			= UITheme::Named(UIHelper::CreateFrameLine(xml, "static_line3", this), "pda_war", "static_line3");
+	m_static_line4			= UITheme::Named(UIHelper::CreateFrameLine(xml, "static_line4", this), "pda_war", "static_line4");
+	m_static_line_left		= UITheme::Named(UIHelper::CreateFrameLine(xml, "static_line_left", this), "pda_war", "static_line_left");
+	m_static_line_right		= UITheme::Named(UIHelper::CreateFrameLine(xml, "static_line_right", this), "pda_war", "static_line_right");
 
 	VERIFY( hint_wnd );
 	m_war_states_parent = xr_new<CUIWindow>("War states parent");
