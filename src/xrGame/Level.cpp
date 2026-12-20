@@ -1201,8 +1201,16 @@ void CLevel::MakeReconnect()
     }
 }
 
+#if XR_PERF_METRICS
+extern void OhDepFrame();
+extern void OhDepStage(u32);
+#endif
+
 void CLevel::VisionBatchPostScheduler()
 {
+#if XR_PERF_METRICS
+    OhDepStage(2);
+#endif
     {
         ZoneScopedN("VisionBatchPostScheduler/vision_batch");
         ZoneTextF("%u NPC", g_vision_batch.GetEntryCount());
@@ -1228,8 +1236,15 @@ void CLevel::VisionBatchPostScheduler()
 #ifdef XR_PERF_METRICS
     extern void ScheduleObjectHandlerAims();
     ScheduleObjectHandlerAims();
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    extern void ScheduleObjectHandlerGeometry();
+    ScheduleObjectHandlerGeometry();
+#endif
     extern void ScheduleLevelPathBatch();
     ScheduleLevelPathBatch();
+#endif
+#if XR_PERF_METRICS
+    OhDepStage(3);
 #endif
 }
 
@@ -2196,6 +2211,9 @@ void CLevel::BonesPrepass()
 
 void CLevel::OnFrame()
 {
+#if XR_PERF_METRICS
+    OhDepFrame();
+#endif
     ZoneScoped;
     PERF_SCOPE(lvl_frame_total);
 
@@ -2406,6 +2424,9 @@ void CLevel::OnFrame()
         GW_FRAME_PHASE(LvlObjects); // 50n: the frame spike report
         inherited::OnFrame();
     }
+#if XR_PERF_METRICS
+    OhDepStage(0);
+#endif
     if (!Device.Paused())
     {
         // 06-framemove-offload.md, B4: level_on_frame always goes to the game logic thread, OnGameLogicFrame of this
@@ -2617,6 +2638,9 @@ void CLevel::OnGameLogicFrame()
     // instead of the whole of it on the turn of the scheduler; a no-op with the switch off
     if (CALifeSimulator* alife = const_cast<CALifeSimulator*>(ai().get_alife()))
         alife->spread_frame();
+#if XR_PERF_METRICS
+    OhDepStage(1);
+#endif
 }
 
 // plans/optimization_mt/22-game-thread.md, step 2: the sound delegates of a frame (SoundEvent_Register queues one per

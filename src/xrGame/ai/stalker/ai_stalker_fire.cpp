@@ -9,6 +9,8 @@
 #include "pch_script.h"
 #include "xrCore/Threading/TaskManager.hpp"
 #include <chrono>
+#include <optional>
+#include <memory>
 #if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
 #include <xmmintrin.h>
 #endif
@@ -879,7 +881,15 @@ struct ObjectHandlerBatch
     Fvector start;
     float distance, limit;
     u32 actor;
-    ObjectHandlerRay rays[4];
+    static constexpr u32 RayCount = 4;
+    ObjectHandlerRay rays[RayCount];
+
+    // Low bits reserve individual rays. High bits publish the worker's completed vectors.
+    static constexpr u32 AllRays = (1u << RayCount) - 1;
+    std::atomic<u32> progress{0};
+    u32 workerRays{};
+    bool split{};
+    unsigned fpControl{};
     size_t executor{};
 
     bool fpCompatible{};
@@ -909,15 +919,25 @@ struct ObjectHandlerBatch
     }
 
 #if defined(XR_ARCHITECTURE_X64)
-    void compute(const xr_vector<stalker_ff_candidate>& candidates, unsigned fpControl)
+    void compute(const xr_vector<stalker_ff_candidate>& candidates)
     {
         ZoneScopedN("ObjectHandlerBatch/worker");
         executor = TaskManager::GetCurrentWorkerID();
         fpCompatible = (_mm_getcsr() & 0xffc0u) == fpControl;
         if (!fpCompatible)
             return;
-        for (auto& ray : rays)
+        for (u32 index = 0; index < RayCount; ++index)
         {
+            const u32 bit = 1u << index;
+            if (split)
+            {
+                const u32 previous = progress.fetch_or(bit, std::memory_order_relaxed);
+                if ((previous & AllRays) == AllRays)
+                    break;
+                if (previous & bit)
+                    continue;
+            }
+            auto& ray = rays[index];
             ray.range = limit;
             ray.skipped = 0;
             int count;
@@ -928,6 +948,9 @@ struct ObjectHandlerBatch
                 ray.range = distance;
 
             gather(candidates, start, ray.direction, distance, ray.range, ray.entries, ray.skipped);
+            ++workerRays;
+            if (split)
+                progress.fetch_or(bit << RayCount, std::memory_order_release);
         }
     }
 #endif
@@ -936,9 +959,80 @@ struct ObjectHandlerBatch
 struct ObjectHandlerStats
 {
     u32 batches{}, remote{}, used{}, rejected{}, errors{};
+    u32 remoteRays{}, localRays{}, published{}, contested{};
     double waitUs{};
 };
 thread_local ObjectHandlerStats ohStats;
+
+// The candidate vector belongs to this pick. Drain the task before any exit can recycle it.
+struct ObjectHandlerJoin
+{
+    ObjectHandlerBatch& batch;
+    Task* task{};
+    bool joined{};
+
+    void wait()
+    {
+        if (!task || joined)
+            return;
+        ZoneScopedN("ObjectHandlerBatch/wait");
+        using Clock = std::chrono::steady_clock;
+        const auto start = Clock::now();
+        TaskScheduler->Wait(*task);
+        // Task::IsFinished reads the release-decremented job count with relaxed ordering.
+        std::atomic_thread_fence(std::memory_order_acquire);
+        ohStats.waitUs += std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+        joined = true;
+        ++ohStats.batches;
+        const bool remote = batch.executor != TaskManager::GetCurrentWorkerID();
+        ohStats.remote += remote;
+        ohStats.remoteRays += remote ? batch.workerRays : 0;
+        ohStats.rejected += !batch.fpCompatible;
+    }
+
+    ObjectHandlerRay* take(u32 index)
+    {
+        if (!task)
+            return nullptr;
+        if (!joined)
+        {
+            const u32 bit = 1u << index;
+            const u32 previous = batch.progress.fetch_or(bit, std::memory_order_acquire);
+            if (!(previous & bit))
+            {
+                ++ohStats.localRays;
+                return nullptr;
+            }
+            if (previous & (bit << ObjectHandlerBatch::RayCount))
+                ++ohStats.published;
+            else
+            {
+                // Both threads advance in order. All later rays now belong to the worker.
+                ++ohStats.contested;
+                wait();
+            }
+        }
+        if (!batch.fpCompatible)
+            return nullptr;
+#if defined(XR_ARCHITECTURE_X64)
+        if ((_mm_getcsr() & 0xffc0u) != batch.fpControl)
+        {
+            ++ohStats.rejected;
+            return nullptr;
+        }
+#endif
+        return &batch.rays[index];
+    }
+
+    ~ObjectHandlerJoin()
+    {
+        if (task && !joined)
+        {
+            batch.progress.fetch_or(ObjectHandlerBatch::AllRays, std::memory_order_relaxed);
+            wait();
+        }
+    }
+};
 
 #if XR_PERF_METRICS
 struct FirePickStats
@@ -1013,6 +1107,10 @@ struct stalker_ff_context
 {
     xr_vector<ISpatial*> spatial;
     xr_vector<stalker_ff_candidate> candidates;
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    xr_vector<ISpatial*> referenceSpatial;
+    xr_vector<stalker_ff_candidate> snapshotCandidates;
+#endif
     ObjectHandlerBatch batch;
     ObjectHandlerRay* prepared{};
     bool shadow{};
@@ -1029,23 +1127,8 @@ struct stalker_ff_context
 
 thread_local stalker_ff_context stalker_ff;
 
-// Gathers the candidates of one pick: the objects RayQuery would test (collidable game objects with an object
-// collision form, the stalker itself left out) whose bounding sphere touches the cone around the aim direction.
-// With the cut (G2b) the cone ends at the cut and the actor is added wherever it is (each ray tests its sphere)
-void stalker_ff_gather(
-    const CAI_Stalker* self, const Fvector& position, const Fvector& direction, float distance, float cut)
+static CFrustum make_fire_cone(const Fvector& position, const Fvector& direction, float distance, float cut)
 {
-    stalker_ff_context& ctx = stalker_ff;
-    ctx.candidates.clear();
-    ctx.cut = cut;
-    ctx.apply_cut = cut < distance;
-    ctx.actor_index = u32(-1);
-    PERF_INC(npc_ff_checks);
-    PERF_SCOPE(npc_ff_gather); // 24-critical-path.md, M11: the spatial part of npc/ff/pick
-#if XR_PERF_METRICS
-    FirePickPhase profile(&FirePickStats::gather);
-#endif
-
     Fvector axis = direction;
     const float length = axis.magnitude();
     axis.normalize_safe();
@@ -1078,48 +1161,1231 @@ void stalker_ff_gather(
     normal.mul(up, -cos_a).mad(axis, -sin_a);
     frustum._add(plane.build(apex, normal));
     Fvector far_point;
-    const float far_distance = ctx.apply_cut ? ctx.cut : distance * _max(1.f, length);
+    const float far_distance = cut < distance ? cut : distance * _max(1.f, length);
     far_point.mad(apex, axis, stalker_ff_apex_back + far_distance + stalker_ff_far_margin);
     frustum._add(plane.build(far_point, axis));
+    return frustum;
+}
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+namespace
+{
+// Capture only objects reached by the normal central ray. The side rays use the same
+// candidate indices, so a lookup never needs to scan the candidate list or issue a second query.
+class SideExactPick
+{
+    static constexpr u32 InitialForms = 4;
+    static constexpr u32 MaxForms = 24;
+    static constexpr u32 Sides = 4;
+    struct Shape
+    {
+        CCF_Skeleton* form{};
+        CCF_Skeleton::RaySnapshot input;
+        xr_vector<CCF_Skeleton::RayHit> hits[Sides];
+        std::atomic<u32> ready{0};
+    };
+    struct Stats
+    {
+        u32 picks{}, attempts{}, captured{}, tasks{}, remote{}, computed{}, queries{}, unavailable{}, used{}, hits{};
+        u32 extended{}, stale{}, rejected{}, errors{};
+        double waitUs{};
+    };
+    struct Buffer
+    {
+        Shape shapes[MaxForms];
+        xr_vector<u8> slots;
+        Stats stats;
+    };
+
+    static Buffer& storage()
+    {
+        thread_local Buffer buffer;
+        return buffer;
+    }
+
+    Buffer& buffer = storage();
+    Stats& stats = buffer.stats;
+    Fvector start, directions[Sides];
+    float distance;
+    unsigned fp;
+    size_t producer;
+    u32 count{}, computed{};
+    Task* task{};
+    std::atomic<u32> published{0};
+    std::atomic<bool> accepting{false}, closing{false};
+    bool remote{}, rejected{};
+    static bool shadow()
+    {
+        static const bool value = strstr(Core.Params, "-oh_exact_shadow") != nullptr;
+        return value;
+    }
+
+    void launch()
+    {
+        if (task || count < 2)
+            return;
+        published.store(count, std::memory_order_release);
+        ++stats.tasks;
+        task = &TaskScheduler->AddTask([this]
+        {
+            ZoneScopedN("ObjectHandlerExact/worker");
+            if (closing.load(std::memory_order_acquire) || producer == TaskManager::GetCurrentWorkerID())
+                return;
+            if ((_mm_getcsr() & 0xffc0u) != fp)
+            {
+                rejected = true;
+                return;
+            }
+            remote = true;
+            accepting.store(true, std::memory_order_relaxed);
+            for (u32 side = 0; side < Sides; ++side)
+            {
+                const collide::ray_defs ray(start, directions[side], distance, CDB::OPT_CULL, collide::rqtBoth);
+                // Each new slot is immutable after publication. Never wait for more input.
+                for (u32 i = 0; i < published.load(std::memory_order_acquire); ++i)
+                {
+                    if (closing.load(std::memory_order_acquire))
+                        return;
+                    auto& shape = buffer.shapes[i];
+                    if (!CCF_Skeleton::RaySnapshotMayHit(shape.input, ray))
+                        continue;
+                    CCF_Skeleton::IntersectRaySnapshot(shape.input, ray, shape.hits[side]);
+                    ++computed;
+                    shape.ready.fetch_or(1u << side, std::memory_order_release);
+                }
+            }
+            accepting.store(false, std::memory_order_relaxed);
+        });
+    }
+
+public:
+    static SideExactPick*& current()
+    {
+        thread_local SideExactPick* active{};
+        return active;
+    }
+
+    static bool enabled()
+    {
+        static const bool value = strstr(Core.Params, "-oh_exact") != nullptr;
+        return value;
+    }
+
+    SideExactPick(const Fvector& position, const Fvector& direction, float range, size_t candidates)
+        : start(position), distance(range), fp(_mm_getcsr() & 0xffc0u), producer(TaskManager::GetCurrentWorkerID())
+    {
+        buffer.slots.assign(candidates, 0);
+        float y, p;
+        direction.getHP(y, p);
+        const float angle = PI_DIV_8 * .125f;
+        directions[0].setHP(y, p - angle);
+        directions[1].setHP(y, p + angle);
+        directions[2].setHP(y - angle, p);
+        directions[3].setHP(y + angle, p);
+        current() = this;
+    }
+
+    void capture(u32 index, ICollisionForm* form, const collide::ray_defs& ray)
+    {
+        // Avoid copying the tail on picks where no pool worker took the task.
+        if (count == MaxForms || (task && !accepting.load(std::memory_order_relaxed)) ||
+            index >= buffer.slots.size() || buffer.slots[index])
+            return;
+        ++stats.attempts;
+        auto& shape = buffer.shapes[count];
+        auto* skeleton = smart_cast<CCF_Skeleton*>(form);
+        if (!skeleton || !skeleton->TryCaptureRay(ray, shape.input))
+            return;
+        shape.form = skeleton;
+        shape.ready.store(0, std::memory_order_relaxed);
+        buffer.slots[index] = u8(++count);
+        ++stats.captured;
+        if (task)
+        {
+            ++stats.extended;
+            published.store(count, std::memory_order_release);
+        }
+        else if (count == InitialForms)
+            launch();
+    }
+
+    bool beginSide(size_t rayIndex, const collide::ray_defs& ray)
+    {
+        if (!rayIndex || rayIndex > Sides)
+            return false;
+        if (!task)
+            launch();
+        if (!task)
+            return false;
+        if (ray.flags == CDB::OPT_CULL && ray.range == distance && (_mm_getcsr() & 0xffc0u) == fp &&
+            !memcmp(&ray.start, &start, sizeof(Fvector)) &&
+            !memcmp(&ray.dir, &directions[rayIndex - 1], sizeof(Fvector)))
+            return true;
+        ++stats.rejected;
+        return false;
+    }
+
+    bool consume(u32 index, ICollisionForm* form, size_t side, const collide::ray_defs& ray,
+        collide::rq_results& result)
+    {
+        ++stats.queries;
+        if (index >= buffer.slots.size() || !buffer.slots[index])
+            return false;
+        auto& shape = buffer.shapes[buffer.slots[index] - 1];
+        if (shape.form != form || (_mm_getcsr() & 0xffc0u) != fp ||
+            !(shape.ready.load(std::memory_order_acquire) & (1u << side)))
+        {
+            ++stats.unavailable;
+            return false;
+        }
+        const auto status = shape.form->ConsumeRaySnapshot(shape.input, ray, shape.hits[side], result, shadow());
+        if (status == CCF_Skeleton::PreparedRayResult::Stale)
+        {
+            ++stats.stale;
+            return false;
+        }
+        ++stats.used;
+        stats.hits += u32(result.r_count());
+        if (status == CCF_Skeleton::PreparedRayResult::Mismatch)
+        {
+            ++stats.errors;
+            Msg("! [oh_exact] mismatch frame=%u candidate=%u side=%u", Device.dwFrame, index, u32(side));
+        }
+        return true;
+    }
+
+    ~SideExactPick()
+    {
+        current() = nullptr;
+        if (task)
+        {
+            ZoneScopedN("ObjectHandlerExact/join");
+            closing.store(true, std::memory_order_release);
+            using Clock = std::chrono::steady_clock;
+            const auto before = Clock::now();
+            TaskScheduler->Wait(*task);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            stats.waitUs += std::chrono::duration<double, std::micro>(Clock::now() - before).count();
+            stats.remote += remote;
+            stats.rejected += rejected;
+            stats.computed += computed;
+        }
+        if (++stats.picks == 256 || stats.errors)
+        {
+            Msg("* [oh_exact] shadow=%d picks=%u attempts=%u captured=%u tasks=%u remote=%u computed=%u "
+                "queries=%u unavailable=%u used=%u hits=%u stale=%u rejected=%u errors=%u wait_us=%.2f extended=%u",
+                int(shadow()), stats.picks, stats.attempts, stats.captured, stats.tasks, stats.remote, stats.computed,
+                stats.queries, stats.unavailable, stats.used, stats.hits, stats.stale, stats.rejected, stats.errors, stats.waitUs, stats.extended);
+            stats = {};
+        }
+    }
+};
+
+constexpr u32 SkeletonRaySerialPrefix = 16;
+constexpr u32 SkeletonRayLookahead = 64;
+constexpr size_t MaxPreparedSkeletons = 12;
+
+struct SkeletonRayStats
+{
+    u32 tried{}, scanned{}, captured{}, batches{}, jobs{}, remote{}, produced{}, remoteWork{}, consumed{}, stale{},
+        unfinished{}, unused{}, hits{}, errors{};
+    u32 copies{}, reused{}, reusedConsumed{}, reusedHits{}, cachedMisses{}, invalidated{};
+    u32 throttled{}, localBatches{}, remoteAfterClose{}, fpRejected{}, lateResults{}, unvisitedResults{};
+    double captureUs{}, waitUs{}, cacheSetupUs{};
+};
+thread_local SkeletonRayStats skeletonRayStats;
+
+class PreparedSkeletonRay
+{
+    static constexpr u16 InvalidSnapshot = u16(-1);
+    static constexpr size_t MaxSnapshotsPerPick = 5 * MaxPreparedSkeletons;
+
+    struct CachedForm
+    {
+        CCF_Skeleton* form{};
+        CCF_Skeleton::RaySnapshot snapshot;
+    };
+
+    struct Job
+    {
+        const CachedForm* shape{};
+        u32 slot{}, candidateIndex{};
+        bool reused{};
+        xr_vector<CCF_Skeleton::RayHit> hits;
+        std::atomic<bool> ready{false};
+        std::atomic<bool> skipped{false};
+    };
+
+    // The old engine query decides whether the object is actually reached.
+    struct Scratch
+    {
+        std::array<Job, MaxPreparedSkeletons> jobs;
+        std::array<CachedForm, MaxSnapshotsPerPick> shapes;
+        xr_vector<u16> index;
+        size_t captures{};
+        bool busy{};
+        bool pickActive{};
+        bool cachePick{};
+        bool throttle{};
+    };
+
+    static Scratch& WorkBuffer()
+    {
+        thread_local Scratch scratch;
+        return scratch;
+    }
+
+    Scratch& scratch = WorkBuffer();
+    std::array<Job, MaxPreparedSkeletons>& jobs = scratch.jobs;
+    const collide::ray_defs& ray;
+    Task* task{};
+    size_t count{}, cursor{};
+    size_t executor{};
+    unsigned fpControl{};
+    u32 produced{};
+    std::atomic<bool> closed{false};
+    bool fpCompatible{};
+    bool startedInTime{};
+    bool shadow{};
+    using Clock = std::chrono::steady_clock;
+
+public:
+    static bool Shadow()
+    {
+        static const bool shadow = strstr(Core.Params, "-skeleton_ray_shadow") != nullptr;
+        return shadow;
+    }
+
+    static bool Enabled()
+    {
+        static const bool enabled = Shadow() || strstr(Core.Params, "-skeleton_ray_batch") != nullptr;
+        return enabled;
+    }
+
+    class PickScope
+    {
+        Scratch* buffer{};
+
+    public:
+        explicit PickScope(size_t candidates)
+        {
+            static const bool reuse = strstr(Core.Params, "-skeleton_ray_no_reuse") == nullptr;
+            if (!Enabled() || !TaskScheduler || candidates < 24 ||
+                xray::perf::TlFfCaller() != xray::perf::ff_caller::ObjectHandler)
+                return;
+            auto& scratch = WorkBuffer();
+            if (scratch.pickActive || scratch.busy)
+                return;
+            buffer = &scratch;
+            scratch.pickActive = true;
+            scratch.throttle = false;
+            scratch.cachePick = reuse;
+            if (reuse)
+            {
+                const auto start = Clock::now();
+                scratch.index.assign(candidates, InvalidSnapshot);
+                scratch.captures = 0;
+                skeletonRayStats.cacheSetupUs +=
+                    std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+            }
+        }
+
+        ~PickScope()
+        {
+            if (buffer)
+            {
+                buffer->cachePick = false;
+                buffer->pickActive = false;
+                buffer->throttle = false;
+            }
+        }
+
+        PickScope(const PickScope&) = delete;
+        PickScope& operator=(const PickScope&) = delete;
+    };
+
+    PreparedSkeletonRay(const stalker_ff_context& ctx, const collide::ray_defs& input, bool compare, float firstHit)
+        : ray(input), fpControl(_mm_getcsr() & 0xffc0u), shadow(compare)
+    {
+        ZoneScopedN("SkeletonRayBatch/capture");
+        if (scratch.busy)
+            return;
+        auto& stats = skeletonRayStats;
+        ++stats.tried;
+        if (scratch.throttle)
+        {
+            ++stats.throttled;
+            return;
+        }
+        const auto start = Clock::now();
+        const u32 limit = _min(SkeletonRayLookahead, static_cast<u32>(ctx.entries.size()));
+        if (!scratch.cachePick)
+            scratch.captures = 0;
+        // Let the game thread run the first part while the worker computes the lookahead.
+        for (u32 slot = SkeletonRaySerialPrefix; slot < limit && count < jobs.size(); ++slot)
+        {
+            const auto& entry = ctx.entries[slot];
+            if (entry.t > firstHit)
+                break;
+            ++stats.scanned;
+            const auto cached = scratch.cachePick ? scratch.index[entry.index] : InvalidSnapshot;
+            const CachedForm* shape;
+            if (cached != InvalidSnapshot)
+            {
+                shape = &scratch.shapes[cached];
+                // A stale miss merely keeps this candidate on the original exact query path.
+                if (!CCF_Skeleton::RaySnapshotMayHit(shape->snapshot, ray))
+                {
+                    ++stats.cachedMisses;
+                    continue;
+                }
+                ++stats.reused;
+            }
+            else
+            {
+                if (scratch.captures == scratch.shapes.size())
+                    continue;
+                auto& captured = scratch.shapes[scratch.captures];
+                auto* form = smart_cast<CCF_Skeleton*>(ctx.candidates[entry.index].cform);
+                if (!form || !form->TryCaptureRay(ray, captured.snapshot))
+                    continue;
+                captured.form = form;
+                if (scratch.cachePick)
+                    scratch.index[entry.index] = static_cast<u16>(scratch.captures);
+                ++scratch.captures;
+                ++stats.copies;
+                shape = &captured;
+            }
+            auto& job = jobs[count];
+            job.shape = shape;
+            job.slot = slot;
+            job.candidateIndex = entry.index;
+            job.reused = cached != InvalidSnapshot;
+            job.ready.store(false, std::memory_order_relaxed);
+            job.skipped.store(false, std::memory_order_relaxed);
+            ++count;
+        }
+        stats.captured += u32(count);
+        stats.captureUs += std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+        if (count < 2)
+        {
+            count = 0;
+            return;
+        }
+
+        task = &TaskScheduler->AddTask([this]
+        {
+            ZoneScopedN("SkeletonRayBatch/worker");
+            executor = TaskManager::GetCurrentWorkerID();
+            if (closed.load(std::memory_order_acquire))
+                return;
+            startedInTime = true;
+            fpCompatible = (_mm_getcsr() & 0xffc0u) == fpControl;
+            if (!fpCompatible)
+                return;
+            for (size_t i = 0; i < count && !closed.load(std::memory_order_relaxed); ++i)
+            {
+                auto& job = jobs[i];
+                if (job.skipped.load(std::memory_order_relaxed))
+                    continue;
+                CCF_Skeleton::IntersectRaySnapshot(job.shape->snapshot, ray, job.hits);
+                ++produced;
+                job.ready.store(true, std::memory_order_release);
+            }
+        });
+        scratch.busy = true;
+        ++stats.batches;
+        stats.jobs += u32(count);
+    }
+
+    bool consume(u32 slot, ICollisionForm* form, collide::rq_results& result)
+    {
+        if (cursor >= count || jobs[cursor].slot != slot)
+            return false;
+        auto& job = jobs[cursor++];
+        auto& stats = skeletonRayStats;
+        if (!job.ready.load(std::memory_order_acquire))
+        {
+            job.skipped.store(true, std::memory_order_relaxed);
+            ++stats.unfinished;
+            return false;
+        }
+        if (!fpCompatible || (_mm_getcsr() & 0xffc0u) != fpControl || job.shape->form != form)
+        {
+            ++stats.stale;
+            return false;
+        }
+
+        const auto outcome = job.shape->form->ConsumeRaySnapshot(job.shape->snapshot, ray, job.hits, result, shadow);
+        if (outcome == CCF_Skeleton::PreparedRayResult::Stale)
+        {
+            if (scratch.cachePick)
+            {
+                scratch.index[job.candidateIndex] = InvalidSnapshot;
+                ++stats.invalidated;
+            }
+            ++stats.stale;
+            return false;
+        }
+        ++stats.consumed;
+        stats.hits += u32(result.r_count());
+        if (job.reused)
+        {
+            ++stats.reusedConsumed;
+            stats.reusedHits += u32(result.r_count());
+        }
+        if (outcome == CCF_Skeleton::PreparedRayResult::Mismatch)
+        {
+            ++stats.errors;
+            Msg("! [skeleton_ray_batch] mismatch at frame=%u slot=%u", Device.dwFrame, slot);
+        }
+        return true;
+    }
+
+    ~PreparedSkeletonRay()
+    {
+        auto& stats = skeletonRayStats;
+        if (task)
+        {
+            ZoneScopedN("SkeletonRayBatch/join");
+            // Once the original walk ends, no speculative result can be consumed.
+            closed.store(true, std::memory_order_release);
+            const auto start = Clock::now();
+            TaskScheduler->Wait(*task);
+            stats.waitUs += std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+            const bool remote = executor != TaskManager::GetCurrentWorkerID();
+            stats.remote += remote;
+            stats.produced += produced;
+            stats.remoteWork += remote ? produced : 0;
+            stats.unused += u32(count - cursor);
+            stats.localBatches += !remote;
+            stats.remoteAfterClose += remote && !startedInTime;
+            stats.fpRejected += startedInTime && !fpCompatible;
+            for (size_t i = 0; i < count; ++i)
+            {
+                if (!jobs[i].ready.load(std::memory_order_relaxed))
+                    continue;
+                stats.lateResults += i < cursor && jobs[i].skipped.load(std::memory_order_relaxed);
+                stats.unvisitedResults += i >= cursor;
+            }
+            // If nobody picked up this ray while its serial walk was running, the next side rays
+            // are likely to take the same fallback. Keep the next weapon check eligible to probe.
+            static const bool eager = strstr(Core.Params, "-skeleton_ray_eager") != nullptr;
+            if (!eager && scratch.pickActive && (!remote || !startedInTime || !fpCompatible))
+                scratch.throttle = true;
+            scratch.busy = false;
+        }
+        if (stats.tried >= 512 || stats.errors)
+        {
+            Msg("* [skeleton_ray_batch] shadow=%d tried=%u scanned=%u captured=%u batches=%u jobs=%u remote=%u "
+                "produced=%u remote_work=%u consumed=%u stale=%u unfinished=%u unused=%u hits=%u errors=%u "
+                "copies=%u reused=%u reused_consumed=%u reused_hits=%u cached_misses=%u invalidated=%u "
+                "throttled=%u local_batches=%u remote_after_close=%u fp_rejected=%u late_results=%u unvisited_results=%u "
+                "capture_us=%.1f cache_setup_us=%.1f wait_us=%.1f",
+                int(shadow), stats.tried, stats.scanned, stats.captured, stats.batches, stats.jobs, stats.remote,
+                stats.produced, stats.remoteWork, stats.consumed, stats.stale, stats.unfinished,
+                stats.unused, stats.hits, stats.errors, stats.copies, stats.reused, stats.reusedConsumed,
+                stats.reusedHits, stats.cachedMisses, stats.invalidated, stats.throttled, stats.localBatches,
+                stats.remoteAfterClose, stats.fpRejected, stats.lateResults, stats.unvisitedResults, stats.captureUs,
+                stats.cacheSetupUs, stats.waitUs);
+            stats = {};
+        }
+    }
+};
+
+// Learn which forms the ordered walk actually reached. Next frame, only those
+// IDs are used as hints. The live walk still decides which tests take place.
+class WeaponRayGeometry
+{
+    static constexpr size_t MaxShooters = 96;
+    static constexpr size_t ShapesPerShooter = 8;
+    static constexpr size_t ShootersPerTask = 4;
+    static constexpr size_t RayCount = 5;
+
+    struct History
+    {
+        std::array<u16, ShapesPerShooter> ids;
+        size_t count{};
+    };
+
+    struct Shape
+    {
+        CCF_Skeleton* form{};
+        CCF_Skeleton::RaySnapshot input;
+        std::array<xr_vector<CCF_Skeleton::RayHit>, RayCount> results;
+        u32 rayMask{};
+    };
+
+    struct Shooter
+    {
+        u16 id{};
+        Fvector position;
+        Fvector direction;
+        float distance{};
+        std::array<Fvector, RayCount> directions;
+        size_t shapeCount{};
+        std::array<Shape, ShapesPerShooter> shapes;
+    };
+
+    struct Chunk
+    {
+        Task* task{};
+        std::atomic<bool> ready{false};
+        size_t executor{};
+        u32 tests{};
+    };
+
+    std::array<History, 65536> history{};
+    std::array<u16, 65536> index{};
+    std::array<Shooter, MaxShooters> shooters;
+    std::array<Chunk, MaxShooters / ShootersPerTask> chunks;
+    u32 frame{};
+    size_t size{};
+    unsigned fp{};
+    size_t producer{};
+    std::atomic<bool> closing{false};
+    bool active{};
+    u32 frames{}, queued{}, captures{}, tasks{}, remote{}, tests{}, queried{}, readyRays{}, rayMismatch{},
+        matched{}, hits{}, stale{}, errors{};
+    static bool Shadow()
+    {
+        static const bool shadow = strstr(Core.Params, "-pseq_geometry_shadow") != nullptr;
+        return shadow;
+    }
+
+    static std::array<collide::ray_defs, RayCount> rays(const Shooter& shooter)
+    {
+        auto ray = [&](const Fvector& dir)
+        {
+            return collide::ray_defs(shooter.position, dir, shooter.distance, CDB::OPT_CULL, collide::rqtBoth);
+        };
+        const auto& d = shooter.directions;
+        return {ray(d[0]), ray(d[1]), ray(d[2]), ray(d[3]), ray(d[4])};
+    }
+
+    void capture(Shooter& shooter)
+    {
+        shooter.shapeCount = 0;
+        float yaw, pitch;
+        shooter.direction.getHP(yaw, pitch);
+        const float angle = PI_DIV_8 * .125f;
+        auto& d = shooter.directions;
+        d[0] = shooter.direction;
+        d[1].setHP(yaw, pitch - angle);
+        d[2].setHP(yaw, pitch + angle);
+        d[3].setHP(yaw - angle, pitch);
+        d[4].setHP(yaw + angle, pitch);
+        const auto inputs = rays(shooter);
+        const auto& hints = history[shooter.id];
+        for (size_t i = 0; i < hints.count; ++i)
+        {
+            auto* object = Level().Objects.net_Find(hints.ids[i]);
+            if (!object || object->getDestroy())
+                continue;
+            auto* form = smart_cast<CCF_Skeleton*>(object->GetCForm());
+            if (!form)
+                continue;
+            auto& shape = shooter.shapes[shooter.shapeCount];
+            for (const auto& ray : inputs)
+            {
+                if (!form->TryCaptureRay(ray, shape.input))
+                    continue;
+                shape.form = form;
+                ++shooter.shapeCount;
+                break;
+            }
+        }
+        captures += u32(shooter.shapeCount);
+    }
+
+public:
+    static WeaponRayGeometry& Get()
+    {
+        static WeaponRayGeometry state;
+        return state;
+    }
+
+    static bool Enabled()
+    {
+        static const bool enabled = Shadow() || strstr(Core.Params, "-pseq_geometry_batch") != nullptr;
+        return enabled;
+    }
+
+    void queue(u16 id, const Fvector& position, const Fvector& direction, float distance)
+    {
+        if (!history[id].count || active)
+            return;
+        if (frame != Device.dwFrame)
+        {
+            frame = Device.dwFrame;
+            size = 0;
+        }
+        if (size == shooters.size())
+            return;
+        index[id] = u16(size);
+        auto& shooter = shooters[size++];
+        shooter.id = id;
+        shooter.position = position;
+        shooter.direction = direction;
+        shooter.distance = distance;
+    }
+
+    void start_recording(u16 id) { history[id].count = 0; }
+
+    void record(u16 id, ICollisionForm& form)
+    {
+        auto& hints = history[id];
+        if (hints.count == hints.ids.size())
+            return;
+        const u16 candidate = form.Owner()->ID();
+        const auto end = hints.ids.begin() + hints.count;
+        if (std::find(hints.ids.begin(), end, candidate) == end && smart_cast<CCF_Skeleton*>(&form))
+            hints.ids[hints.count++] = candidate;
+    }
+
+    bool scheduled() const { return frame == Device.dwFrame && size && TaskScheduler; }
+
+    void begin()
+    {
+        ZoneScopedN("ProcessParallelSequence/weapon_ray_capture");
+        active = true;
+        closing.store(false, std::memory_order_relaxed);
+        producer = TaskManager::GetCurrentWorkerID();
+        fp = _mm_getcsr() & 0xffc0u;
+        queued += u32(size);
+        for (size_t first = 0; first < size; first += ShootersPerTask)
+        {
+            auto& chunk = chunks[first / ShootersPerTask];
+            chunk.task = nullptr;
+            chunk.ready.store(false, std::memory_order_relaxed);
+            const size_t last = _min(first + ShootersPerTask, size);
+            bool hasShapes = false;
+            for (size_t i = first; i < last; ++i)
+            {
+                capture(shooters[i]);
+                hasShapes |= shooters[i].shapeCount != 0;
+            }
+            if (!hasShapes)
+                continue;
+            chunk.task = &TaskScheduler->AddTask([this, &chunk, first, last]
+            {
+                ZoneScopedN("ProcessParallelSequence/weapon_ray_worker");
+                chunk.executor = TaskManager::GetCurrentWorkerID();
+                chunk.tests = 0;
+                // A task taken by one of the game thread's waits cannot overlap the delegates.
+                if (chunk.executor == producer || closing.load(std::memory_order_acquire) ||
+                    (_mm_getcsr() & 0xffc0u) != fp)
+                    return;
+                for (size_t i = first; i < last; ++i)
+                {
+                    if (closing.load(std::memory_order_acquire))
+                        return;
+                    auto& shooter = shooters[i];
+                    if (!shooter.shapeCount)
+                        continue;
+                    const auto inputs = rays(shooter);
+                    for (size_t j = 0; j < shooter.shapeCount; ++j)
+                    {
+                        auto& shape = shooter.shapes[j];
+                        shape.rayMask = 0;
+                        for (size_t k = 0; k < inputs.size(); ++k)
+                        {
+                            if (!CCF_Skeleton::RaySnapshotMayHit(shape.input, inputs[k]))
+                                continue;
+                            CCF_Skeleton::IntersectRaySnapshot(shape.input, inputs[k], shape.results[k]);
+                            shape.rayMask |= 1u << k;
+                            ++chunk.tests;
+                        }
+                    }
+                }
+                chunk.ready.store(true, std::memory_order_release);
+            });
+        }
+    }
+
+    struct Prepared
+    {
+        const Shooter* shooter{};
+        size_t rayIndex{};
+    };
+
+    Prepared find(u16 id, const collide::ray_defs& ray, size_t rayIndex)
+    {
+        if (!active)
+            return {};
+        ++queried;
+        const size_t slot = index[id];
+        if (slot >= size || shooters[slot].id != id)
+            return {};
+        const auto& shooter = shooters[slot];
+        if (!shooter.shapeCount || !chunks[slot / ShootersPerTask].ready.load(std::memory_order_acquire))
+            return {};
+        if ((_mm_getcsr() & 0xffc0u) != fp || ray.range != shooter.distance || ray.flags != CDB::OPT_CULL ||
+            memcmp(&ray.start, &shooter.position, sizeof(Fvector)) ||
+            memcmp(&ray.dir, &shooter.directions[rayIndex], sizeof(Fvector)))
+        {
+            ++rayMismatch;
+            return {};
+        }
+        ++readyRays;
+        return {&shooter, rayIndex};
+    }
+
+    bool consume(const Prepared& prepared, ICollisionForm* form, const collide::ray_defs& ray,
+        collide::rq_results& result)
+    {
+        if (!prepared.shooter)
+            return false;
+        for (size_t i = 0; i < prepared.shooter->shapeCount; ++i)
+        {
+            const auto& shape = prepared.shooter->shapes[i];
+            if (shape.form != form || !(shape.rayMask & (1u << prepared.rayIndex)))
+                continue;
+            const auto status = shape.form->ConsumeRaySnapshot(
+                shape.input, ray, shape.results[prepared.rayIndex], result, Shadow());
+            if (status == CCF_Skeleton::PreparedRayResult::Stale)
+            {
+                ++stale;
+                return false;
+            }
+            ++matched;
+            hits += u32(result.r_count());
+            if (status == CCF_Skeleton::PreparedRayResult::Mismatch)
+            {
+                ++errors;
+                Msg("! [pseq_geometry] mismatch frame=%u npc=%u ray=%u", Device.dwFrame,
+                    prepared.shooter->id, u32(prepared.rayIndex));
+            }
+            return true;
+        }
+        return false;
+    }
+
+    void end()
+    {
+        ZoneScopedN("ProcessParallelSequence/weapon_ray_join");
+        closing.store(true, std::memory_order_release);
+        for (size_t i = 0; i < size; i += ShootersPerTask)
+        {
+            auto& chunk = chunks[i / ShootersPerTask];
+            if (!chunk.task)
+                continue;
+            TaskScheduler->Wait(*chunk.task);
+            ++tasks;
+            remote += chunk.tests != 0;
+            tests += chunk.tests;
+        }
+        active = false;
+        if (++frames != 64 && !errors)
+            return;
+        Msg("* [pseq_geometry] shadow=%d frames=%u queued=%u captures=%u tasks=%u remote=%u tests=%u "
+            "queried=%u ready_rays=%u different_rays=%u consumed=%u hits=%u stale=%u errors=%u",
+            int(Shadow()), frames, queued, captures, tasks, remote, tests, queried, readyRays, rayMismatch,
+            matched, hits, stale, errors);
+        frames = queued = captures = tasks = remote = tests = queried = readyRays = rayMismatch = 0;
+        matched = hits = stale = errors = 0;
+    }
+};
+
+class EarlyFireCandidates
+{
+public:
+    enum class Skip : u8 { Unseen, Weapon, Animation, Sniper, Movement, InvalidAim, Capacity, Count };
+
+private:
+    struct Rejection
+    {
+        u32 frame{};
+        Skip reason{};
+    };
+    std::array<Rejection, 65536> rejected{};
+    static constexpr size_t MaxShooters = 96;
+    static constexpr size_t ShootersPerTask = 4;
+
+    struct Job
+    {
+        u16 id{};
+        Fvector position, direction;
+        float distance{}, cut{};
+        ISpatial_DB::FireConeResult result;
+        bool requested{}, used{}, workerFpMismatch{};
+        std::atomic<bool> ready{false};
+    };
+
+    ISpatial_DB::FireConeTree tree;
+    std::array<Job, MaxShooters> jobs;
+    std::array<u16, 65536> index{};
+    std::array<Task*, MaxShooters / ShootersPerTask> tasks{};
+    u32 frame{};
+    size_t count{};
+    unsigned fp{};
+    size_t producer{};
+    bool active{};
+    std::atomic<bool> closing{false};
+    u32 frames{}, queued{}, completed{}, queries{}, ready{}, reused{}, compared{}, changes{}, candidates{}, errors{};
+    u64 snapshotItems{};
+    using Clock = std::chrono::steady_clock;
+    using Microseconds = std::chrono::duration<double, std::micro>;
+    struct Diagnostics
+    {
+        std::array<u32, size_t(Skip::Count)> skipped{};
+        u32 missing{}, fpMismatch{}, range{}, cut{}, origin{}, direction{}, late{};
+        u32 unrequested{}, unusedCompleted{}, usedJobs{}, workerFp{};
+        double captureUs{}, submitUs{}, waitUs{}, validateUs{};
+    } stats;
+
+public:
+    static EarlyFireCandidates& Get()
+    {
+        static EarlyFireCandidates state;
+        return state;
+    }
+
+    static bool RawShadow()
+    {
+        static const bool shadow = strstr(Core.Params, "-ff_candidates_early_shadow") != nullptr;
+        return shadow;
+    }
+
+    static bool Shadow()
+    {
+        static const bool shadow = RawShadow() || strstr(Core.Params, "-ff_candidates_early_verify") != nullptr;
+        return shadow;
+    }
+
+    static bool Enabled()
+    {
+        static const bool enabled = Shadow() || strstr(Core.Params, "-ff_candidates_early") != nullptr;
+        return enabled;
+    }
+
+    void reject(u16 id, Skip reason)
+    {
+        if (!active)
+            rejected[id] = {Device.dwFrame, reason};
+    }
+
+    void queue(u16 id, const Fvector& position, const Fvector& direction, float distance, float cut)
+    {
+        if (active)
+            return;
+        if (frame != Device.dwFrame)
+        {
+            frame = Device.dwFrame;
+            count = 0;
+        }
+        if (count == jobs.size())
+            return reject(id, Skip::Capacity);
+        index[id] = u16(count);
+        auto& job = jobs[count++];
+        job.requested = job.used = job.workerFpMismatch = false;
+        job.id = id;
+        job.position = position;
+        job.direction = direction;
+        job.distance = distance;
+        job.cut = cut;
+    }
+
+    bool scheduled() const
+    {
+        return frame == Device.dwFrame && count >= 2 && TaskScheduler && TaskScheduler->GetPoolWorkersCount();
+    }
+
+    void begin()
+    {
+        ZoneScopedN("FriendlyFireCandidates/sequence_begin");
+        active = true;
+        closing.store(false, std::memory_order_relaxed);
+        producer = TaskManager::GetCurrentWorkerID();
+        fp = _mm_getcsr() & 0xffc0u;
+        queued += u32(count);
+        const auto start = Clock::now();
+        g_pGamePersistent->SpatialSpace.capture_fire_cone_tree(tree);
+        const auto captured = Clock::now();
+        stats.captureUs += Microseconds(captured - start).count();
+        snapshotItems += tree.items.size();
+        for (size_t first = 0; first < count; first += ShootersPerTask)
+        {
+            const size_t last = _min(first + ShootersPerTask, count);
+            for (size_t i = first; i < last; ++i)
+                jobs[i].ready.store(false, std::memory_order_relaxed);
+            tasks[first / ShootersPerTask] = &TaskScheduler->AddTask([this, first, last]
+            {
+                ZoneScopedN("FriendlyFireCandidates/sequence_worker");
+                if (TaskManager::GetCurrentWorkerID() == producer)
+                    return;
+                if ((_mm_getcsr() & 0xffc0u) != fp)
+                {
+                    for (size_t i = first; i < last; ++i)
+                        jobs[i].workerFpMismatch = true;
+                    return;
+                }
+                for (size_t i = first; i < last && !closing.load(std::memory_order_acquire); ++i)
+                {
+                    auto& job = jobs[i];
+                    const auto frustum = make_fire_cone(job.position, job.direction, job.distance, job.cut);
+                    ISpatial_DB::prepare_fire_cone(tree, frustum, job.result);
+                    job.ready.store(true, std::memory_order_release);
+                }
+            });
+        }
+        stats.submitUs += Microseconds(Clock::now() - captured).count();
+    }
+
+    const ISpatial_DB::FireConeResult* find(u16 id, const Fvector& position, const Fvector& direction,
+        float distance, float cut)
+    {
+        if (!active)
+            return nullptr;
+        ++queries;
+        const size_t slot = index[id];
+        if (slot >= count || jobs[slot].id != id)
+        {
+            ++stats.missing;
+            const auto& entry = rejected[id];
+            ++stats.skipped[size_t(entry.frame == frame ? entry.reason : Skip::Unseen)];
+            return nullptr;
+        }
+        auto& job = jobs[slot];
+        job.requested = true;
+        // Count only the first failed condition per query. A job may serve multiple queries.
+        if ((_mm_getcsr() & 0xffc0u) != fp)
+            ++stats.fpMismatch;
+        else if (job.distance != distance)
+            ++stats.range;
+        else if (job.cut != cut)
+            ++stats.cut;
+        else if (memcmp(&job.position, &position, sizeof(Fvector)))
+            ++stats.origin;
+        else if (memcmp(&job.direction, &direction, sizeof(Fvector)))
+            ++stats.direction;
+        else if (!job.ready.load(std::memory_order_acquire))
+            ++stats.late;
+        else
+        {
+            job.used = true;
+            ++ready;
+            return &job.result;
+        }
+        return nullptr;
+    }
+
+    void collect(const ISpatial_DB::FireConeResult& prepared, const CFrustum& frustum, stalker_ff_context& ctx)
+    {
+        const auto start = Clock::now();
+        reused += g_pGamePersistent->SpatialSpace.q_prepared_fire_cone(
+            ctx.spatial, Shadow() ? &ctx.referenceSpatial : nullptr, frustum, tree, prepared);
+        stats.validateUs += Microseconds(Clock::now() - start).count();
+        if (RawShadow() && !std::equal(prepared.ordered.begin(), prepared.ordered.end(),
+                ctx.referenceSpatial.begin(), ctx.referenceSpatial.end(),
+                [&](u32 slot, const ISpatial* handle) { return tree.handles[slot] == handle; }))
+            ++changes;
+    }
+
+    void check(u16 id, const stalker_ff_context& ctx, u32 snapshotActor)
+    {
+        ++compared;
+        candidates += u32(ctx.candidates.size());
+        if (ctx.spatial == ctx.referenceSpatial && snapshotActor == ctx.actor_index &&
+            std::equal(ctx.candidates.begin(), ctx.candidates.end(),
+                ctx.snapshotCandidates.begin(), ctx.snapshotCandidates.end(),
+                [](const auto& a, const auto& b) { return a.cform == b.cform; }))
+            return;
+        ++errors;
+        Msg("! [ff_candidates_early] mismatch frame=%u npc=%u spatial=%zu reference=%zu",
+            Device.dwFrame, id, ctx.spatial.size(), ctx.referenceSpatial.size());
+    }
+
+    void end()
+    {
+        ZoneScopedN("FriendlyFireCandidates/sequence_end");
+        const auto start = Clock::now();
+        closing.store(true, std::memory_order_release);
+        for (size_t first = 0; first < count; first += ShootersPerTask)
+            TaskScheduler->Wait(*tasks[first / ShootersPerTask]);
+        stats.waitUs += Microseconds(Clock::now() - start).count();
+        for (size_t i = 0; i < count; ++i)
+        {
+            const auto& job = jobs[i];
+            const bool done = job.ready.load(std::memory_order_relaxed);
+            completed += done;
+            stats.unrequested += !job.requested;
+            stats.usedJobs += job.used;
+            stats.unusedCompleted += done && !job.used;
+            stats.workerFp += job.workerFpMismatch;
+        }
+        active = false;
+        if (++frames != 64 && !errors)
+            return;
+        Msg("* [ff_candidates_early] shadow=%d frames=%u queued=%u completed=%u queries=%u ready=%u reused=%u "
+            "compared=%u candidates=%u changes=%u errors=%u snapshot_items=%llu raw_shadow=%d",
+            int(Shadow()), frames, queued, completed, queries, ready, reused, compared, candidates, changes, errors,
+            static_cast<unsigned long long>(snapshotItems), int(RawShadow()));
+        frames = queued = completed = queries = ready = reused = compared = candidates = changes = errors = 0;
+        Msg("* [ff_early_cost] missing=%u fp=%u range=%u cut=%u origin=%u direction=%u late=%u "
+            "unrequested=%u used_jobs=%u unused_completed=%u worker_fp=%u "
+            "capture_us=%.2f submit_us=%.2f wait_us=%.2f validate_us=%.2f",
+            stats.missing, stats.fpMismatch, stats.range, stats.cut, stats.origin, stats.direction, stats.late,
+            stats.unrequested, stats.usedJobs, stats.unusedCompleted, stats.workerFp,
+            stats.captureUs, stats.submitUs, stats.waitUs, stats.validateUs);
+        const auto& skip = stats.skipped;
+        Msg("* [ff_early_missing] unseen=%u weapon=%u animation=%u sniper=%u movement=%u invalid=%u capacity=%u",
+            skip[size_t(Skip::Unseen)], skip[size_t(Skip::Weapon)], skip[size_t(Skip::Animation)],
+            skip[size_t(Skip::Sniper)], skip[size_t(Skip::Movement)],
+            skip[size_t(Skip::InvalidAim)], skip[size_t(Skip::Capacity)]);
+        stats = {};
+        snapshotItems = 0;
+    }
+};
+} // namespace
+#endif
+
+static u32 collect_fire_candidates(const xr_vector<ISpatial*>& spatial, xr_vector<stalker_ff_candidate>& candidates,
+    const CAI_Stalker* self, IGameObject* actor, bool applyCut)
+{
+    u32 actorIndex = u32(-1);
+    candidates.clear();
+    for (size_t i = 0; i < spatial.size(); ++i)
+    {
+#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
+        constexpr size_t lookahead = 12;
+        if (i + lookahead < spatial.size())
+            _mm_prefetch(reinterpret_cast<const char*>(spatial[i + lookahead]), _MM_HINT_T0);
+#endif
+        ISpatial* entry = spatial[i];
+        IGameObject* object = entry->dcast_GameObject();
+        if (!object || object == self)
+            continue;
+        ICollisionForm* form = object->GetCForm();
+        if (!form || form->Type() != cftObject)
+            continue;
+        if (object == actor)
+            actorIndex = u32(candidates.size());
+        candidates.push_back({form, entry->GetSpatialData().sphere});
+    }
+
+    // The actor stays a candidate behind the shortened cone.
+    if (applyCut && actor && actorIndex == u32(-1))
+    {
+        ICollisionForm* form = actor->GetCForm();
+        if (form && form->Type() == cftObject && (actor->GetSpatialData().type & STYPE_COLLIDEABLE))
+        {
+            actorIndex = u32(candidates.size());
+            candidates.push_back({form, actor->GetSpatialData().sphere});
+        }
+    }
+    return actorIndex;
+}
+
+// Gathers the candidates of one pick: the objects RayQuery would test (collidable game objects with an object
+// collision form, the stalker itself left out) whose bounding sphere touches the cone around the aim direction.
+// With the cut (G2b) the cone ends at the cut and the actor is added wherever it is (each ray tests its sphere)
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+static u64 depQueryStart(const CAI_Stalker* owner);
+static void depQueryEnd(u64 start, const Fvector&, const Fvector&, float, float, const xr_vector<ISpatial*>&);
+#endif
+
+void stalker_ff_gather(
+    const CAI_Stalker* self, const Fvector& position, const Fvector& direction, float distance, float cut)
+{
+    stalker_ff_context& ctx = stalker_ff;
+    ctx.cut = cut;
+    ctx.apply_cut = cut < distance;
+    PERF_INC(npc_ff_checks);
+    PERF_SCOPE(npc_ff_gather); // 24-critical-path.md, M11: the spatial part of npc/ff/pick
+#if XR_PERF_METRICS
+    FirePickPhase profile(&FirePickStats::gather);
+#endif
+
+    const CFrustum frustum = make_fire_cone(position, direction, distance, cut);
+
+    IGameObject* actor = nullptr;
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    static const bool shadow = strstr(Core.Params, "-ff_candidates_shadow") != nullptr;
+    static const bool enabled = shadow || strstr(Core.Params, "-ff_candidates_batch") != nullptr;
+    const bool objectHandler = xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler;
+    auto* early = objectHandler && EarlyFireCandidates::Enabled() ? &EarlyFireCandidates::Get() : nullptr;
+    const auto* prepared = early ? early->find(self->ID(), position, direction, distance, cut) : nullptr;
+    if (prepared)
+    {
+        SpatialCallerDefault spatial_caller(SpatialQueryCaller::ray);
+        early->collect(*prepared, frustum, ctx);
+        actor = Actor();
+        if (EarlyFireCandidates::Shadow())
+        {
+            ctx.actor_index = collect_fire_candidates(ctx.referenceSpatial, ctx.candidates, self, actor, ctx.apply_cut);
+            const auto snapshotActor =
+                collect_fire_candidates(ctx.spatial, ctx.snapshotCandidates, self, actor, ctx.apply_cut);
+            early->check(self->ID(), ctx, snapshotActor);
+            ctx.referenceSpatial.clear();
+            ctx.snapshotCandidates.clear();
+        }
+        else
+            ctx.actor_index = collect_fire_candidates(ctx.spatial, ctx.candidates, self, actor, ctx.apply_cut);
+    }
+    else if (enabled && TaskScheduler && objectHandler)
+    {
+        struct Totals
+        {
+            u32 calls{}, remote{}, spatial{}, candidates{}, compared{}, errors{};
+        };
+        thread_local Totals totals;
+        SpatialCallerDefault spatial_caller(SpatialQueryCaller::ray);
+        const bool remote = g_pGamePersistent->SpatialSpace.q_fire_cone_snapshot(
+            ctx.spatial, shadow ? &ctx.referenceSpatial : nullptr, STYPE_COLLIDEABLE, frustum);
+        actor = Actor();
+        if (shadow)
+        {
+            ctx.actor_index = collect_fire_candidates(ctx.referenceSpatial, ctx.candidates, self, actor, ctx.apply_cut);
+            const auto snapshotActor =
+                collect_fire_candidates(ctx.spatial, ctx.snapshotCandidates, self, actor, ctx.apply_cut);
+            ++totals.compared;
+            const auto sameCandidate = [](const stalker_ff_candidate& a, const stalker_ff_candidate& b)
+            {
+                return a.cform == b.cform;
+            };
+            if (ctx.spatial != ctx.referenceSpatial || snapshotActor != ctx.actor_index ||
+                !std::equal(ctx.candidates.begin(), ctx.candidates.end(),
+                    ctx.snapshotCandidates.begin(), ctx.snapshotCandidates.end(), sameCandidate))
+            {
+                ++totals.errors;
+                Msg("! [ff_candidates] mismatch frame=%u npc=%u spatial=%zu reference=%zu candidates=%zu ray_candidates=%zu",
+                    Device.dwFrame, self->ID(), ctx.spatial.size(), ctx.referenceSpatial.size(),
+                    ctx.snapshotCandidates.size(), ctx.candidates.size());
+            }
+            ctx.referenceSpatial.clear();
+            ctx.snapshotCandidates.clear();
+        }
+        else
+            ctx.actor_index = collect_fire_candidates(ctx.spatial, ctx.candidates, self, actor, ctx.apply_cut);
+        ++totals.calls;
+        totals.remote += remote;
+        totals.spatial += u32(ctx.spatial.size());
+        totals.candidates += u32(ctx.candidates.size());
+        if (totals.calls >= 512 || totals.errors)
+        {
+            Msg("* [ff_candidates] shadow=%d calls=%u remote=%u spatial=%u candidates=%u compared=%u errors=%u",
+                int(shadow), totals.calls, totals.remote, totals.spatial, totals.candidates, totals.compared, totals.errors);
+            totals = {};
+        }
+    }
+    else
+#endif
     {
         // counted as spatial/q_frustum/ray: it stands for the q_ray of the rays
         SpatialCallerDefault spatial_caller(SpatialQueryCaller::ray);
-        g_pGamePersistent->SpatialSpace.q_frustum(ctx.spatial, 0, STYPE_COLLIDEABLE, frustum);
-    }
-
-    IGameObject* actor = Actor();
-    for (size_t i = 0; i < ctx.spatial.size(); ++i)
-    {
-#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
-        // Keep the original spatial order. Only bring the next objects into cache.
-        constexpr size_t lookahead = 12;
-        if (i + lookahead < ctx.spatial.size())
-            _mm_prefetch(reinterpret_cast<const char*>(ctx.spatial[i + lookahead]), _MM_HINT_T0);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+        const u64 start = depQueryStart(self);
 #endif
-        ISpatial* spatial = ctx.spatial[i];
-        IGameObject* object = spatial->dcast_GameObject();
-        if (!object || object == self)
-            continue;
-        ICollisionForm* cform = object->GetCForm();
-        if (!cform || cform->Type() != cftObject)
-            continue;
-        if (object == actor)
-            ctx.actor_index = u32(ctx.candidates.size());
-        ctx.candidates.push_back({cform, spatial->GetSpatialData().sphere});
+        g_pGamePersistent->SpatialSpace.q_frustum(ctx.spatial, 0, STYPE_COLLIDEABLE, frustum);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+        if (start)
+            depQueryEnd(start, position, direction, distance, cut, ctx.spatial);
+#endif
+        actor = Actor();
+        ctx.actor_index = collect_fire_candidates(ctx.spatial, ctx.candidates, self, actor, ctx.apply_cut);
     }
     ctx.spatial.clear();
-
-    // G2b: the actor behind the cut is still a candidate (the filter of the loop above)
-    if (ctx.apply_cut && actor && ctx.actor_index == u32(-1))
-    {
-        ICollisionForm* cform = actor->GetCForm();
-        if (cform && cform->Type() == cftObject && (actor->GetSpatialData().type & STYPE_COLLIDEABLE))
-        {
-            ctx.actor_index = u32(ctx.candidates.size());
-            ctx.candidates.push_back({cform, actor->GetSpatialData().sphere});
-        }
-    }
     PERF_ADD(npc_ff_candidates, ctx.candidates.size());
 }
 
@@ -1170,9 +2436,13 @@ bool stalker_ff_clipped_hits(CAI_Stalker& self, const collide::ray_defs& ray, fl
 // object gets its precise test only once the walk has reached its bounding sphere: the walk stops at the first living
 // creature or opaque thing, and nothing behind it is tested
 void stalker_ff_ray(CAI_Stalker* self, const collide::ray_defs& ray, collide::rq_results& static_hits,
-    ::detail::stalker::fire::ray_query_param& params)
+    ::detail::stalker::fire::ray_query_param& params, [[maybe_unused]] size_t ray_index)
 {
     stalker_ff_context& ctx = stalker_ff;
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    auto* exact = SideExactPick::current();
+    const bool exactSide = exact && exact->beginSide(ray_index, ray);
+#endif
     auto* prepared = ctx.prepared;
     ctx.prepared = nullptr;
     PERF_INC(npc_ff_rays);
@@ -1262,6 +2532,20 @@ void stalker_ff_ray(CAI_Stalker* self, const collide::ray_defs& ray, collide::rq
     const u32 static_count = u32(static_hits.r_count());
     const u32 entry_count = u32(ctx.entries.size());
     u32 static_next = 0, entry_next = 0, pending_next = 0;
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    const bool recordGeometry = WeaponRayGeometry::Enabled() &&
+        xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler;
+    auto* geometry = recordGeometry ? &WeaponRayGeometry::Get() : nullptr;
+    const auto earlyGeometry = geometry ? geometry->find(self->ID(), ray, ray_index) :
+        WeaponRayGeometry::Prepared{};
+    std::optional<PreparedSkeletonRay> skeletonBatch;
+    if (!exact && !earlyGeometry.shooter && PreparedSkeletonRay::Enabled() && TaskScheduler && entry_count >= 24 &&
+        xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler)
+    {
+        const float firstHit = static_count ? (*static_hits.r_get())[0].range : flt_max;
+        skeletonBatch.emplace(ctx, ray, PreparedSkeletonRay::Shadow(), firstHit);
+    }
+#endif
     for (;;)
     {
         const float t_static = static_next < static_count ? (*static_hits.r_get())[static_next].range : flt_max;
@@ -1270,7 +2554,8 @@ void stalker_ff_ray(CAI_Stalker* self, const collide::ray_defs& ray, collide::rq
         if (entry_next < entry_count && ctx.entries[entry_next].t <= t_hit)
         {
             // The walk got to this object: its precise test with the same ray, as RayQuery runs it
-            ICollisionForm* cform = ctx.candidates[ctx.entries[entry_next].index].cform;
+            const u32 candidateIndex = ctx.entries[entry_next].index;
+            ICollisionForm* cform = ctx.candidates[candidateIndex].cform;
             // G2: precise tests of objects behind the cut (the enemy distance + npc_ff_pick_cut_behind) - the actor's
             // full-length rays
             PERF_ADD_IF(ctx.entries[entry_next].t + stalker_ff_order_margin >= ctx.cut, npc_ff_precise_behind, 1);
@@ -1280,7 +2565,18 @@ void stalker_ff_ray(CAI_Stalker* self, const collide::ray_defs& ray, collide::rq
 #if XR_PERF_METRICS
                 FirePickPhase profile(&FirePickStats::exact);
 #endif
-                Level().ObjectSpace.RayQuery(ctx.object_hits, cform, ray);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+                if (geometry)
+                    geometry->record(self->ID(), *cform);
+                if ((!exactSide || !exact->consume(candidateIndex, cform, ray_index - 1, ray, ctx.object_hits)) &&
+                    (!geometry || !geometry->consume(earlyGeometry, cform, ray, ctx.object_hits)) &&
+                    (!skeletonBatch || !skeletonBatch->consume(entry_next - 1, cform, ctx.object_hits)))
+#endif
+                    Level().ObjectSpace.RayQuery(ctx.object_hits, cform, ray);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+                if (exact && !ray_index)
+                    exact->capture(candidateIndex, cform, ray);
+#endif
             }
 #if XR_PERF_METRICS
             if (firePickSample)
@@ -1309,7 +2605,7 @@ void stalker_ff_ray(CAI_Stalker* self, const collide::ray_defs& ray, collide::rq
 } // namespace
 
 void CAI_Stalker::can_kill_entity(
-    const Fvector& position, const Fvector& direction, float distance, collide::rq_results& rq_storage)
+    const Fvector& position, const Fvector& direction, float distance, collide::rq_results& rq_storage, size_t ray_index)
 {
     using namespace ::detail::stalker::fire;
 
@@ -1321,7 +2617,7 @@ void CAI_Stalker::can_kill_entity(
     ray_query_param params(this, memory().visual().transparency_threshold(), distance);
 
     // 22-game-thread.md, step 1b: the fast pick, over the candidates update_can_kill_info gathered
-    stalker_ff_ray(this, ray_defs, rq_storage, params);
+    stalker_ff_ray(this, ray_defs, rq_storage, params, ray_index);
     m_can_kill_enemy = m_can_kill_enemy || params.m_can_kill_enemy;
     m_can_kill_member = m_can_kill_member || params.m_can_kill_member;
     m_pick_distance = _max(m_pick_distance, params.m_pick_distance);
@@ -1443,16 +2739,45 @@ void ScheduleObjectHandlerAims()
 }
 #endif
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+void ScheduleObjectHandlerGeometry()
+{
+    if (EarlyFireCandidates::Enabled() && EarlyFireCandidates::Get().scheduled())
+    {
+        Device.seqParallel.insert(Device.seqParallel.begin(),
+            fastdelegate::FastDelegate0<>(+[] { EarlyFireCandidates::Get().begin(); }));
+        Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(+[] { EarlyFireCandidates::Get().end(); }));
+    }
+    if (!WeaponRayGeometry::Enabled() || !WeaponRayGeometry::Get().scheduled())
+        return;
+    Device.seqParallel.insert(Device.seqParallel.begin(),
+        fastdelegate::FastDelegate0<>(+[] { WeaponRayGeometry::Get().begin(); }));
+    Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(+[] { WeaponRayGeometry::Get().end(); }));
+}
+#endif
+
 void CAI_Stalker::can_kill_entity_from(const Fvector& position, Fvector direction, float distance)
 {
     m_pick_distance = 0.f;
     rq_storage.r_clear();
     auto& ctx = stalker_ff;
     auto& batch = ctx.batch;
-    Task* task = nullptr;
+    ObjectHandlerJoin join{batch};
 #if defined(XR_PERF_METRICS) && defined(XR_ARCHITECTURE_X64)
-    static const bool shadow = strstr(Core.Params, "-oh_shadow") != nullptr;
-    static const bool enabled = shadow || strstr(Core.Params, "-oh_batch") != nullptr;
+    if (WeaponRayGeometry::Enabled() && xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler)
+        WeaponRayGeometry::Get().start_recording(ID());
+    const PreparedSkeletonRay::PickScope skeletonPick(ctx.candidates.size());
+#if XR_PERF_METRICS
+    std::optional<SideExactPick> exactPick;
+    if (SideExactPick::enabled() && !SideExactPick::current() && TaskScheduler && TaskScheduler->GetPoolWorkersCount() &&
+        !WeaponRayGeometry::Enabled() && !PreparedSkeletonRay::Enabled() &&
+        xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler)
+        exactPick.emplace(position, direction, distance, ctx.candidates.size());
+#endif
+    static const bool split = strstr(Core.Params, "-oh_split") != nullptr;
+    static const bool shadow = strstr(Core.Params, "-oh_shadow") != nullptr ||
+        strstr(Core.Params, "-oh_split_shadow") != nullptr;
+    static const bool enabled = split || shadow || strstr(Core.Params, "-oh_batch") != nullptr;
     if (enabled && TaskScheduler && ctx.candidates.size() >= 128 &&
         xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler)
     {
@@ -1469,32 +2794,26 @@ void CAI_Stalker::can_kill_entity_from(const Fvector& position, Fvector directio
         batch.rays[1].direction.setHP(y, p + angle);
         batch.rays[2].direction.setHP(y - angle, p);
         batch.rays[3].direction.setHP(y + angle, p);
-        // The central ray only reads the candidate array, which stays alive until Wait.
+        // Candidates are immutable until the join guard drains this task on every exit.
         // Workers only access the sphere values.
-        const unsigned fpControl = _mm_getcsr() & 0xffc0u;
-        task = &TaskScheduler->AddTask([work = &batch, candidates = &ctx.candidates, fpControl]
+        batch.split = split;
+        batch.workerRays = 0;
+        if (split)
+            batch.progress.store(0, std::memory_order_relaxed);
+        batch.fpControl = _mm_getcsr() & 0xffc0u;
+        join.task = &TaskScheduler->AddTask([work = &batch, candidates = &ctx.candidates]
         {
-            work->compute(*candidates, fpControl);
+            work->compute(*candidates);
         });
     }
 #endif
-    // Keep the central ray, exact dynamic queries and all weapon decisions on the original thread.
-    can_kill_entity(position, direction, distance, rq_storage);
-    if (task)
-    {
-        ZoneScopedN("ObjectHandlerBatch/wait");
-        using Clock = std::chrono::steady_clock;
-        const auto start = Clock::now();
-        TaskScheduler->Wait(*task);
-        ohStats.waitUs += std::chrono::duration<double, std::micro>(Clock::now() - start).count();
-        ++ohStats.batches;
-        ohStats.remote += batch.executor != TaskManager::GetCurrentWorkerID();
-        ohStats.rejected += !batch.fpCompatible;
-    }
+    // The central ray and all weapon decisions stay on the original thread.
+    can_kill_entity(position, direction, distance, rq_storage, 0);
+    if (join.task && !batch.split)
+        join.wait();
     if (m_can_kill_member && m_can_kill_enemy)
         return;
 
-    const bool readyAfterWait = task && batch.fpCompatible;
     const Fvector* predicted = nullptr;
     bool compareAim = false;
 #ifdef XR_PERF_METRICS
@@ -1533,29 +2852,29 @@ void CAI_Stalker::can_kill_entity_from(const Fvector& position, Fvector directio
     };
 
     side(0, yaw, pitch - safety_fire_angle);
-    ctx.prepared = readyAfterWait ? &batch.rays[0] : nullptr;
-    can_kill_entity(position, direction, distance, rq_storage);
+    ctx.prepared = join.take(0);
+    can_kill_entity(position, direction, distance, rq_storage, 1);
     if (m_can_kill_member && m_can_kill_enemy)
         return;
 
     side(1, yaw, pitch + safety_fire_angle);
-    ctx.prepared = readyAfterWait ? &batch.rays[1] : nullptr;
-    can_kill_entity(position, direction, distance, rq_storage);
+    ctx.prepared = join.take(1);
+    can_kill_entity(position, direction, distance, rq_storage, 2);
     if (m_can_kill_member)
         return;
 
     bool can_kill_enemy = m_can_kill_enemy;
 
     side(2, yaw - safety_fire_angle, pitch);
-    ctx.prepared = readyAfterWait ? &batch.rays[2] : nullptr;
-    can_kill_entity(position, direction, distance, rq_storage);
+    ctx.prepared = join.take(2);
+    can_kill_entity(position, direction, distance, rq_storage, 3);
     m_can_kill_enemy = can_kill_enemy;
     if (m_can_kill_member)
         return;
 
     side(3, yaw + safety_fire_angle, pitch);
-    ctx.prepared = readyAfterWait ? &batch.rays[3] : nullptr;
-    can_kill_entity(position, direction, distance, rq_storage);
+    ctx.prepared = join.take(3);
+    can_kill_entity(position, direction, distance, rq_storage, 4);
     m_can_kill_enemy = can_kill_enemy;
 }
 
@@ -1567,6 +2886,507 @@ IC float CAI_Stalker::start_pick_distance() const
 
     return (_max(result, memory().enemy().selected()->Position().distance_to(Position()) + 1.f));
 }
+
+static float fire_pick_cut(const CEntityAlive* enemy, const Fvector& position, const Fvector& direction)
+{
+    float cut = flt_max;
+    if (enemy)
+    {
+        Fvector aim = direction;
+        aim.normalize_safe();
+        Fvector center;
+        enemy->Center(center);
+        Fvector to_enemy;
+        to_enemy.sub(center, position);
+        const float along = to_enemy.dotproduct(aim);
+        const float reach = enemy->Radius() + _max(0.f, along) * std::tan(stalker_ff_cone_angle);
+        if (along > 0.f && to_enemy.square_magnitude() - _sqr(along) <= _sqr(reach))
+            cut = position.distance_to(enemy->Position()) + float(npc_ff_pick_cut_behind);
+    }
+    return cut;
+}
+
+#if XR_PERF_METRICS
+// Diagnostics only. The main thread owns registration until the frame kick.
+// The game thread then owns the counters until the normal game join.
+namespace
+{
+struct DepRay
+{
+    Fvector origin{}, direction{};
+    float range{}, cut{};
+
+    bool same(const DepRay& other) const
+    {
+        return !std::memcmp(&origin, &other.origin, sizeof(origin)) &&
+            !std::memcmp(&direction, &other.direction, sizeof(direction)) &&
+            range == other.range && cut == other.cut;
+    }
+};
+
+struct DepInputs
+{
+    const CEntityAlive* enemy{};
+    const CInventoryItem* item{};
+    Fvector position{}, target{};
+    u32 active{}, next{}, modified{}, state{}, nextState{}, ammo{}, pending{};
+    u32 goal{}, goalValue{}, solution{}, first{}, action{}, brain{}, stance{}, movement{};
+    u32 cache[5]{};
+    bool valid{}, weapon{};
+    DepRay ray{};
+
+    u32 changes(const DepInputs& at) const
+    {
+        if (!valid || !at.valid)
+            return 1;
+        u32 diff = 0;
+        if (enemy != at.enemy || std::memcmp(&target, &at.target, sizeof(target)))
+            diff |= 2;
+        if (item != at.item || active != at.active || next != at.next || modified != at.modified ||
+            weapon != at.weapon || state != at.state || nextState != at.nextState || ammo != at.ammo || pending != at.pending)
+            diff |= 4;
+        if (goal != at.goal || goalValue != at.goalValue || solution != at.solution || first != at.first ||
+            action != at.action || brain != at.brain)
+            diff |= 8;
+        if (stance != at.stance || movement != at.movement ||
+            std::memcmp(&position, &at.position, sizeof(position)) || !ray.same(at.ray))
+            diff |= 16;
+        if (std::memcmp(cache, at.cache, sizeof(cache)))
+            diff |= 32;
+        return diff;
+    }
+};
+
+struct DepEntry
+{
+    CAI_Stalker* owner{};
+    u16 id{};
+    bool visited{};
+    u32 slot{u32(-1)};
+    DepInputs stage[3]{};
+};
+
+struct DepTotals
+{
+    u32 same{}, changed[6]{}, matched{}, strict{};
+    u64 sameTime{}, matchedTime{}, strictTime{}, capture{}, end{};
+};
+
+using DepCache = void (*)(CAI_Stalker&, u32*);
+struct DepFrame
+{
+    xr_vector<DepEntry> entries;
+    DepCache readCache{};
+    DepTotals stage[3]{};
+    u32 frame{}, registered{}, called{}, missing{}, picks{}, phases{};
+    u64 total{}, pickTime{}, ready{}, prepass{}, probe{};
+    bool sampled{};
+
+    void read(CAI_Stalker& npc, DepInputs& d)
+    {
+        if (npc.getDestroy() || !npc.g_Alive() || mutant_evolution::controlled_stalker(npc))
+            return;
+        auto& plan = npc.CObjectHandler::planner();
+        if (!plan.initialized())
+            return;
+        d.position = npc.Position();
+        d.enemy = npc.memory().enemy().selected();
+        if (d.enemy)
+            d.target = d.enemy->Position();
+        auto& inv = npc.inventory();
+        d.item = inv.ActiveItem();
+        d.active = inv.GetActiveSlot();
+        d.next = inv.GetNextActiveSlot();
+        d.modified = inv.ModifyFrame();
+        d.stance = u32(npc.movement().body_state());
+        d.movement = u32(npc.movement().movement_type());
+        if (auto* w = smart_cast<CWeapon*>(inv.ActiveItem()))
+        {
+            d.weapon = true;
+            d.state = w->GetState();
+            d.nextState = w->GetNextState();
+            d.ammo = u32(w->GetAmmoElapsed());
+            d.pending = w->IsPending();
+            // The missile branch updates throw parameters. Never call it in a probe.
+            if (d.stance != eBodyStateCrouch && d.stance != eBodyStateStand)
+                return;
+            npc.CAI_Stalker::g_fireParams(nullptr, d.ray.origin, d.ray.direction);
+            d.ray.range = npc.start_pick_distance();
+            d.ray.cut = fire_pick_cut(d.enemy, d.ray.origin, d.ray.direction);
+        }
+        else if (d.item)
+            return;
+        const auto& goal = plan.target_state().conditions();
+        if (goal.size() != 1)
+            return;
+        d.goal = goal.front().condition();
+        d.goalValue = goal.front().value();
+        d.action = plan.current_action_id();
+        d.solution = u32(plan.solution().size());
+        if (d.solution)
+            d.first = plan.solution().front();
+        d.brain = npc.brain().initialized() ? npc.brain().current_action_id() : u32(-1);
+        readCache(npc, d.cache);
+        d.valid = true;
+    }
+};
+DepFrame deps;
+u32 depIndex[65536]{};
+thread_local struct DepCall
+{
+    CAI_Stalker* owner{};
+    DepEntry* entry{};
+    u32 diff[3]{};
+    u64 begin{}, timing{};
+} depCall;
+
+bool depEnabled()
+{
+    static const bool enabled = strstr(Core.Params, "-oh_deps") != nullptr;
+    return enabled;
+}
+
+#if defined(XR_ARCHITECTURE_X64)
+// The task only sees copied cones and immutable spatial data. No worker
+// dereferences an object handle or publishes a result into gameplay.
+struct DepBatch
+{
+    struct Job
+    {
+        DepRay ray;
+        xr_vector<u32> ordered;
+        u64 done{};
+    };
+    static constexpr u32 lanes = 4;
+    ISpatial_DB::FireConeTree tree;
+    xr_vector<Job> jobs;
+    std::atomic<u32> completed[lanes]{};
+    std::atomic<bool> stop{false};
+    unsigned fp{};
+};
+
+struct DepShadow
+{
+    std::shared_ptr<DepBatch> batch;
+    u32 stage{}, requests{}, predicted{}, onTime{}, equal{}, early{}, changed{};
+    u64 capture{}, submit{}, query{}, saved{}, before{}, compare{};
+};
+DepShadow shadowDep;
+
+bool depShadowEnabled()
+{
+    static const bool enabled = strstr(Core.Params, "-oh_dep_shadow") != nullptr;
+    return enabled;
+}
+
+void depLaunch(u32 stage)
+{
+    if (!depShadowEnabled() || stage != (deps.frame / 8) % 3 || !TaskScheduler ||
+        !TaskScheduler->GetPoolWorkersCount() || deps.entries.empty())
+        return;
+    const u64 start = xray::perf::Ticks();
+    shadowDep.stage = stage;
+    auto work = std::make_shared<DepBatch>();
+    shadowDep.batch = work;
+    work->fp = _mm_getcsr() & 0xffc0u;
+    for (auto& e : deps.entries)
+    {
+        const auto& d = e.stage[stage];
+        if (!d.valid || !d.weapon || !d.cache[1] || Device.dwTimeGlobal - d.cache[1] > 500u ||
+            !_valid(d.ray.origin) || !_valid(d.ray.direction) || fis_zero(d.ray.direction.square_magnitude()))
+            continue;
+        e.slot = u32(work->jobs.size());
+        work->jobs.emplace_back().ray = d.ray;
+    }
+    if (!work->jobs.empty())
+        g_pGamePersistent->SpatialSpace.capture_fire_cone_tree(work->tree);
+    const u64 captured = xray::perf::Ticks();
+    shadowDep.capture = captured - start;
+    for (u32 lane = 0; lane < DepBatch::lanes && lane < work->jobs.size(); ++lane)
+    {
+        TaskScheduler->AddTask([work, lane]
+        {
+            ZoneScopedN("ObjectHandlerDeps/spatial_worker");
+            if (xray::perf::CurrentThreadKind() != xray::perf::ThreadKind::Worker ||
+                (_mm_getcsr() & 0xffc0u) != work->fp)
+                return;
+            ISpatial_DB::FireConeResult scratch;
+            for (u32 i = lane; i < work->jobs.size() && !work->stop.load(std::memory_order_relaxed); i += DepBatch::lanes)
+            {
+                auto& job = work->jobs[i];
+                const auto& r = job.ray;
+                const auto cone = make_fire_cone(r.origin, r.direction, r.range, r.cut);
+                ISpatial_DB::prepare_fire_cone(work->tree, cone, scratch);
+                job.ordered.swap(scratch.ordered);
+                job.done = xray::perf::Ticks();
+                work->completed[lane].store(i + 1, std::memory_order_release);
+            }
+        });
+    }
+    shadowDep.submit = xray::perf::Ticks() - captured;
+}
+#endif
+
+double depUs(u64 ticks) { return xray::perf::TicksToMilliseconds(ticks) * 1000.; }
+} // namespace
+
+#if defined(XR_ARCHITECTURE_X64)
+namespace
+{
+static u64 depQueryStart(const CAI_Stalker* owner)
+{
+    return depCall.owner == owner && shadowDep.batch ? xray::perf::Ticks() : 0;
+}
+
+static void depQueryEnd(u64 start, const Fvector& position, const Fvector& direction,
+    float distance, float cut, const xr_vector<ISpatial*>& spatial)
+{
+    const u64 end = xray::perf::Ticks();
+    auto& result = shadowDep;
+    const auto& work = *result.batch;
+    ++result.requests;
+    result.query += end - start;
+    const u32 i = depCall.entry ? depCall.entry->slot : u32(-1);
+    if (i < work.jobs.size() && work.jobs[i].ray.same({position, direction, distance, cut}))
+    {
+        ++result.predicted;
+        if (work.completed[i % DepBatch::lanes].load(std::memory_order_acquire) > i && work.jobs[i].done <= start)
+        {
+            ++result.onTime;
+            const auto& job = work.jobs[i];
+            if (std::equal(job.ordered.begin(), job.ordered.end(), spatial.begin(), spatial.end(),
+                    [&](u32 slot, const ISpatial* handle) { return work.tree.handles[slot] == handle; }))
+            {
+                ++result.equal;
+                result.saved += end - start;
+                if (job.done <= deps.ready)
+                {
+                    ++result.early;
+                    result.before += end - start;
+                }
+            }
+            else
+                ++result.changed;
+        }
+    }
+    result.compare += xray::perf::Ticks() - end;
+}
+} // namespace
+#endif
+
+void OhDepFrame()
+{
+    if (!depEnabled())
+        return;
+    if (deps.sampled && deps.phases == 4 && deps.called)
+    {
+        Msg("* [oh_dep] frame=%u posted=%u queued=%u calls=%u missing=%u picks=%u total_us=%.3f pick_us=%.3f "
+            "probe_us=%.3f vision_us=%.3f", deps.frame, deps.registered, u32(deps.entries.size()), deps.called,
+            deps.missing, deps.picks, depUs(deps.total), depUs(deps.pickTime), depUs(deps.probe), depUs(deps.prepass));
+        u64 overhead = 0;
+        for (int i = 2; i >= 0; --i)
+        {
+            const auto& s = deps.stage[i];
+            Msg("* [oh_dep_stage] frame=%u stage=%d same=%u invalid=%u enemy=%u item=%u plan=%u aim=%u cache=%u "
+                "matched=%u strict=%u same_us=%.3f matched_us=%.3f strict_us=%.3f capture_us=%.3f window_us=%.3f",
+                deps.frame, i, s.same, s.changed[0], s.changed[1], s.changed[2], s.changed[3], s.changed[4], s.changed[5],
+                s.matched, s.strict, depUs(s.sameTime), depUs(s.matchedTime), depUs(s.strictTime), depUs(s.capture),
+                depUs(deps.ready - s.end - overhead));
+            overhead += s.capture;
+        }
+    }
+#if defined(XR_ARCHITECTURE_X64)
+    if (shadowDep.batch)
+    {
+        auto& s = shadowDep;
+        s.batch->stop.store(true, std::memory_order_relaxed);
+        if (deps.phases == 4 && deps.called)
+            Msg("* [oh_dep_worker] frame=%u stage=%u jobs=%u requests=%u predicted=%u ready=%u equal=%u "
+                "early=%u changed=%u snapshot_us=%.3f submit_us=%.3f query_us=%.3f equal_us=%.3f "
+                "early_us=%.3f compare_us=%.3f", deps.frame, s.stage, u32(s.batch->jobs.size()), s.requests,
+                s.predicted, s.onTime, s.equal, s.early, s.changed, depUs(s.capture), depUs(s.submit),
+                depUs(s.query), depUs(s.saved), depUs(s.before), depUs(s.compare));
+        shadowDep = {};
+    }
+#endif
+    for (const auto& e : deps.entries)
+        depIndex[e.id] = 0;
+    deps.entries.clear();
+    deps.frame = Device.dwFrame;
+    deps.sampled = (Device.dwFrame & 7u) == 0;
+    deps.registered = deps.called = deps.missing = deps.picks = deps.phases = 0;
+    deps.total = deps.pickTime = deps.ready = deps.prepass = deps.probe = 0;
+    for (auto& s : deps.stage)
+        s = {};
+}
+
+void OhDepQueue(CAI_Stalker& npc, DepCache read)
+{
+    if (!deps.sampled || deps.phases)
+        return;
+    ++deps.registered;
+    const u16 id = npc.ID();
+    if (depIndex[id])
+        return;
+    deps.readCache = read;
+    deps.entries.emplace_back();
+    auto& e = deps.entries.back();
+    e.id = id;
+    e.owner = &npc;
+    depIndex[id] = u32(deps.entries.size());
+}
+
+void OhDepDrop(CAI_Stalker& npc)
+{
+    if (deps.sampled && depIndex[npc.ID()])
+    {
+        auto& e = deps.entries[depIndex[npc.ID()] - 1];
+        if (e.owner == &npc)
+            e.owner = nullptr;
+    }
+}
+
+void OhDepStage(u32 index)
+{
+    if (!deps.sampled || deps.phases != index || deps.frame != Device.dwFrame)
+        return;
+    ++deps.phases;
+    const u64 now = xray::perf::Ticks();
+    if (index == 3)
+    {
+        deps.ready = now;
+        deps.prepass = now - deps.stage[2].end;
+        return;
+    }
+    for (auto& e : deps.entries)
+    {
+        if (e.owner && Level().Objects.net_Find(e.id) == e.owner)
+            deps.read(*e.owner, e.stage[index]);
+    }
+    auto& s = deps.stage[index];
+    s.end = xray::perf::Ticks();
+    s.capture = s.end - now;
+#if defined(XR_ARCHITECTURE_X64)
+    depLaunch(index);
+#endif
+}
+
+bool OhDepBegin(CAI_Stalker& npc)
+{
+    if (!deps.sampled || deps.phases != 4 || depCall.owner || deps.frame != Device.dwFrame)
+        return false;
+    const u64 start = xray::perf::Ticks();
+    ++deps.called;
+    depCall = {};
+    depCall.owner = &npc;
+    const u32 idx = depIndex[npc.ID()];
+    if (idx && deps.entries[idx-1].owner == &npc && !deps.entries[idx-1].visited)
+    {
+        auto& e = deps.entries[idx-1];
+        depCall.entry = &e;
+        e.visited = true;
+        DepInputs live{};
+        deps.read(npc, live);
+        for (u32 i = 0; i < 3; ++i)
+        {
+            const u32 diff = depCall.diff[i] = e.stage[i].changes(live);
+            for (u32 k = 0; k < 6; ++k)
+                if (diff & (1u << k))
+                    ++deps.stage[i].changed[k];
+        }
+    }
+    else
+        ++deps.missing;
+    depCall.begin = xray::perf::Ticks();
+    deps.probe += depCall.begin - start;
+    return true;
+}
+
+void OhDepEnd()
+{
+    const u64 elapsed = xray::perf::Ticks() - depCall.begin - depCall.timing;
+    deps.total += elapsed;
+    if (depCall.entry)
+        for (u32 i = 0; i < 3; ++i)
+            if (!depCall.diff[i])
+            {
+                ++deps.stage[i].same;
+                deps.stage[i].sameTime += elapsed;
+            }
+    depCall.owner = nullptr;
+}
+
+static void depPick(u64 start, const Fvector& position, const Fvector& direction, float distance, float cut)
+{
+    const u64 end = xray::perf::Ticks();
+    const u64 elapsed = end - start;
+    ++deps.picks;
+    deps.pickTime += elapsed;
+    const DepRay actual{position, direction, distance, cut};
+    if (depCall.entry)
+        for (u32 i = 0; i < 3; ++i)
+        {
+            const auto& d = depCall.entry->stage[i];
+            if (d.valid && d.weapon && d.ray.same(actual))
+            {
+                auto& s = deps.stage[i];
+                ++s.matched;
+                s.matchedTime += elapsed;
+                if (!depCall.diff[i])
+                {
+                    ++s.strict;
+                    s.strictTime += elapsed;
+                }
+            }
+        }
+    depCall.timing += xray::perf::Ticks() - end;
+}
+#endif
+
+
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+void CAI_Stalker::queue_weapon_ray_geometry()
+{
+    const bool geometry = WeaponRayGeometry::Enabled();
+    const bool earlyCandidates = EarlyFireCandidates::Enabled();
+    if (!geometry && !earlyCandidates)
+        return;
+    using Skip = EarlyFireCandidates::Skip;
+    const auto reject = [this, earlyCandidates](Skip reason)
+    {
+        if (earlyCandidates)
+            EarlyFireCandidates::Get().reject(ID(), reason);
+    };
+    if (!smart_cast<CWeapon*>(inventory().ActiveItem()))
+        return reject(Skip::Weapon);
+    if (!animation().script_animations().empty() || animation().global_selector())
+        return reject(Skip::Animation);
+    if (sniper_fire_mode())
+        return reject(Skip::Sniper);
+    const auto stance = movement().body_state();
+    if (stance != eBodyStateCrouch && stance != eBodyStateStand)
+        return reject(Skip::Movement);
+    const bool eyeRay = (stance == eBodyStateCrouch || movement().movement_type() == eMovementTypeStand) &&
+        !weapon_shot_effector().IsActive();
+    if (!earlyCandidates && !eyeRay)
+        return;
+
+    // The weapon branch only reads aim state. Never speculate through the missile branch.
+    // Keep skeleton prediction restricted to its original eye rays.
+    Fvector position = eye_matrix.c;
+    Fvector direction = eye_matrix.k;
+    if (!eyeRay)
+        CAI_Stalker::g_fireParams(nullptr, position, direction);
+    if (!_valid(position) || !_valid(direction) || fis_zero(direction.square_magnitude()))
+        return reject(Skip::InvalidAim);
+    const float distance = start_pick_distance();
+    if (geometry && eyeRay)
+        WeaponRayGeometry::Get().queue(ID(), position, direction, distance);
+    if (earlyCandidates)
+        EarlyFireCandidates::Get().queue(ID(), position, direction, distance,
+            fire_pick_cut(memory().enemy().selected(), position, direction));
+}
+#endif
 
 float CAI_Stalker::pick_distance()
 {
@@ -1626,27 +3446,23 @@ void CAI_Stalker::update_can_kill_info()
     // bounding sphere within the gather cone): a stalker firing elsewhere (the last known position of an enemy that
     // has moved, suppressive fire) keeps the full range, or a friend along that line beyond the cut is not seen
     const CEntityAlive* enemy = memory().enemy().selected();
-    float cut = flt_max;
-    if (enemy)
-    {
-        Fvector aim = direction;
-        aim.normalize_safe();
-        Fvector center;
-        enemy->Center(center);
-        Fvector to_enemy;
-        to_enemy.sub(center, position);
-        const float along = to_enemy.dotproduct(aim);
-        const float reach = enemy->Radius() + _max(0.f, along) * std::tan(stalker_ff_cone_angle);
-        if (along > 0.f && to_enemy.square_magnitude() - _sqr(along) <= _sqr(reach))
-            cut = position.distance_to(enemy->Position()) + float(npc_ff_pick_cut_behind);
-    }
+    const float cut = fire_pick_cut(enemy, position, direction);
+#if XR_PERF_METRICS
+    const u64 depStart = depCall.owner == this ? xray::perf::Ticks() : 0;
+#endif
     stalker_ff_gather(this, position, direction, distance, cut);
     can_kill_entity_from(position, direction, distance);
+#if XR_PERF_METRICS
+    if (depStart)
+        depPick(depStart, position, direction, distance, cut);
+#endif
     stalker_ff.candidates.clear();
     if (ohStats.batches == 256)
     {
-        Msg("* [oh_batch] shadow=%d batches=256 remote=%u used=%u rejected=%u errors=%u wait_us=%.1f",
-            int(stalker_ff.shadow), ohStats.remote, ohStats.used, ohStats.rejected, ohStats.errors, ohStats.waitUs);
+        Msg("* [oh_batch] shadow=%d batches=256 remote=%u used=%u rejected=%u errors=%u wait_us=%.1f "
+            "split=%d remote_rays=%u local_rays=%u published=%u contested=%u",
+            int(stalker_ff.shadow), ohStats.remote, ohStats.used, ohStats.rejected, ohStats.errors, ohStats.waitUs,
+            int(stalker_ff.batch.split), ohStats.remoteRays, ohStats.localRays, ohStats.published, ohStats.contested);
         ohStats = {};
     }
 

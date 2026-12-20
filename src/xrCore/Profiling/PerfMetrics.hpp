@@ -58,6 +58,9 @@ constexpr u8 Ccf = 2;
 constexpr u8 Weapon = 3;
 constexpr u8 Torch = 4;
 constexpr u8 Other = 5;
+// Scoped only around the local matrix job submission, never a bone recompute.
+constexpr u8 LocalSubmit = 6;
+constexpr u8 LocalSubmitAfterCancel = 7;
 }
 
 namespace wait_site

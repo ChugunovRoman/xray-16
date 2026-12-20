@@ -337,6 +337,10 @@ public:
         size_t count{};
         bool shadow{};
         u32 compared{}, used{}, rejected{}, errors{};
+        bool budgeted{};
+        u32 sliceRejected{}, publicationChecks{}, publicationErrors{};
+        u32 expectedSeq{}, expectedFrame{};
+        bool expectPublicationCheck{}, expectedPublished{};
     };
 
     void prepare_search(PreparedSearch& result) const;

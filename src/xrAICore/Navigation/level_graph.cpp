@@ -224,6 +224,7 @@ constexpr u32 search_slot_count = 4;
 constexpr u32 search_slot_stale_frames = 8;
 thread_local SearchRun tls_search_slots[search_slot_count];
 thread_local CLevelGraph::SearchSlice* tls_search_slice = nullptr;
+constexpr u32 search_deadline_stride = 64;
 
 std::atomic<u32> s_level_graph_generation{0};
 
@@ -329,7 +330,8 @@ SearchEnd search_loop(const CLevelGraph& graph, SearchRun& run, xr_vector<u32>& 
             if (reads->size() >= 4096 || pops >= 4096)
                 return SearchEnd::aside;
         }
-        if (deadline && (pops & 63) == 63 && xray::perf::Ticks() >= deadline)
+        if (deadline && (pops & (search_deadline_stride - 1)) == search_deadline_stride - 1 &&
+            xray::perf::Ticks() >= deadline)
         {
             run.iterations_left = max_iteration_count;
             run.pops += pops;
@@ -1189,7 +1191,7 @@ bool CLevelGraph::Search(u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>
 #if XR_PERF_METRICS
     PreparedSearchBatch* const batch = prepared_search_batch();
     const PreparedSearch* prepared = nullptr;
-    if (batch && (!sliced || batch->shadow))
+    if (batch && (batch->budgeted ? slice && !slice->put_aside : !sliced))
     {
         for (size_t i = 0; i < batch->count; ++i)
         {
@@ -1203,8 +1205,22 @@ bool CLevelGraph::Search(u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>
                 ++batch->rejected;
                 break;
             }
+            // In the obstacle pass only a failed first search can lead to a
+            // subsequent timed search. Preserve that pass's original cost.
+            if (batch->budgeted && !sliced && !job.stats.success)
+            {
+                ++batch->sliceRejected;
+                break;
+            }
             prepared = &job;
             break;
+        }
+        if (prepared && batch->budgeted && !sliced && batch->shadow)
+        {
+            batch->expectedSeq = stats.seq;
+            batch->expectedFrame = slice->frame;
+            batch->expectedPublished = true;
+            batch->expectPublicationCheck = true;
         }
     }
 #endif
@@ -1214,7 +1230,7 @@ bool CLevelGraph::Search(u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>
     bool no_slot = false;
     u32 dropped = 0;
 #if XR_PERF_METRICS
-    if (prepared && !batch->shadow)
+    if (prepared && !batch->shadow && !sliced)
     {
         ++batch->used;
         out_path.assign(prepared->path.begin(), prepared->path.end());
@@ -1252,6 +1268,39 @@ bool CLevelGraph::Search(u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>
             }
         }
 
+#if XR_PERF_METRICS
+        if (prepared)
+        {
+            const u32 previousPops = slot ? slot->pops : 0;
+            // This invocation cannot reach the first deadline check. Keep its saved
+            // slot bookkeeping and do not infer a slice boundary from worker time.
+            if (prepared->stats.pops < previousPops ||
+                prepared->stats.pops - previousPops >= search_deadline_stride)
+            {
+                ++batch->sliceRejected;
+                prepared = nullptr;
+            }
+            else if (batch->shadow)
+            {
+                batch->expectedSeq = stats.seq;
+                batch->expectedFrame = slice->frame;
+                batch->expectedPublished = prepared->stats.success;
+                batch->expectPublicationCheck = true;
+            }
+        }
+        if (prepared && !batch->shadow)
+        {
+            ++batch->used;
+            if (slot)
+            {
+                resumed = true;
+                run = slot;
+            }
+            out_path.assign(prepared->path.begin(), prepared->path.end());
+            end = prepared->stats.success ? SearchEnd::found : SearchEnd::failed;
+        }
+        else
+#endif
         if (slot)
         {
             resumed = true;
@@ -1345,10 +1394,10 @@ bool CLevelGraph::Search(u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>
         stats.pops = prepared->stats.pops;
         stats.cap_hit = prepared->stats.cap_hit;
     }
-    else if (prepared && end != SearchEnd::aside)
+    else if (prepared && batch->shadow)
     {
         ++batch->compared;
-        if (stats.success != prepared->stats.success || stats.visited != prepared->stats.visited ||
+        if (stats.put_aside || stats.success != prepared->stats.success || stats.visited != prepared->stats.visited ||
             stats.pops != prepared->stats.pops || stats.cap_hit != prepared->stats.cap_hit || out_path != prepared->path)
         {
             ++batch->errors;

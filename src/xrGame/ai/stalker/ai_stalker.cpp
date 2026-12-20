@@ -872,8 +872,18 @@ bool CAI_Stalker::net_Spawn(CSE_Abstract* DC)
     return (true);
 }
 
+#if XR_PERF_METRICS
+extern void OhDepQueue(CAI_Stalker&, void (*)(CAI_Stalker&, u32*));
+extern void OhDepDrop(CAI_Stalker&);
+extern bool OhDepBegin(CAI_Stalker&);
+extern void OhDepEnd();
+#endif
+
 void CAI_Stalker::net_Destroy()
 {
+#if XR_PERF_METRICS
+    OhDepDrop(*this);
+#endif
     // 37-destroy-relcase-smooth.md: net_Destroy of a stalker (~54 us an object in the offline wave, objects/net_destroy/*)
     ZoneScopedN("stalker_net_Destroy");
     PERF_SCOPE(stalker_net_destroy);
@@ -1033,6 +1043,9 @@ void CAI_Stalker::update_object_handler()
     if (!g_Alive())
         return;
 
+#if XR_PERF_METRICS
+    const bool measuring = OhDepBegin(*this);
+#endif
     try
     {
         try
@@ -1061,6 +1074,10 @@ void CAI_Stalker::update_object_handler()
         CObjectHandler::set_goal(eObjectActionIdle);
         CObjectHandler::update();
     }
+#if XR_PERF_METRICS
+    if (measuring)
+        OhDepEnd();
+#endif
 }
 
 bool CAI_Stalker::mt_object_handler_update_allowed() const
@@ -1796,10 +1813,25 @@ void CAI_Stalker::UpdateCL()
 #endif
                 Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(this, &CAI_Stalker::update_object_handler));
 #ifdef XR_PERF_METRICS
+#if XR_PERF_METRICS
+                OhDepQueue(*this, [](CAI_Stalker& npc, u32* values)
+                {
+                    values[0] = npc.m_pick_frame_id;
+                    values[1] = npc.m_pick_time;
+                    values[2] = npc.m_ff_cache_reused;
+                    values[3] = npc.m_can_kill_member;
+                    values[4] = npc.m_can_kill_enemy;
+                });
+#endif
                 extern void QueueObjectHandlerAim(u16, const Fvector&);
                 // Only speculate for recent full picks. A cold shooter always uses the normal path.
                 if (m_pick_time && Device.dwTimeGlobal - m_pick_time <= 500u)
+                {
                     QueueObjectHandlerAim(ID(), eye_matrix.k);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+                    queue_weapon_ray_geometry();
+#endif
+                }
 #endif
             }
             else

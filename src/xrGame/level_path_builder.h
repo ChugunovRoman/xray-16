@@ -94,7 +94,7 @@ public:
     }
 
 #if XR_PERF_METRICS
-    void remember_batch_request() const;
+    void remember_batch_request(bool prepare_budget_tail = false);
 #endif
 
     void register_to_process()
@@ -127,7 +127,7 @@ public:
         const u32 search_seq = trace ? CLevelGraph::last_search_stats().seq : 0;
         m_object->level_path().build_path(m_start_vertex_id, m_dest_vertex_id);
         if (trace)
-            trace_search(*trace, search_seq);
+            trace_search(*trace, search_seq, !CLevelGraph::search_put_aside() && !m_object->level_path().failed());
 
         // 33-level-path.md, sliced A*: the A* was put aside on the time slice of process(), the level path is as it
         // was. The build waits for the next frame (process() queues it): the NPC keeps its current path meanwhile
@@ -186,7 +186,7 @@ public:
 
 private:
     // 33-level-path.md, M (movement_manager.cpp): adds the A* that ran since search_seq to the trace; the line
-    static void trace_search(level_path_trace& trace, u32 search_seq);
+    static void trace_search(level_path_trace& trace, u32 search_seq, bool published);
     void report_spike(const level_path_trace& trace, u64 ticks) const;
 
 public:

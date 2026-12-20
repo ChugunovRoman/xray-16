@@ -202,8 +202,82 @@ CCF_Skeleton::CCF_Skeleton(IGameObject* O) : ICollisionForm(O, cftObject)
     vis_mask = 0;
 }
 
+namespace
+{
+// Keep the cost of timing individual primitives out of the stage-only run.
+// All accumulators are local to the thread executing ObjectHandler.
+struct SkeletonRayProfile
+{
+    static bool shapes()
+    {
+        static const bool enabled = strstr(Core.Params, "-oh_ray_shapes") != nullptr;
+        return enabled;
+    }
+
+    static bool active()
+    {
+#if XR_PERF_METRICS
+        static const bool enabled = shapes() || strstr(Core.Params, "-oh_ray_profile") != nullptr;
+        return enabled && xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler;
+#else
+        return false;
+#endif
+    }
+
+    struct Primitive
+    {
+        u32 tests{}, hits{};
+        u64 ticks{};
+    };
+    Primitive box, sphere, cylinder;
+    u32 calls{}, samples{}, slowLocks{}, busy{}, topBuilds{}, misses{}, cold{}, maskChanges{}, hitQueries{};
+    u32 builds{}, rebuilds{}, bones{}, slots{};
+    u64 total{}, acquire{}, lockMax{}, top{}, bounds{}, state{}, build{}, pick{}, warmPick{}, release{};
+    u64 allBuild{}, buildMax{}, calculate{}, prepare{}, transforms{}, clockCost{};
+
+    static SkeletonRayProfile& get()
+    {
+        thread_local SkeletonRayProfile profile;
+        return profile;
+    }
+
+    static bool sample()
+    {
+        // Avoid aliasing fixed-size groups of NPCs, without touching the game RNG.
+        thread_local u32 seed = 0x9e3779b9u;
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 27) == 0;
+    }
+
+    static double us(u64 ticks) { return xray::perf::TicksToMilliseconds(ticks) * 1000.; }
+
+    void flush()
+    {
+        Msg("* [oh_ray] shapes=%d calls=%u samples=%u slow_locks=%u busy=%u top_builds=%u misses=%u "
+            "cold=%u mask_changes=%u hits=%u slots=%u total_us=%.3f lock_us=%.3f max_lock_us=%.3f "
+            "top_us=%.3f bounds_us=%.3f state_us=%.3f build_us=%.3f pick_us=%.3f warm_pick_us=%.3f "
+            "release_us=%.3f clock_us=%.3f",
+            int(shapes()), calls, samples, slowLocks, busy, topBuilds, misses, cold, maskChanges, hitQueries, slots,
+            us(total), us(acquire), us(lockMax), us(top), us(bounds), us(state), us(build), us(pick), us(warmPick),
+            us(release), us(clockCost));
+        Msg("* [oh_ray_build] builds=%u rebuilds=%u bones=%u total_us=%.3f max_us=%.3f "
+            "calculate_us=%.3f prepare_us=%.3f transforms_us=%.3f",
+            builds, rebuilds, bones, us(allBuild), us(buildMax), us(calculate), us(prepare), us(transforms));
+        if (shapes())
+            Msg("* [oh_ray_shapes] boxes=%u box_hits=%u box_us=%.3f spheres=%u sphere_hits=%u sphere_us=%.3f "
+                "cylinders=%u cylinder_hits=%u cylinder_us=%.3f",
+                box.tests, box.hits, us(box.ticks), sphere.tests, sphere.hits, us(sphere.ticks),
+                cylinder.tests, cylinder.hits, us(cylinder.ticks));
+        *this = {};
+    }
+};
+} // namespace
+
 void CCF_Skeleton::BuildState()
 {
+    // Time every build, including the ones outside the sampled queries.
+    auto* profile = SkeletonRayProfile::active() ? &SkeletonRayProfile::get() : nullptr;
+    const u64 entered = profile ? xray::perf::Ticks() : 0;
     dwFrame = Device.dwFrame;
     IRenderVisual* pVisual = owner->Visual();
     IKinematics* K = PKinematics(pVisual);
@@ -211,10 +285,13 @@ void CCF_Skeleton::BuildState()
         PERF_BONE_CALLER(xray::perf::bone::Ccf);
         K->CalculateBones();
     }
+    const u64 calculated = profile ? xray::perf::Ticks() : 0;
     const Fmatrix& L2W = owner->XFORM();
 
     if (vis_mask != K->LL_GetBonesVisible())
     {
+        if (profile)
+            ++profile->rebuilds;
         vis_mask = K->LL_GetBonesVisible();
         elements.clear();
         bv_box.set(pVisual->getVisData().box);
@@ -232,6 +309,7 @@ void CCF_Skeleton::BuildState()
         }
     }
 
+    const u64 prepared = profile ? xray::perf::Ticks() : 0;
     const auto update = [&](SElement* I, const SBoneShape& shape, const Fmatrix& Mbone)
     {
         Fmatrix ME, T, TW;
@@ -324,6 +402,17 @@ void CCF_Skeleton::BuildState()
                 update(&elements[base + i], *inputs[i].shape, *inputs[i].transform);
         }
     }
+    if (profile)
+    {
+        const u64 end = xray::perf::Ticks();
+        ++profile->builds;
+        profile->bones += u32(elements.size());
+        profile->allBuild += end - entered;
+        profile->buildMax = std::max(profile->buildMax, end - entered);
+        profile->calculate += calculated - entered;
+        profile->prepare += prepared - calculated;
+        profile->transforms += end - prepared;
+    }
 }
 
 void CCF_Skeleton::BuildTopLevel()
@@ -341,40 +430,24 @@ void CCF_Skeleton::BuildTopLevel()
     VERIFY(_valid(bv_sphere));
 }
 
-bool CCF_Skeleton::_RayQuery(const collide::ray_defs& Q, collide::rq_results& R)
+namespace
 {
-    ZoneScoped;
+NO_INLINE bool ray_hits_skeleton_bounds(const Fsphere& sphere, const ray_defs& ray)
+{
+    float distance = ray.range;
+    float intersections[2];
+    int count;
+    const auto hit = sphere.intersect(ray.start, ray.dir, distance, count, intersections);
+    return hit != Fsphere::rpNone && (hit != Fsphere::rpOriginOutside || !(intersections[0] > distance));
+}
 
-    std::lock_guard<std::mutex> guard(m_skeletonQueryCS);
+using EmitSkeletonHit = void (*)(void*, float, u16);
 
-    if (dwFrameTL != Device.dwFrame)
-        BuildTopLevel();
-
-    Fsphere w_bv_sphere;
-    owner->XFORM().transform_tiny(w_bv_sphere.P, bv_sphere.P);
-    w_bv_sphere.R = bv_sphere.R;
-
-    //
-    float tgt_dist = Q.range;
-    float aft[2];
-    int quant;
-    Fsphere::ERP_Result res1 = w_bv_sphere.intersect(Q.start, Q.dir, tgt_dist, quant, aft);
-    if ((Fsphere::rpNone == res1) || ((Fsphere::rpOriginOutside == res1) && (aft[0] > tgt_dist)))
-        return false;
-
-    if (dwFrame != Device.dwFrame)
-        BuildState();
-    else
-    {
-        IKinematics* K = PKinematics(owner->Visual());
-        if (K && K->LL_GetBonesVisible() != vis_mask)
-        {
-            // Model changed between ray-picks
-            dwFrame = Device.dwFrame - 1;
-            BuildState();
-        }
-    }
-
+// Both paths use the same compiled intersection code. Only publication of a hit differs.
+template <bool detail = false>
+NO_INLINE bool ray_pick_skeleton_elements(const CCF_Skeleton::ElementVec& elements, const ray_defs& Q,
+    void* output, EmitSkeletonHit emit)
+{
     bool bHIT = false;
     for (auto I = elements.begin(); I != elements.end(); ++I)
     {
@@ -382,6 +455,7 @@ bool CCF_Skeleton::_RayQuery(const collide::ray_defs& Q, collide::rq_results& R)
             continue;
         bool res = false;
         float range = Q.range;
+        const u64 start = detail ? xray::perf::Ticks() : 0;
         switch (I->type)
         {
         case SBoneShape::stBox:
@@ -395,16 +469,241 @@ bool CCF_Skeleton::_RayQuery(const collide::ray_defs& Q, collide::rq_results& R)
             res = RAYvsCYLINDER(I->c_cylinder, Q.start, Q.dir, range, Q.flags & CDB::OPT_CULL);
             break;
         }
+        if constexpr (detail)
+        {
+            const u64 elapsed = xray::perf::Ticks() - start;
+            auto& profile = SkeletonRayProfile::get();
+            auto& shape = I->type == SBoneShape::stBox ? profile.box :
+                I->type == SBoneShape::stSphere ? profile.sphere : profile.cylinder;
+            ++shape.tests;
+            shape.hits += res;
+            shape.ticks += elapsed;
+        }
         if (res)
         {
             bHIT = true;
-            R.append_result(owner, range, I->elem_id, Q.flags & CDB::OPT_ONLYNEAREST);
+            emit(output, range, I->elem_id);
             if (Q.flags & CDB::OPT_ONLYFIRST)
                 break;
         }
     }
     return bHIT;
 }
+
+struct SkeletonHitOutput
+{
+    rq_results& results;
+    IGameObject* owner;
+    bool nearest;
+};
+
+void append_skeleton_hit(void* output, float range, u16 bone)
+{
+    auto& out = *static_cast<SkeletonHitOutput*>(output);
+    out.results.append_result(out.owner, range, bone, out.nearest);
+}
+
+template <class T>
+bool same_skeleton_value(const T& a, const T& b)
+{
+    return memcmp(&a, &b, sizeof(T)) == 0;
+}
+
+bool same_skeleton_element(const CCF_Skeleton::SElement& a, const CCF_Skeleton::SElement& b)
+{
+    if (a.type != b.type || a.elem_id != b.elem_id)
+        return false;
+    if (!a.valid())
+        return true;
+    switch (a.type)
+    {
+    case SBoneShape::stBox:
+        return same_skeleton_value(a.b_IM.i, b.b_IM.i) && same_skeleton_value(a.b_IM.j, b.b_IM.j) &&
+            same_skeleton_value(a.b_IM.k, b.b_IM.k) && same_skeleton_value(a.b_IM.c, b.b_IM.c) &&
+            same_skeleton_value(a.b_hsize, b.b_hsize);
+    case SBoneShape::stSphere:
+        return same_skeleton_value(a.s_sphere.P, b.s_sphere.P) && same_skeleton_value(a.s_sphere.R, b.s_sphere.R);
+    case SBoneShape::stCylinder:
+        return same_skeleton_value(a.c_cylinder.m_center, b.c_cylinder.m_center) &&
+            same_skeleton_value(a.c_cylinder.m_direction, b.c_cylinder.m_direction) &&
+            same_skeleton_value(a.c_cylinder.m_height, b.c_cylinder.m_height) &&
+            same_skeleton_value(a.c_cylinder.m_radius, b.c_cylinder.m_radius);
+    default:
+        return false;
+    }
+}
+} // namespace
+
+bool CCF_Skeleton::_RayQuery(const collide::ray_defs& Q, collide::rq_results& R)
+{
+    ZoneScoped;
+
+    using Profile = SkeletonRayProfile;
+    using xray::perf::Ticks;
+    auto query = [&](auto measure) -> bool
+    {
+        constexpr bool timed = decltype(measure)::value;
+        auto* p = timed ? &Profile::get() : nullptr;
+        const bool detail = timed && Profile::shapes();
+        const u64 start = timed ? Ticks() : 0;
+        std::unique_lock lock(m_skeletonQueryCS, std::defer_lock);
+        if (detail && !lock.try_lock())
+        {
+            ++p->busy;
+            lock.lock();
+        }
+        else if (!detail)
+            lock.lock();
+        const u64 locked = timed ? Ticks() : 0;
+        const bool refresh = dwFrameTL != Device.dwFrame;
+        if (refresh)
+            BuildTopLevel();
+        const u64 updated = timed ? Ticks() : 0;
+
+        Fsphere sphere;
+        owner->XFORM().transform_tiny(sphere.P, bv_sphere.P);
+        sphere.R = bv_sphere.R;
+        const bool passed = ray_hits_skeleton_bounds(sphere, Q);
+        const u64 tested = timed ? Ticks() : 0;
+        u64 checked = tested, built = tested, picked = tested;
+        bool cold = false, changed = false, hit = false;
+        u32 slots = 0;
+        if (passed)
+        {
+            cold = dwFrame != Device.dwFrame;
+            if (!cold)
+            {
+                IKinematics* K = PKinematics(owner->Visual());
+                changed = K && K->LL_GetBonesVisible() != vis_mask;
+                if (changed)
+                    dwFrame = Device.dwFrame - 1;
+            }
+            if constexpr (timed)
+                checked = built = Ticks();
+            if (cold || changed)
+            {
+                BuildState();
+                if constexpr (timed)
+                    built = Ticks();
+            }
+            SkeletonHitOutput output{R, owner, !!(Q.flags & CDB::OPT_ONLYNEAREST)};
+            hit = detail ? ray_pick_skeleton_elements<true>(elements, Q, &output, append_skeleton_hit) :
+                ray_pick_skeleton_elements(elements, Q, &output, append_skeleton_hit);
+            if constexpr (timed)
+            {
+                picked = Ticks();
+                slots = u32(elements.size());
+            }
+        }
+        if constexpr (timed)
+        {
+            lock.unlock();
+            const u64 end = Ticks();
+            const u64 clockEnd = Ticks();
+            ++p->samples;
+            p->clockCost += clockEnd - end;
+            p->total += end - start;
+            p->acquire += locked - start;
+            p->lockMax = std::max(p->lockMax, locked - start);
+            p->slowLocks += Profile::us(locked - start) >= 1.;
+            p->topBuilds += refresh;
+            p->misses += !passed;
+            p->cold += cold;
+            p->maskChanges += changed;
+            p->hitQueries += hit;
+            p->slots += slots;
+            p->top += updated - locked;
+            p->bounds += tested - updated;
+            p->state += checked - tested;
+            p->build += built - checked;
+            p->pick += picked - built;
+            if (!cold && !changed)
+                p->warmPick += picked - built;
+            p->release += end - picked;
+        }
+        return hit;
+    };
+
+    if (!Profile::active())
+        return query(std::false_type{});
+    auto& p = Profile::get();
+    const bool hit = Profile::sample() ? query(std::true_type{}) : query(std::false_type{});
+    // Logging and clock conversion must not extend the skeleton lock.
+    if (++p.calls == 131072)
+        p.flush();
+    return hit;
+}
+
+bool CCF_Skeleton::GetCurrentRayBounds(Fsphere& bounds) const
+{
+    // Called with m_skeletonQueryCS held. Never warm up a cold form for speculation.
+    if (dwFrameTL != Device.dwFrame || dwFrame != Device.dwFrame)
+        return false;
+    auto* visual = owner->Visual();
+    auto* kinematics = visual ? PKinematics(visual) : nullptr;
+    if (!kinematics || kinematics->LL_GetBonesVisible() != vis_mask)
+        return false;
+    owner->XFORM().transform_tiny(bounds.P, bv_sphere.P);
+    bounds.R = bv_sphere.R;
+    return true;
+}
+
+bool CCF_Skeleton::TryCaptureRay(const ray_defs& ray, RaySnapshot& out) const
+{
+    std::unique_lock lock(m_skeletonQueryCS, std::try_to_lock);
+    if (!lock || ray.flags != CDB::OPT_CULL || elements.empty() || elements.size() > 64 ||
+        !GetCurrentRayBounds(out.bounds) || !ray_hits_skeleton_bounds(out.bounds, ray))
+        return false;
+    out.elements = elements;
+    out.frame = Device.dwFrame;
+    return true;
+}
+
+bool CCF_Skeleton::RaySnapshotMayHit(const RaySnapshot& snapshot, const ray_defs& ray)
+{
+    return ray_hits_skeleton_bounds(snapshot.bounds, ray);
+}
+
+void CCF_Skeleton::IntersectRaySnapshot(const RaySnapshot& snapshot, const ray_defs& ray, xr_vector<RayHit>& hits)
+{
+    hits.clear();
+    ray_pick_skeleton_elements(snapshot.elements, ray, &hits, [](void* output, float range, u16 bone)
+    {
+        static_cast<xr_vector<RayHit>*>(output)->push_back({range, bone});
+    });
+}
+
+CCF_Skeleton::PreparedRayResult CCF_Skeleton::ConsumeRaySnapshot(const RaySnapshot& snapshot, const ray_defs& ray,
+    const xr_vector<RayHit>& hits, rq_results& result, bool shadow) const
+{
+    std::unique_lock lock(m_skeletonQueryCS, std::try_to_lock);
+    Fsphere bounds;
+    if (!lock || ray.flags != CDB::OPT_CULL || snapshot.frame != Device.dwFrame ||
+        !GetCurrentRayBounds(bounds) || !same_skeleton_value(bounds.P, snapshot.bounds.P) ||
+        !same_skeleton_value(bounds.R, snapshot.bounds.R) ||
+        !std::equal(elements.begin(), elements.end(), snapshot.elements.begin(), snapshot.elements.end(),
+            same_skeleton_element))
+        return PreparedRayResult::Stale;
+
+    result.r_clear();
+    if (!shadow)
+    {
+        for (const RayHit& hit : hits)
+            result.append_result(owner, hit.range, hit.bone, false);
+        return PreparedRayResult::Used;
+    }
+
+    SkeletonHitOutput output{result, owner, false};
+    ray_pick_skeleton_elements(elements, ray, &output, append_skeleton_hit);
+    const auto sameHit = [](const rq_result& original, const RayHit& prepared)
+    {
+        return original.element == prepared.bone && same_skeleton_value(original.range, prepared.range);
+    };
+    const auto& original = result.r_results();
+    return std::equal(original.begin(), original.end(), hits.begin(), hits.end(), sameHit) ?
+        PreparedRayResult::Match : PreparedRayResult::Mismatch;
+}
+
 
 //----------------------------------------------------------------------------------
 CCF_EventBox::CCF_EventBox(IGameObject* O) : ICollisionForm(O, cftShape)

@@ -458,6 +458,9 @@ struct PathBatch
     std::mutex mutex;
     xr_vector<PathRequest> pending;
     u32 pendingFrame = u32(-1);
+    CLevelPathBuilder* lastQueued{};
+    const CLevelPathBuilder* budgetTail{};
+    std::atomic<bool> closing{false};
     CLevelGraph::PreparedSearch jobs[MaxPreparedPaths];
     Task* tasks[MaxPreparedPaths]{};
     size_t executors[MaxPreparedPaths]{};
@@ -465,6 +468,7 @@ struct PathBatch
     bool enabled = shadow || strstr(Core.Params, "-path_batch") != nullptr;
     CLevelGraph::PreparedSearchBatch view;
     u32 frames{}, submitted{}, completed{}, remote{}, compared{}, used{}, rejected{}, errors{};
+    u32 sliceRejected{}, publicationChecks{}, publicationErrors{};
     u64 searchTicks{};
 };
 
@@ -485,6 +489,10 @@ void begin_path_batch()
     const auto* graph = &ai().level_graph();
     auto& view = batch.view;
     view = { batch.jobs, batch.pending.size(), batch.shadow };
+    view.budgeted = batch.budgetTail != nullptr;
+    batch.closing.store(false, std::memory_order_relaxed);
+    const auto producer = TaskManager::GetCurrentWorkerID();
+    const bool budgeted = view.budgeted;
     const unsigned fpControl = _mm_getcsr() & 0xffc0u;
     for (size_t i = 0; i < view.count; ++i)
     {
@@ -499,9 +507,12 @@ void begin_path_batch()
         job.complete = false;
         job.stats = {};
         job.ready.store(false, std::memory_order_relaxed);
-        batch.tasks[i] = &TaskScheduler->AddTask([work = &job, executor = &batch.executors[i], fpControl]
+        batch.tasks[i] = &TaskScheduler->AddTask([
+            work = &job, executor = &batch.executors[i], &batch, fpControl, producer, budgeted]
         {
             *executor = TaskManager::GetCurrentWorkerID();
+            if (budgeted && (*executor == producer || batch.closing.load(std::memory_order_acquire)))
+                return;
             if ((_mm_getcsr() & 0xffc0u) == fpControl)
                 work->graph->prepare_search(*work);
             work->ready.store(true, std::memory_order_release);
@@ -515,6 +526,7 @@ void end_path_batch()
     ZoneScopedN("PathBuilderBatch/join");
     auto& batch = path_batch();
     auto& view = batch.view;
+    batch.closing.store(true, std::memory_order_release);
     for (size_t i = 0; i < view.count; ++i)
     {
         TaskScheduler->Wait(*batch.tasks[i]);
@@ -527,36 +539,46 @@ void end_path_batch()
     batch.used += view.used;
     batch.rejected += view.rejected;
     batch.errors += view.errors;
+    batch.sliceRejected += view.sliceRejected;
+    batch.publicationChecks += view.publicationChecks;
+    batch.publicationErrors += view.publicationErrors + view.expectPublicationCheck;
     view = {};
-    if (++batch.frames >= 32 || batch.errors)
+    if (++batch.frames >= 32 || batch.errors || batch.publicationErrors)
     {
-        Msg("* [path_batch] shadow=%d frames=%u submitted=%u remote=%u completed=%u compared=%u used=%u rejected=%u errors=%u worker_ms=%.3f",
+        Msg("* [path_batch] shadow=%d frames=%u submitted=%u remote=%u completed=%u compared=%u used=%u rejected=%u "
+            "errors=%u slice_rejected=%u publication_checks=%u publication_errors=%u worker_ms=%.3f",
             int(batch.shadow), batch.frames, batch.submitted, batch.remote, batch.completed, batch.compared, batch.used,
-            batch.rejected, batch.errors, xray::perf::TicksToMilliseconds(batch.searchTicks));
+            batch.rejected, batch.errors, batch.sliceRejected, batch.publicationChecks, batch.publicationErrors,
+            xray::perf::TicksToMilliseconds(batch.searchTicks));
         batch.frames = batch.submitted = batch.remote = batch.completed = batch.compared = batch.used = batch.rejected =
             batch.errors = 0;
         batch.searchTicks = 0;
+        batch.sliceRejected = batch.publicationChecks = batch.publicationErrors = 0;
     }
 }
 } // namespace
 #endif
 
-void CLevelPathBuilder::remember_batch_request() const
+void CLevelPathBuilder::remember_batch_request([[maybe_unused]] bool prepare_budget_tail)
 {
 #if defined(XR_ARCHITECTURE_X64)
     auto& batch = path_batch();
-    if (!batch.enabled || (!batch.shadow && ai_level_path_budget_us > 0) || m_start_vertex_id == m_dest_vertex_id)
+    if (!batch.enabled)
         return;
 
-    const auto* evaluator = m_object->level_path().evaluator();
-    if (!evaluator)
-        return;
     std::lock_guard lock(batch.mutex);
-    if (batch.pendingFrame != Device.dwFrame)
+    if (!prepare_budget_tail)
+        batch.lastQueued = this;
+    if (ai_level_path_budget_us > 0 && !prepare_budget_tail)
+        return;
+    if (prepare_budget_tail || batch.pendingFrame != Device.dwFrame)
     {
         batch.pendingFrame = Device.dwFrame;
         batch.pending.clear();
     }
+    const auto* evaluator = m_object->level_path().evaluator();
+    if (!evaluator || m_start_vertex_id == m_dest_vertex_id)
+        return;
     auto enqueue = [&](u32 limit)
     {
         if (batch.pending.size() >= MaxPreparedPaths)
@@ -583,8 +605,20 @@ void ScheduleLevelPathBatch()
 {
 #if defined(XR_ARCHITECTURE_X64)
     auto& batch = path_batch();
-    if (!batch.enabled || (!batch.shadow && ai_level_path_budget_us > 0))
+    if (!batch.enabled || !TaskScheduler)
         return;
+    batch.budgetTail = nullptr;
+    if (ai_level_path_budget_us > 0)
+    {
+        auto* const tail = batch.lastQueued;
+        if (!tail || std::count(Device.seqParallel.begin(), Device.seqParallel.end(),
+                fastdelegate::FastDelegate0<>(tail, &CLevelPathBuilder::process)) != 1)
+            return;
+        // A faster earlier builder would change the frame-wide budget seen by
+        // later builders, even if its own A* finished in the same slice.
+        batch.budgetTail = tail;
+        tail->remember_batch_request(true);
+    }
     Device.seqParallel.insert(Device.seqParallel.begin(), fastdelegate::FastDelegate0<>(&begin_path_batch));
     Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(&end_path_batch));
 #endif
@@ -627,6 +661,9 @@ void CLevelPathBuilder::process()
         m_deferred = true;
         m_deferred_frame = Device.dwFrame;
         PERF_INC(level_path_deferred);
+#if XR_PERF_METRICS
+        remember_batch_request();
+#endif
         Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(this, &CLevelPathBuilder::process));
         return;
     }
@@ -673,7 +710,8 @@ void CLevelPathBuilder::process()
     auto& prepared = CLevelGraph::prepared_search_batch();
     auto* const previous = prepared;
     auto& batch = path_batch();
-    if (batch.view.count && (batch.shadow || budget_us == 0))
+    if (batch.view.count && ((budget_us == 0 && !batch.view.budgeted) ||
+            (sliced && batch.view.budgeted && batch.budgetTail == this)))
         prepared = &batch.view;
 #endif
     m_object->build_level_path();
@@ -696,6 +734,9 @@ void CLevelPathBuilder::process()
         ++m_put_aside;
         m_deferred = true;
         m_deferred_frame = Device.dwFrame;
+#if XR_PERF_METRICS
+        remember_batch_request();
+#endif
         Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(this, &CLevelPathBuilder::process));
     }
     else
@@ -718,7 +759,7 @@ void CLevelPathBuilder::process()
         report_spike(trace, ticks);
 }
 
-void CLevelPathBuilder::trace_search(level_path_trace& trace, u32 search_seq)
+void CLevelPathBuilder::trace_search(level_path_trace& trace, u32 search_seq, [[maybe_unused]] bool published)
 {
     const CLevelGraph::SearchStats& stats = CLevelGraph::last_search_stats();
     if (stats.seq == search_seq)
@@ -726,6 +767,21 @@ void CLevelPathBuilder::trace_search(level_path_trace& trace, u32 search_seq)
         ++trace.cached_fails;
         return;
     }
+
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    auto* const batch = CLevelGraph::prepared_search_batch();
+    if (batch && batch->expectPublicationCheck && batch->expectedSeq == stats.seq)
+    {
+        batch->expectPublicationCheck = false;
+        ++batch->publicationChecks;
+        if (published != batch->expectedPublished || (published && Device.dwFrame != batch->expectedFrame))
+        {
+            ++batch->publicationErrors;
+            Msg("! [path_batch] publication mismatch expected_frame=%u actual_frame=%u expected=%d actual=%d",
+                batch->expectedFrame, Device.dwFrame, int(batch->expectedPublished), int(published));
+        }
+    }
+#endif
 
     if (trace.search_count < level_path_trace::max_searches)
     {

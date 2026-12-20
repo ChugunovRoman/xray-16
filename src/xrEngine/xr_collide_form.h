@@ -162,11 +162,34 @@ private:
 
     void BuildState();
     void BuildTopLevel();
+    bool GetCurrentRayBounds(Fsphere& bounds) const;
 
 public:
     CCF_Skeleton(IGameObject* _owner);
 
     virtual bool _RayQuery(const collide::ray_defs& Q, collide::rq_results& R);
+    struct RaySnapshot
+    {
+        ElementVec elements;
+        Fsphere bounds;
+        u32 frame{};
+    };
+
+    struct RayHit
+    {
+        float range;
+        u16 bone;
+    };
+
+    enum class PreparedRayResult { Stale, Used, Match, Mismatch };
+
+    bool TryCaptureRay(const collide::ray_defs& ray, RaySnapshot& out) const;
+    // Geometry-only operations on an immutable snapshot. The caller verifies live state before use.
+    static bool RaySnapshotMayHit(const RaySnapshot& snapshot, const collide::ray_defs& ray);
+    static void IntersectRaySnapshot(const RaySnapshot& snapshot, const collide::ray_defs& ray, xr_vector<RayHit>& hits);
+    PreparedRayResult ConsumeRaySnapshot(const RaySnapshot& snapshot, const collide::ray_defs& ray,
+        const xr_vector<RayHit>& hits, collide::rq_results& result, bool shadow) const;
+
     bool _ElementCenter(u16 elem_id, Fvector& e_center);
     // The normal of the element (bone) surface at the hit point, see SElement::surface_normal (plans/addon_base_building
     // D2: rq_result.normal of a ray hit on an object). false: no such element or no normal

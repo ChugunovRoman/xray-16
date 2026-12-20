@@ -67,6 +67,110 @@ std::condition_variable s_short_wait_cv;
 u64 s_short_wait_generation = 0; // under s_short_wait_mutex: bumped by every notification
 std::atomic<u32> s_short_waiters{ 0 }; // threads blocked or about to block
 
+#if XR_PERF_METRICS
+// Only the renderer's single local-pose slot can publish a marked task. Its
+// next submission happens after the previous invocation (even a cancellation).
+// Read the receiver's timestamps then, never wait on the measurement path.
+bool profilePoseQueue{};
+struct PoolWait
+{
+    bool pool{};
+    u64 begin{}, end{};
+};
+thread_local PoolWait poolWait;
+
+struct PoseDispatch
+{
+    std::atomic<Task*> target{};
+    u64 before{}, signal{}, signalled{}, after{};
+    alignas(64) std::atomic_bool received{};
+    u64 start{};
+    PoolWait wait{};
+    xray::perf::ThreadKind kind{};
+};
+PoseDispatch dispatch;
+
+struct PoseQueueStats
+{
+    u32 count{}, cancelled{}, helpers{}, early{}, woke{}, wokeCancelled{}, slowSignal{}, slowStart{};
+    u64 queue{}, signal{}, tail{}, maxSignal{}, maxStart{}, start{}, lateStart{}, wake{}, resume{}, clock{};
+
+    u32 ranPool{}, ranMain{}, ranGame{}, ranEarly{}, ranBeforeSet{};
+    u64 liveWake{}, liveResume{}, liveSet{}, liveMax{}, livePoolStart{}, liveMainStart{};
+
+    void collect(bool dropped)
+    {
+        if (!dispatch.received.exchange(false, std::memory_order_acquire))
+            return;
+        const auto& d = dispatch;
+        const u64 set = d.signalled - d.signal;
+        const u64 delay = d.start - d.before;
+        queue += d.signal - d.before;
+        signal += set;
+        tail += d.after - d.signalled;
+        maxSignal = std::max(maxSignal, set);
+        maxStart = std::max(maxStart, delay);
+        slowSignal += xray::perf::TicksToMilliseconds(set) >= 0.005;
+        slowStart += xray::perf::TicksToMilliseconds(delay) >= 0.010;
+        cancelled += dropped;
+        (dropped ? lateStart : start) += delay;
+        if (!dropped)
+        {
+            liveSet += set;
+            liveMax = std::max(liveMax, delay);
+            ranEarly += d.start < d.signalled;
+            ranBeforeSet += d.start < d.signal;
+            if (d.wait.pool)
+            {
+                ++ranPool;
+                livePoolStart += delay;
+            }
+            else if (d.kind == xray::perf::ThreadKind::Main)
+            {
+                ++ranMain;
+                liveMainStart += delay;
+            }
+            else if (d.kind == xray::perf::ThreadKind::Game)
+                ++ranGame;
+        }
+        helpers += !d.wait.pool;
+        early += d.start < d.signalled;
+        // The pool shares an auto-reset event. A matching wait interval is
+        // evidence of overlap, not proof of which thread's Set woke this worker.
+        if (d.wait.pool && d.wait.begin <= d.signal && d.signal <= d.wait.end && d.wait.end <= d.start)
+        {
+            if (!dropped)
+            {
+                liveWake += d.wait.end - d.signal;
+                liveResume += d.start - d.wait.end;
+            }
+            ++woke;
+            wokeCancelled += dropped;
+            wake += d.wait.end - d.signal;
+            resume += d.start - d.wait.end;
+        }
+        const u64 t = xray::perf::Ticks();
+        clock += xray::perf::Ticks() - t;
+        if (++count == 512)
+        {
+            const auto us = [](u64 value) { return xray::perf::TicksToMilliseconds(value) * 1000.; };
+            Msg("* [oh_queue] tasks=%u push_us=%.3f set_us=%.3f tail_us=%.3f set_max_us=%.3f set_ge5=%u clock_us=%.3f",
+                count, us(queue), us(signal), us(tail), us(maxSignal), slowSignal, us(clock));
+            Msg("* [oh_wake] cancelled=%u helpers=%u early=%u woke=%u woke_cancelled=%u start_us=%.3f "
+                "cancel_us=%.3f max_us=%.3f ge10=%u wake_us=%.3f resume_us=%.3f",
+                cancelled, helpers, early, woke, wokeCancelled, us(start), us(lateStart),
+                us(maxStart), slowStart, us(wake), us(resume));
+            Msg("* [oh_started] pool=%u main=%u game=%u early=%u before_set=%u wake_us=%.3f resume_us=%.3f "
+                "set_us=%.3f max_us=%.3f pool_us=%.3f main_us=%.3f",
+                ranPool, ranMain, ranGame, ranEarly, ranBeforeSet, us(liveWake), us(liveResume),
+                us(liveSet), us(liveMax), us(livePoolStart), us(liveMainStart));
+            *this = {};
+        }
+    }
+};
+PoseQueueStats poseQueue;
+#endif
+
 void TaskManagerCpuPause() noexcept
 {
 #if defined(XR_ARCHITECTURE_X86) || defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_ARM) || \
@@ -268,6 +372,9 @@ TaskManager::TaskManager()
 {
     ZoneScoped;
     // main (registered below) + the pool + the custom threads
+#if XR_PERF_METRICS
+    profilePoseQueue = Core.Params && strstr(Core.Params, "-oh_queue_profile");
+#endif
     workers.reserve(OTHER_THREADS_COUNT + PoolThreadsCount() + CUSTOM_THREADS_RESERVE);
     RegisterThisThreadAsWorker();
 }
@@ -366,6 +473,9 @@ void TaskManager::SetThreadStatus(bool active) noexcept
 
 void TaskManager::TaskWorkerStart()
 {
+#if XR_PERF_METRICS
+    poolWait.pool = true;
+#endif
     RegisterThisThreadAsWorker();
     SetThreadStatus(true);
 
@@ -392,7 +502,12 @@ void TaskManager::TaskWorkerStart()
                 PERF_INC(task_sleep_count);
                 const u64 sleep_start = ::xray::perf::Ticks();
                 newWorkArrived.Wait();
-                const u64 sleep_dt = ::xray::perf::Ticks() - sleep_start;
+                const u64 wake = ::xray::perf::Ticks();
+                const u64 sleep_dt = wake - sleep_start;
+#if XR_PERF_METRICS
+                if (profilePoseQueue)
+                    poolWait = { true, sleep_start, wake };
+#endif
                 s_tl_worker.sleepTime += sleep_dt;
                 PERF_ADD(task_sleep_time, sleep_dt);
             } while (shouldPause.load(std::memory_order_consume));
@@ -449,16 +564,53 @@ Task* TaskManager::AllocateTask() noexcept
 
 void TaskManager::PushTask(Task& task) noexcept
 {
+#if XR_PERF_METRICS
+    const auto caller = profilePoseQueue ? xray::perf::TlBoneCaller() : xray::perf::bone::None;
+    const bool timed = caller == xray::perf::bone::LocalSubmit || caller == xray::perf::bone::LocalSubmitAfterCancel;
+    if (timed)
+    {
+        poseQueue.collect(caller == xray::perf::bone::LocalSubmitAfterCancel);
+        dispatch.target.store(&task, std::memory_order_release);
+        dispatch.before = xray::perf::Ticks();
+    }
+#endif
     s_tl_worker.push(&task);
+#if XR_PERF_METRICS
+    if (timed)
+        dispatch.signal = xray::perf::Ticks();
+#endif
     newWorkArrived.Set();
+#if XR_PERF_METRICS
+    if (timed)
+        dispatch.signalled = xray::perf::Ticks();
+#endif
     ++s_tl_worker.wakeEvents;
     PERF_INC(task_wake_event);
     ++s_tl_worker.pushedTasks;
     TaskManagerNotifyShortWaiters(); // R11: a blocked waiter may run it
+#if XR_PERF_METRICS
+    if (timed)
+        dispatch.after = xray::perf::Ticks();
+#endif
 }
 
 void TaskManager::ExecuteTask(Task& task)
 {
+#if XR_PERF_METRICS
+    if (profilePoseQueue)
+    {
+        if (dispatch.target.load(std::memory_order_acquire) == &task)
+        {
+            dispatch.start = xray::perf::Ticks();
+            dispatch.wait = poolWait;
+            dispatch.kind = xray::perf::CurrentThreadKind();
+            dispatch.target.store(nullptr, std::memory_order_relaxed);
+            dispatch.received.store(true, std::memory_order_release);
+        }
+        // Only the first task executed after Wait can be attributed to that wake.
+        poolWait.end = 0;
+    }
+#endif
     task();
     ++s_tl_worker.finishedTasks;
     TaskManagerNotifyShortWaiters(); // R11: it may be the awaited one (or its last piece)

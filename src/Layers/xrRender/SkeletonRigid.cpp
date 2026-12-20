@@ -25,10 +25,130 @@ namespace
 thread_local bool t_bones_early_task = false;
 } // namespace
 
+#if XR_PERF_METRICS
+namespace
+{
+// Keep all samples for a pose together. Never use the game's random generator.
+struct BoneDetail
+{
+    bool prefix{};
+    u32 poses{}, visited{}, hidden{}, builds{}, overrides{}, replaced{}, post{}, physics{}, custom{};
+    u32 plain{}, isolated{}, isolatedBuilds{}, prefixBuilds{};
+    u64 total{}, build{}, replace{}, after{}, render{}, physicsTime{}, customTime{}, isolatedTime{}, prefixTime{};
+
+    void report()
+    {
+        const auto us = [](u64 value) { return xray::perf::TicksToMilliseconds(value) * 1000.; };
+        Msg("* [oh_bone_detail] poses=%u visited=%u hidden=%u builds=%u overrides=%u replaced=%u post=%u "
+            "physics=%u custom=%u plain=%u isolated=%u isolated_builds=%u prefix_builds=%u",
+            poses, visited, hidden, builds, overrides, replaced, post, physics, custom, plain, isolated,
+            isolatedBuilds, prefixBuilds);
+        Msg("* [oh_bone_time] total_us=%.3f build_us=%.3f replace_us=%.3f post_us=%.3f render_us=%.3f "
+            "physics_us=%.3f custom_us=%.3f isolated_us=%.3f prefix_us=%.3f",
+            us(total), us(build), us(replace), us(after), us(render), us(physicsTime), us(customTime),
+            us(isolatedTime), us(prefixTime));
+        *this = {};
+    }
+};
+
+thread_local BoneDetail detail;
+thread_local BoneDetail* livePose = nullptr;
+
+bool samplePose()
+{
+    static const bool enabled = strstr(Core.Params, "-oh_bone_detail") != nullptr;
+    if (!enabled)
+        return false;
+    static thread_local u32 seed = 0x31a43c7du;
+    seed = seed * 1664525u + 1013904223u;
+    return (seed >> 29) == 0;
+}
+} // namespace
+
+void CcfBoneProfile::report() const
+{
+    const auto us = [](u64 value) { return xray::perf::TicksToMilliseconds(value) * 1000.; };
+    Msg("* [oh_bones] calls=%u ready=%u interval=%u rechecked=%u computed=%u skipped=%u forced=%u nested=%u "
+        "started=%u deferred=%u failed=%u early=%u total_us=%.3f peak_us=%.3f ready_us=%.3f interval_us=%.3f "
+        "rechecked_us=%.3f computed_us=%.3f skipped_us=%.3f clock_us=%.3f",
+        calls, path[Ready].calls, path[Interval].calls, path[Rechecked].calls, path[Recomputed].calls,
+        path[Skipped].calls, forced, nested, inProgress, deferred, failed, early, us(total), us(peak),
+        us(path[Ready].ticks), us(path[Interval].ticks), us(path[Rechecked].ticks), us(path[Recomputed].ticks),
+        us(path[Skipped].ticks), us(clockCost));
+    Msg("* [oh_bones_lock] global_busy=%u global_us=%.3f global_wait_us=%.3f global_max_us=%.3f "
+        "model_busy=%u denied=%u model_us=%.3f model_wait_us=%.3f model_max_us=%.3f tracks_lock_us=%.3f",
+        globalBusy, us(globalAcquire), us(globalWait), us(globalMax), modelBusy, modelDenied,
+        us(modelAcquire), us(modelWait), us(modelMax), us(trackAcquire));
+    Msg("* [oh_bones_work] on_calc=%u ready=%u rechecked=%u failed=%u ll=%u track_cb=%u visibility=%u "
+        "boxes=%u callbacks=%u slots=%u on_calc_us=%.3f track_update_us=%.3f visibility_us=%.3f "
+        "math_us=%.3f visbox_us=%.3f callback_us=%.3f",
+        onCalcCalls, tracksReady, tracksRechecked, tracksFailed, tracksLL, tracksCb, visibilityCalls,
+        boxes, callbacks, boneSlots, us(onCalc), us(trackUpdate), us(visibility), us(math), us(visbox), us(callback));
+}
+
+namespace
+{
+struct CcfBoneScope
+{
+    CcfBoneProfile* profile{};
+    u64 start{};
+
+    explicit CcfBoneScope(BOOL force)
+    {
+        static const bool enabled = strstr(Core.Params, "-oh_bones_profile") != nullptr;
+        if (!enabled)
+            return;
+        if (auto* parent = CcfBoneProfile::active)
+        {
+            ++parent->depth;
+            ++parent->nested;
+            profile = parent;
+            return;
+        }
+        if (xray::perf::TlBoneCaller() != xray::perf::bone::Ccf ||
+            xray::perf::TlFfCaller() != xray::perf::ff_caller::ObjectHandler)
+            return;
+        thread_local CcfBoneProfile stats;
+        profile = CcfBoneProfile::active = &stats;
+        stats.depth = 1;
+        stats.outcome = CcfBoneProfile::Ready;
+        stats.forced += !!force;
+        start = xray::perf::Ticks();
+    }
+
+    ~CcfBoneScope()
+    {
+        if (!profile || --profile->depth)
+            return;
+        const u64 end = xray::perf::Ticks();
+        profile->clockCost += xray::perf::Ticks() - end;
+        CcfBoneProfile::active = nullptr;
+        const u64 elapsed = end - start;
+        profile->total += elapsed;
+        profile->peak = std::max(profile->peak, elapsed);
+        auto& bucket = profile->path[profile->outcome];
+        ++bucket.calls;
+        bucket.ticks += elapsed;
+        if (++profile->calls == 8192)
+        {
+            profile->report();
+            if (detail.poses)
+                detail.report();
+            *profile = {};
+        }
+    }
+};
+} // namespace
+#endif
+
 void CKinematics::CalculateBones(BOOL bForceExact)
 {
     PERF_HOT_ZONE("CKinematics::CalculateBones");
     PERF_INC(bones_calls);
+#if XR_PERF_METRICS
+    CcfBoneScope scope(bForceExact);
+    auto* profile = CcfBoneProfile::current();
+#endif
 
     if (Device.dwTimeGlobal == UCalc_DoneTime.load(std::memory_order_acquire))
     {
@@ -36,9 +156,18 @@ void CKinematics::CalculateBones(BOOL bForceExact)
         // The game logic thread computed these bones this tick in an overlap frame and left a pending visibility
         // update to us (Visibility_UpdateLocked): the render traverses children right after this call.
         if (m_visibility_deferred.load(std::memory_order_relaxed))
+        {
+#if XR_PERF_METRICS
+            if (profile)
+                ++profile->deferred;
+#endif
             Visibility_ApplyDeferred();
+        }
         return;
     }
+#if XR_PERF_METRICS && !defined(DEBUG)
+    CcfTrackScope tracks(*this);
+#endif
     // --- phases ------------------------------------------------------------------------------------------
     // A (global UCalc_Mutex): OnCalculateBones (UpdateTracks can fire blend callbacks into Lua; the global lock is
     //   what serializes that between render threads) and the slow_skip check. Never waits for a
@@ -59,14 +188,29 @@ void CKinematics::CalculateBones(BOOL bForceExact)
         // recursion). Skip A, but let phase B wait for the owner: the old global lock made a second caller wait
         // until the bones were complete, and the caller reads them right after we return.
         if (Device.dwTimeGlobal == UCalc_Time)
-            return true;
         {
+#if XR_PERF_METRICS
+            if (profile)
+                ++profile->inProgress;
+#endif
+            return true;
+        }
+        {
+#if XR_PERF_METRICS
+            if (profile)
+                ++profile->onCalcCalls;
+            CcfBoneTimer timer(&CcfBoneProfile::onCalc);
+#endif
             PERF_SCOPE(bones_on_calc);
             OnCalculateBones();
         }
         if (!bForceExact && (Device.dwTimeGlobal < (UCalc_Time + UCalc_Interval)))
         {
             PERF_INC(bones_slow_skip);
+#if XR_PERF_METRICS
+            if (profile)
+                profile->outcome = CcfBoneProfile::Interval;
+#endif
             return false;
         }
         return true;
@@ -81,6 +225,13 @@ void CKinematics::CalculateBones(BOOL bForceExact)
         // below (nested: TryEnter only). The unlocked read of UCalc_Time is the same check phase B repeats under the lock.
         if (Device.dwTimeGlobal != UCalc_Time)
         {
+#if XR_PERF_METRICS
+            if (profile)
+            {
+                profile->outcome = CcfBoneProfile::Skipped;
+                ++profile->early;
+            }
+#endif
             PERF_INC(prepass_early_nested_skip);
             return;
         }
@@ -88,15 +239,36 @@ void CKinematics::CalculateBones(BOOL bForceExact)
     }
     else
     {
+#if XR_PERF_METRICS
+        const u64 globalStart = profile ? xray::perf::Ticks() : 0;
+#endif
         UCalc_mtlock lock;
+#if XR_PERF_METRICS
+        if (profile)
+            profile->globalAcquire += xray::perf::Ticks() - globalStart;
+#endif
         need_b = phase_a();
     } // global lock released before waiting for the model lock
     if (!need_b)
         return;
+#if XR_PERF_METRICS
+    const u64 modelStart = profile ? xray::perf::Ticks() : 0;
+#endif
     UCalc_model_lock model_lock(UCalc_ModelLock, this);
+#if XR_PERF_METRICS
+    if (profile)
+        profile->modelAcquire += xray::perf::Ticks() - modelStart;
+#endif
     if (!model_lock.locked)
     {
         // We hold another model's (or the global) lock: waiting could deadlock, keep the previous pose.
+#if XR_PERF_METRICS
+        if (profile)
+        {
+            profile->outcome = CcfBoneProfile::Skipped;
+            ++profile->failed;
+        }
+#endif
         PERF_INC(bones_lock_try_fail);
         return;
     }
@@ -106,16 +278,36 @@ void CKinematics::CalculateBones(BOOL bForceExact)
 // Phase B of CalculateBones; the caller holds the per-model lock.
 void CKinematics::CalculateBonesPhaseB(BOOL bForceExact)
 {
+#if XR_PERF_METRICS
+    auto* profile = CcfBoneProfile::current();
+#endif
     // Re-check under the lock: another thread may have recomputed this tick between phase A and now, we may have
     // waited for it (the bones are complete then), or this is our own recursion from inside the recompute below.
     if (Device.dwTimeGlobal == UCalc_Time)
     {
         PERF_INC(bones_fast_out);
+#if XR_PERF_METRICS
+        if (profile)
+            profile->outcome = CcfBoneProfile::Rechecked;
+#endif
         if (m_visibility_deferred.load(std::memory_order_relaxed))
-            Visibility_ApplyDeferred(); // see the fast-out in CalculateBones (we hold the lock: recursive)
+        {
+#if XR_PERF_METRICS
+            if (profile)
+                ++profile->deferred;
+#endif
+            Visibility_ApplyDeferred();
+        }
         return;
     }
     PERF_INC(bones_recompute);
+#if XR_PERF_METRICS
+    if (profile)
+    {
+        profile->outcome = CcfBoneProfile::Recomputed;
+        profile->boneSlots += u32(bones->size());
+    }
+#endif
     // bones_forced is a tag on top of bones_recompute (every forced call is also a recompute), not a
     // separate exclusive bucket - don't "fix" this into bones_recompute -= bones_forced.
     if (bForceExact)
@@ -155,7 +347,14 @@ void CKinematics::CalculateBonesPhaseB(BOOL bForceExact)
     }
 #endif
     if (Update_Visibility.load(std::memory_order_relaxed))
+    {
+#if XR_PERF_METRICS
+        if (profile)
+            ++profile->visibilityCalls;
+        CcfBoneTimer timer(&CcfBoneProfile::visibility);
+#endif
         Visibility_UpdateLocked();
+    }
 
     _DBG_SINGLE_USE_MARKER;
     // here we have either:
@@ -171,7 +370,37 @@ void CKinematics::CalculateBonesPhaseB(BOOL bForceExact)
 
     {
         xray::perf::ScopedTime bones_caller_time(xray::perf::BoneCallerMetric(xray::perf::TlBoneCaller()));
-        Bone_Calculate(bones->at(iRoot), &Fidentity);
+#if XR_PERF_METRICS
+        CcfBoneTimer timer(&CcfBoneProfile::math);
+#ifndef DEBUG
+        CcfLocalPose localPose(*this);
+#endif
+        if (profile && samplePose())
+        {
+            const u32 previousBuilds = detail.builds;
+            const u64 previousTime = detail.build;
+            detail.prefix = true;
+            livePose = &detail;
+            const u64 start = xray::perf::Ticks();
+            Bone_Calculate(bones->at(iRoot), &Fidentity);
+            const u64 elapsed = xray::perf::Ticks() - start;
+            livePose = nullptr;
+            ++detail.poses;
+            detail.total += elapsed;
+            if (detail.prefix)
+            {
+                ++detail.plain;
+                if (!Update_Callback)
+                {
+                    ++detail.isolated;
+                    detail.isolatedBuilds += detail.builds - previousBuilds;
+                    detail.isolatedTime += detail.build - previousTime;
+                }
+            }
+        }
+        else
+#endif
+            Bone_Calculate(bones->at(iRoot), &Fidentity);
     }
 #ifdef DEBUG
     check_kinematics(this, dbg_name.c_str());
@@ -182,6 +411,11 @@ void CKinematics::CalculateBonesPhaseB(BOOL bForceExact)
     UCalc_Visibox++;
     if (UCalc_Visibox >= psSkeletonUpdate)
     {
+#if XR_PERF_METRICS
+        if (profile)
+            ++profile->boxes;
+        CcfBoneTimer timer(&CcfBoneProfile::visbox);
+#endif
         PERF_INC(bones_visbox);
         ZoneScopedN("Skeleton update");
 
@@ -295,6 +529,11 @@ void CKinematics::CalculateBonesPhaseB(BOOL bForceExact)
     //
     if (Update_Callback)
     {
+#if XR_PERF_METRICS
+        if (profile)
+            ++profile->callbacks;
+        CcfBoneTimer timer(&CcfBoneProfile::callback);
+#endif
         PERF_INC(bones_callback);
         PERF_SCOPE(bones_update_cb);
         Update_Callback(this);
@@ -613,10 +852,45 @@ void CKinematics::CalculateBonesNewTransforms(
     }
 }
 
+#if XR_PERF_METRICS
+static IC void invokeBoneCallback(CBoneInstance& bi, BoneDetail* pose, bool overwrite)
+{
+    if (!pose)
+    {
+        bi.callback()(&bi);
+        return;
+    }
+    const u32 type = bi.callback_type();
+    // A callback can evaluate another hierarchy. Charge that work only to the callback.
+    pose->prefix = false;
+    livePose = nullptr;
+    const u64 start = xray::perf::Ticks();
+    bi.callback()(&bi);
+    const u64 elapsed = xray::perf::Ticks() - start;
+    livePose = pose;
+    ++(overwrite ? pose->replaced : pose->post);
+    (overwrite ? pose->replace : pose->after) += elapsed;
+    if (type == bctPhysics)
+    {
+        ++pose->physics;
+        pose->physicsTime += elapsed;
+    }
+    else if (type == bctCustom)
+    {
+        ++pose->custom;
+        pose->customTime += elapsed;
+    }
+}
+#endif
+
 // Bone_GetAnimPos only consumes the local transform. Its scratch copies must still
 // run the same visibility, overwrite and callback logic as a live pose.
 static IC bool calculate_bone_transform(CKinematics& model, const CBoneData* bd, CBoneInstance& bi,
-    const Fmatrix* parent, u8 channel_mask)
+    const Fmatrix* parent, u8 channel_mask
+#if XR_PERF_METRICS
+    , BoneDetail* pose = nullptr
+#endif
+)
 {
     u16 SelfID = bd->GetSelfID();
 
@@ -624,18 +898,49 @@ static IC bool calculate_bone_transform(CKinematics& model, const CBoneData* bd,
     {
         if (bi.callback_overwrite())
         {
+#if XR_PERF_METRICS
+            if (pose)
+            {
+                ++pose->overrides;
+                pose->prefix = false;
+            }
+            if (bi.callback())
+                invokeBoneCallback(bi, pose, true);
+#else
             if (bi.callback())
                 bi.callback()(&bi);
+#endif
         }
         else
         {
+#if XR_PERF_METRICS
+            const u64 start = pose ? xray::perf::Ticks() : 0;
+#endif
             model.BuildBoneMatrix(bd, bi, parent, channel_mask);
+#if XR_PERF_METRICS
+            if (pose)
+            {
+                const u64 elapsed = xray::perf::Ticks() - start;
+                ++pose->builds;
+                pose->build += elapsed;
+                // Only count the traversal prefix before any external pose input.
+                if (pose->prefix)
+                {
+                    ++pose->prefixBuilds;
+                    pose->prefixTime += elapsed;
+                }
+            }
+#endif
 #ifndef MASTER_GOLD
             R_ASSERT2(_valid(bi.mTransform), "anim kils bone matrix");
 #endif // #ifndef MASTER_GOLD
             if (bi.callback())
             {
+#if XR_PERF_METRICS
+                invokeBoneCallback(bi, pose, false);
+#else
                 bi.callback()(&bi);
+#endif
 #ifndef MASTER_GOLD
                 R_ASSERT2(_valid(bi.mTransform), make_string("callback kils bone matrix bone: %s ", bd->name.c_str()));
 #endif // #ifndef MASTER_GOLD
@@ -648,6 +953,21 @@ static IC bool calculate_bone_transform(CKinematics& model, const CBoneData* bd,
 
 void CKinematics::CLBone(const CBoneData* bd, CBoneInstance& bi, const Fmatrix* parent, u8 channel_mask /*= (1<<0)*/)
 {
+#if XR_PERF_METRICS
+    if (auto* pose = livePose)
+    {
+        ++pose->visited;
+        if (!calculate_bone_transform(*this, bd, bi, parent, channel_mask, pose))
+        {
+            ++pose->hidden;
+            return;
+        }
+        const u64 start = xray::perf::Ticks();
+        bi.mRenderTransform.mul_43(bi.mTransform, bd->m2b_transform);
+        pose->render += xray::perf::Ticks() - start;
+        return;
+    }
+#endif
     if (calculate_bone_transform(*this, bd, bi, parent, channel_mask))
         bi.mRenderTransform.mul_43(bi.mTransform, bd->m2b_transform);
 }

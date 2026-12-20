@@ -57,6 +57,9 @@ struct DeferredBlendEvent
 class ECORE_API CKinematicsAnimated : public CKinematics, public IKinematicsAnimated
 {
     typedef CKinematics inherited;
+#if XR_PERF_METRICS && !defined(DEBUG)
+    friend struct CcfLocalPose;
+#endif
     friend class CBoneData;
     friend class CMotionDef;
     friend class CSkeletonX;

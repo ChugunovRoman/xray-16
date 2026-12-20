@@ -341,6 +341,42 @@ public:
     void q_box(xr_vector<ISpatial*>& R, u32 _o, u32 _mask_or, const Fvector& _center, const Fvector& _size);
     void q_sphere(xr_vector<ISpatial*>& R, u32 _o, u32 _mask_or, const Fvector& _center, const float _radius);
     void q_frustum(xr_vector<ISpatial*>& R, u32 _o, u32 _mask_or, const CFrustum& _frustum);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    // Internal five-plane FF query. A reference output enables serial filtering of the same captured data.
+    bool q_fire_cone_snapshot(xr_vector<ISpatial*>& result, xr_vector<ISpatial*>* reference,
+        u32 mask, const CFrustum& frustum);
+
+    struct FireConeTree
+    {
+        struct Node
+        {
+            Fvector center;
+            float radius;
+            u32 first, count, next;
+        };
+        struct Item
+        {
+            Fsphere sphere;
+            bool collidable;
+        };
+        xr_vector<Node> nodes;
+        xr_vector<Item> items;
+        xr_vector<ISpatial*> handles;
+        xr_vector<std::pair<uintptr_t, u32>> lookup;
+    };
+
+    struct FireConeResult
+    {
+        xr_vector<u32> planes;
+        xr_vector<u8> accepted;
+        xr_vector<u32> ordered;
+    };
+
+    void capture_fire_cone_tree(FireConeTree& tree);
+    static void prepare_fire_cone(const FireConeTree& tree, const CFrustum& frustum, FireConeResult& result);
+    u32 q_prepared_fire_cone(xr_vector<ISpatial*>& result, xr_vector<ISpatial*>* reference,
+        const CFrustum& frustum, const FireConeTree& tree, const FireConeResult& prepared);
+#endif
 
     // B-1: queries (q_box/q_ray) read each object's spatial.sphere.P under shared_lock on this mutex.
     // Node changes (insert/remove) take it exclusively. Plain position refreshes in SpatialBase::spatial_move

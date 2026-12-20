@@ -18,6 +18,56 @@ extern Lock UCalc_Mutex;
 class CKinematics;
 class CSkeletonX;
 
+#if XR_PERF_METRICS
+#ifndef DEBUG
+struct CcfTrackScope
+{
+    explicit CcfTrackScope(CKinematics& skeleton);
+    ~CcfTrackScope();
+    bool active{};
+};
+
+struct CcfLocalPose
+{
+    explicit CcfLocalPose(CKinematics& skeleton);
+    ~CcfLocalPose();
+    bool submitted{};
+};
+#endif
+
+// Only the outer CalculateBones entered from an ObjectHandler collision query owns a sample.
+// Nested calls remain included in its wall time but must not overwrite its outcome.
+struct CcfBoneProfile
+{
+    enum Outcome { Ready, Interval, Rechecked, Recomputed, Skipped, Count };
+    struct Bucket { u32 calls{}; u64 ticks{}; };
+    Bucket path[Count];
+    Outcome outcome{};
+    u32 depth{}, calls{}, nested{}, forced{}, inProgress{}, deferred{}, failed{}, early{};
+    u32 globalBusy{}, modelBusy{}, modelDenied{}, tracksReady{}, tracksRechecked{}, tracksFailed{}, tracksLL{}, tracksCb{};
+    u32 onCalcCalls{}, visibilityCalls{}, boxes{}, callbacks{}, boneSlots{};
+    u64 total{}, peak{}, globalAcquire{}, globalWait{}, globalMax{}, modelAcquire{}, modelWait{}, modelMax{};
+    u64 onCalc{}, trackAcquire{}, trackUpdate{}, visibility{}, math{}, visbox{}, callback{}, clockCost{};
+    static inline thread_local CcfBoneProfile* active{};
+    static CcfBoneProfile* current() { return active && active->depth == 1 ? active : nullptr; }
+    void report() const;
+};
+
+struct CcfBoneTimer
+{
+    CcfBoneProfile* profile = CcfBoneProfile::current();
+    u64 CcfBoneProfile::*field;
+    u64 start;
+    explicit CcfBoneTimer(u64 CcfBoneProfile::*member)
+        : field(member), start(profile ? xray::perf::Ticks() : 0) {}
+    ~CcfBoneTimer()
+    {
+        if (profile)
+            profile->*field += xray::perf::Ticks() - start;
+    }
+};
+#endif
+
 // MT-locker
 inline thread_local int g_ucalc_lock_depth = 0;
 
@@ -38,8 +88,16 @@ struct UCalc_mtlock
         if (!UCalc_Mutex.TryEnter())
         {
             PERF_INC(bones_lock_contend);
-            const u64 t0 = metrics_active ? xray::perf::Ticks() : 0;
+            auto* profile = CcfBoneProfile::current();
+            const u64 t0 = (metrics_active || profile) ? xray::perf::Ticks() : 0;
             UCalc_Mutex.Enter();
+            if (profile)
+            {
+                const u64 wait = xray::perf::Ticks() - t0;
+                ++profile->globalBusy;
+                profile->globalWait += wait;
+                profile->globalMax = std::max(profile->globalMax, wait);
+            }
             if (metrics_active)
             {
                 const u64 waited = xray::perf::Ticks() - t0;
@@ -85,12 +143,24 @@ inline bool UCalc_model_lock_enter(Lock& l, const void* model)
 #if XR_PERF_METRICS
     if (l.TryEnter())
         return true;
+    auto* profile = CcfBoneProfile::current();
     if (!may_block)
+    {
+        if (profile)
+            ++profile->modelDenied;
         return false;
+    }
     const bool metrics_active = xray::perf::g_perf_metrics_active;
     PERF_INC(bones_model_lock_contend);
-    const u64 t0 = metrics_active ? xray::perf::Ticks() : 0;
+    const u64 t0 = (metrics_active || profile) ? xray::perf::Ticks() : 0;
     l.Enter();
+    if (profile)
+    {
+        const u64 wait = xray::perf::Ticks() - t0;
+        ++profile->modelBusy;
+        profile->modelWait += wait;
+        profile->modelMax = std::max(profile->modelMax, wait);
+    }
     if (metrics_active)
         xray::perf::AddTimeSlow(xray::perf::Metric::bones_model_lock_wait, xray::perf::Ticks() - t0);
     return true;

@@ -395,10 +395,13 @@ private:
 
 private:
     void can_kill_entity(
-        const Fvector& position, const Fvector& direction, float distance, collide::rq_results& rq_storage);
+        const Fvector& position, const Fvector& direction, float distance, collide::rq_results& rq_storage, size_t ray_index);
     void can_kill_entity_from(const Fvector& position, Fvector direction, float distance);
     void update_can_kill_info();
     bool ff_pick_cache_reuse(const Fvector& position, const Fvector& direction);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    void queue_weapon_ray_geometry();
+#endif
 
 public:
     bool can_kill_member();

@@ -5,6 +5,7 @@
 #include "SkeletonAnimated.h"
 
 #include "AnimationKeyCalculate.h"
+#include "xrCore/Threading/TaskManager.hpp"
 #include "ModelPool.h"
 #include "SkeletonX.h"
 #include "xrCore/FMesh.hpp"
@@ -715,6 +716,85 @@ void CKinematicsAnimated::DestroyCycle(CBlend& B)
         Bone_Motion_Stop_IM((*bones)[P.bones[i]], &B);
 }
 
+#if XR_PERF_METRICS && !defined(DEBUG)
+namespace
+{
+struct TrackCycle
+{
+    u16 slot, index;
+    float time, weight;
+};
+
+struct TrackPart
+{
+    TrackCycle cycles[2];
+    u32 count;
+};
+
+struct TrackCapture
+{
+    CKinematics* owner{};
+    bool updated{};
+    bool busy{};
+    bool pending{};
+    TrackPart parts[MAX_PARTS]{};
+};
+
+thread_local TrackCapture capture;
+
+bool verifyTracks()
+{
+    static const bool verify = strstr(Core.Params, "-oh_track_verify") != nullptr;
+    return verify;
+}
+
+bool useTracks()
+{
+    static const bool enabled = verifyTracks() || strstr(Core.Params, "-oh_track_pose") != nullptr;
+    return enabled;
+}
+
+bool batchTracks()
+{
+    static const bool enabled = useTracks() && strstr(Core.Params, "-oh_track_batch") != nullptr;
+    return enabled;
+}
+
+bool gateTracks()
+{
+    static const bool enabled = batchTracks() && strstr(Core.Params, "-oh_track_gate") != nullptr;
+    return enabled;
+}
+
+u32 gateIdleUs()
+{
+    static const u32 limit = strstr(Core.Params, "-oh_idle_12") ? 12u :
+        strstr(Core.Params, "-oh_idle_24") ? 24u : 4u;
+    return limit;
+}
+
+// Observe the existing iteration, including early continues. Erasing a cycle
+// removes its pointer from the vector, but its storage stays in the blend pool.
+struct RecordCycle
+{
+    TrackPart* part;
+    const CBlend& blend;
+    ~RecordCycle()
+    {
+        if (!part || part->count > 2 || blend.blend_state() == CBlend::eFREE_SLOT)
+            return;
+        if (blend.channel != 0 || part->count == 2 || !blend.motionID.valid())
+        {
+            part->count = 3;
+            return;
+        }
+        part->cycles[part->count++] = { u16(blend.motionID.slot), u16(blend.motionID.idx),
+            blend.timeCurrent, blend.blendAmount };
+    }
+};
+} // namespace
+#endif
+
 // returns true if play time out
 
 void CKinematicsAnimated::LL_UpdateTracks(float dt, bool b_force, bool leave_blends)
@@ -727,6 +807,12 @@ void CKinematicsAnimated::LL_UpdateTracks(float dt, bool b_force, bool leave_ble
     // (or at zero weight), so this frame's pose is the one the original order gives.
     const bool defer_events = skeleton_anim_beside_game_logic();
     BlendSVecIt I, E;
+#if XR_PERF_METRICS && !defined(DEBUG)
+    const bool collect = capture.owner == static_cast<CKinematics*>(this) && !capture.busy && !capture.pending &&
+        !capture.updated && !b_force && !leave_blends;
+    if (collect)
+        capture.updated = true;
+#endif
     // Cycles
     for (u16 part = 0; part < MAX_PARTS; part++)
     {
@@ -737,6 +823,9 @@ void CKinematicsAnimated::LL_UpdateTracks(float dt, bool b_force, bool leave_ble
         for (; I != E; I++)
         {
             CBlend& B = *(*I);
+#if XR_PERF_METRICS && !defined(DEBUG)
+            RecordCycle record{ collect ? &capture.parts[part] : nullptr, B };
+#endif
             if (!b_force && B.dwFrame == Device.dwFrame)
                 continue;
             B.dwFrame = Device.dwFrame;
@@ -845,9 +934,16 @@ void CKinematicsAnimated::LL_UpdateFxTracks(float dt)
 }
 void CKinematicsAnimated::UpdateTracks()
 {
+#if XR_PERF_METRICS
+    auto* profile = CcfBoneProfile::current();
+#endif
     PERF_INC(tracks_calls);
     if (Update_LastTime.load(std::memory_order_relaxed) == Device.dwTimeGlobal)
     {
+#if XR_PERF_METRICS
+        if (profile)
+            ++profile->tracksReady;
+#endif
         PERF_INC(tracks_early);
         return;
     }
@@ -855,9 +951,20 @@ void CKinematicsAnimated::UpdateTracks()
     // render's phase A (CalculateBones, the bones prepass) holds the global UCalc_Mutex here, so it only TryEnters: when
     // the lock is busy (normally the Game thread changing this model right now), skip - Update_LastTime stays, the
     // next call catches the time up (the pose of this pass is computed from the blends as they are).
+#if XR_PERF_METRICS
+    const u64 trackStart = profile ? xray::perf::Ticks() : 0;
+#endif
     UCalc_model_lock model_lock(UCalc_ModelLock, static_cast<const CKinematics*>(this));
+#if XR_PERF_METRICS
+    if (profile)
+        profile->trackAcquire += xray::perf::Ticks() - trackStart;
+#endif
     if (!model_lock.locked)
     {
+#if XR_PERF_METRICS
+        if (profile)
+            ++profile->tracksFailed;
+#endif
         PERF_INC(tracks_lock_skip);
         return;
     }
@@ -865,10 +972,17 @@ void CKinematicsAnimated::UpdateTracks()
     const u32 last_time = Update_LastTime.load(std::memory_order_relaxed);
     if (last_time == Device.dwTimeGlobal) // updated by the previous holder of the lock
     {
+#if XR_PERF_METRICS
+        if (profile)
+            ++profile->tracksRechecked;
+#endif
         PERF_INC(tracks_early);
         return;
     }
 
+#if XR_PERF_METRICS
+    CcfBoneTimer timer(&CcfBoneProfile::trackUpdate);
+#endif
     PERF_HOT_ZONE("CKinematicsAnimated::UpdateTracks");
 
     u32 DT = Device.dwTimeGlobal - last_time;
@@ -878,12 +992,20 @@ void CKinematicsAnimated::UpdateTracks()
 
     if (GetUpdateTracksCalback())
     {
+#if XR_PERF_METRICS
+        if (profile)
+            ++profile->tracksCb;
+#endif
         PERF_INC(tracks_cb);
         if ((*GetUpdateTracksCalback())(float(Device.dwTimeGlobal - last_time) / 1000.f, *this))
             Update_LastTime.store(Device.dwTimeGlobal, std::memory_order_relaxed);
         return;
     }
     Update_LastTime.store(Device.dwTimeGlobal, std::memory_order_relaxed);
+#if XR_PERF_METRICS
+    if (profile)
+        ++profile->tracksLL;
+#endif
     PERF_INC(tracks_ll);
     // 28-updatecl-main.md: tracks/ll_time/{main,game,worker} (blend callbacks included)
     PERF_SCOPE_BY_THREAD(tracks_ll_time_main, tracks_ll_time_game, tracks_ll_time_worker);
@@ -1674,6 +1796,515 @@ void CKinematicsAnimated::LL_SetTransformToBone(KinematicsABT::additional_bone_t
 // Обнулить скриптовое смещение для конкретной кости или всех сразу (bone_id = BI_NONE) --#SM+#--
 void CKinematicsAnimated::LL_ClearAdditionalTransform(u16 bone_id) { inherited::LL_ClearAdditionalTransform(bone_id); }
 
+#if XR_PERF_METRICS && !defined(DEBUG)
+namespace
+{
+struct LocalInput
+{
+    const CMotion* motion[2];
+    float time[2], weight[2];
+    u32 count;
+};
+
+// Resolve per-bone motion pointers on the worker. Partition membership and
+// motion tables are fixed at load time. Never pass a blend pointer to the job.
+struct JobPart
+{
+    const CPartDef* partition;
+    const BoneMotionsVec* tables[2];
+    TrackPart samples;
+};
+
+struct LocalBatch
+{
+    enum State : u32 { Idle, Filling, Queued, Cancelled, Running, Done };
+    std::atomic<State> state{ Idle };
+    static constexpr u32 capacity = 64;
+    LocalInput input[capacity];
+    u32 size;
+    alignas(64) Fmatrix local[capacity];
+    alignas(64) std::atomic<u32> first{ capacity };
+    u64 workerTicks;
+    bool lastCancelled{};
+
+    // The slot and the scheduled consumer have different lifetimes. An enqueued
+    // consumer owns no model pointer. Only a successful acquire of Offered
+    // grants access to the current snapshot, even after several cancellations.
+    enum Consumer : u32 { Offline, Listening, Offered, Taken };
+    alignas(64) std::atomic<Consumer> consumer{ Offline };
+    // Scheduling hint only. The consumer CAS still governs snapshot ownership.
+    std::atomic<bool> pending{};
+    std::atomic<u64> pollTicks{};
+    bool continuation{};
+    JobPart parts[MAX_PARTS];
+    u32 partCount{}, built{};
+    u64 visible{};
+
+    void expandTracks()
+    {
+        for (u32 i = 0; i < size; ++i)
+            input[i].count = 0;
+        for (u32 p = 0; p < partCount; ++p)
+        {
+            const auto& part = parts[p];
+            for (const u32 i : part.partition->bones)
+            {
+                if (i >= size || !(visible & (u64(1) << i)))
+                    continue;
+                auto& in = input[i];
+                in.count = 0;
+                for (u32 j = 0; j < part.samples.count; ++j)
+                {
+                    const auto& sample = part.samples.cycles[j];
+                    const auto& table = *part.tables[j];
+                    const MotionVec* motions = i < table.size() ? table[i] : nullptr;
+                    if (!motions || sample.index >= motions->size())
+                        break;
+                    const CMotion& motion = (*motions)[sample.index];
+                    if (!motion._keysR || (motion.test_flag(flTKeyPresent) &&
+                        (motion.test_flag(flTKey16IsBit) ? !motion._keysT16 : !motion._keysT8)))
+                        break;
+                    in.motion[j] = &motion;
+                    in.time[j] = sample.time;
+                    in.weight[j] = sample.weight;
+                    ++in.count;
+                }
+                if (in.count != part.samples.count)
+                    in.count = 0;
+            }
+        }
+    }
+
+    void run()
+    {
+        State expected = Queued;
+        if (!state.compare_exchange_strong(expected, Running, std::memory_order_acq_rel))
+        {
+            lastCancelled = true;
+            // Cancelled before dispatch. The caller has already released the motion data.
+            state.store(Idle, std::memory_order_release);
+            return;
+        }
+        compute();
+        state.store(Done, std::memory_order_release);
+    }
+
+    void compute()
+    {
+        const u64 start = xray::perf::Ticks();
+        lastCancelled = false;
+        // Publish a suffix while the owner traverses from the root. Only immutable motion
+        // tracks are borrowed, and only until the owner joins us under the model lock.
+        built = 0;
+        if (partCount)
+            expandTracks();
+        CBlend blend[2];
+        const CBlend* sources[] = { &blend[0], &blend[1] };
+        for (u32 i = size; i-- > 0;)
+        {
+            const auto& in = input[i];
+            if (!in.count)
+                continue;
+            CKey keys[2], result;
+            for (u32 j = 0; j < in.count; ++j)
+            {
+                blend[j].timeCurrent = in.time[j];
+                blend[j].blendAmount = in.weight[j];
+                Dequantize(keys[j], blend[j], *in.motion[j]);
+            }
+            MixInterlerp(result, keys, sources, in.count);
+            local[i].mk_xform(result.Q, result.T);
+            ++built;
+            first.store(i, std::memory_order_release);
+        }
+        workerTicks = xray::perf::Ticks() - start;
+    }
+
+    void runBatch()
+    {
+        // Bound occupancy of a helper. Never poll on the main or game thread.
+        constexpr u32 maxPoses = 8;
+        const bool gated = gateTracks();
+        if (gated)
+            pending.store(false, std::memory_order_relaxed);
+        const double maxIdleMs = gated ? gateIdleUs() * 0.001 : 0.024;
+        const bool canPoll = xray::perf::CurrentThreadKind() == xray::perf::ThreadKind::Worker;
+        u32 completed = 0;
+        u64 idleStart = 0;
+        for (;;)
+        {
+            Consumer expected = Offered;
+            if (consumer.compare_exchange_strong(expected, Taken, std::memory_order_acquire))
+            {
+                if (idleStart)
+                    pollTicks.fetch_add(xray::perf::Ticks() - idleStart, std::memory_order_relaxed);
+                continuation = completed != 0;
+                compute();
+                ++completed;
+                const bool stop = !canPoll || completed >= maxPoses;
+                // The producer cannot offer another pose until Done. No snapshot
+                // access is allowed after that store without a fresh claim.
+                consumer.store(stop ? Offline : Listening, std::memory_order_release);
+                state.store(Done, std::memory_order_release);
+                if (stop)
+                    return;
+                idleStart = xray::perf::Ticks();
+            }
+
+            while (idleStart && consumer.load(std::memory_order_relaxed) == Listening &&
+                xray::perf::TicksToMilliseconds(xray::perf::Ticks() - idleStart) < maxIdleMs)
+                std::this_thread::yield();
+
+            // Race retirement against the next offer using the same atomic.
+            // If we lose, the producer saw a live consumer and did not signal.
+            if (consumer.load(std::memory_order_relaxed) == Offered)
+                continue;
+            lastCancelled = completed == 0;
+            expected = Listening;
+            if (consumer.compare_exchange_strong(expected, Offline, std::memory_order_release))
+            {
+                if (idleStart)
+                    pollTicks.fetch_add(xray::perf::Ticks() - idleStart, std::memory_order_relaxed);
+                return;
+            }
+        }
+    }
+};
+
+// Only one pending job for the ObjectHandler lane. A late task can acknowledge
+// cancellation without touching model data or any storage on the caller's stack.
+LocalBatch localBatch;
+thread_local CKinematicsAnimated* localOwner = nullptr;
+thread_local bool localVerify = false;
+
+bool profileLocalQueue()
+{
+    static const bool enabled = strstr(Core.Params, "-oh_queue_profile") != nullptr;
+    return enabled;
+}
+
+bool profileLocalCost()
+{
+    static const bool enabled = gateTracks() && !verifyTracks() && !profileLocalQueue() &&
+        strstr(Core.Params, "-oh_local_cost") != nullptr;
+    return enabled;
+}
+
+bool sampleLocalCost()
+{
+    // Do not sample a fixed bone in a repeating skeleton or perturb the game RNG.
+    static thread_local u32 seed = 0x86a1b493u;
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    return (seed & 15u) == 0;
+}
+
+struct LocalStats
+{
+    struct Probe
+    {
+        u32 hits{}, samples{};
+        u64 lookup{}, serial{};
+    } probes[2];
+    u32 missSamples{};
+    u64 missTicks{}, clockTicks{}, dispatchTicks{};
+    u32 poses{}, busy{}, tooSmall{}, sent{}, cancelled{}, joined{}, inputs{}, eligible{}, missed{}, stale{}, used{}, errors{};
+    u32 noUpdate{}, parts{}, cycles{}, built{};
+    u32 signals{}, followups{}, reused{}, immediate{}, skippedPending{};
+    u64 prepare{}, finish{}, work{}, create{}, push{};
+    void flush()
+    {
+        if (poses < 2048)
+            return;
+        const auto us = [](u64 value) { return xray::perf::TicksToMilliseconds(value) * 1000.; };
+        Msg("* [oh_local] verify=%u poses=%u busy=%u small=%u sent=%u cancelled=%u joined=%u inputs=%u "
+            "eligible=%u missed=%u stale=%u used=%u errors=%u prepare_us=%.3f finish_us=%.3f work_us=%.3f",
+            u32(localVerify), poses, busy, tooSmall, sent, cancelled, joined, inputs, eligible, missed,
+            stale, used, errors, us(prepare), us(finish), us(work));
+        if (batchTracks())
+            Msg("* [oh_batch] signals=%u followups=%u reused=%u immediate=%u poll_us=%.3f",
+                signals, followups, reused, immediate, us(localBatch.pollTicks.exchange(0, std::memory_order_relaxed)));
+        if (gateTracks())
+            Msg("* [oh_gate] skipped=%u idle_us=%u", skippedPending, gateIdleUs());
+        if (profileLocalCost())
+        {
+            Msg("* [oh_cost] misses=%u miss_us=%.3f clock_us=%.3f dispatch_us=%.3f",
+                missSamples, us(missTicks), us(clockTicks), us(dispatchTicks));
+            for (u32 i = 0; i < 2; ++i)
+            {
+                const auto& p = probes[i];
+                Msg("* [oh_cost_hit] blends=%u hits=%u samples=%u lookup_us=%.3f serial_us=%.3f",
+                    i + 1, p.hits, p.samples, us(p.lookup), us(p.serial));
+            }
+        }
+        if (profileLocalQueue())
+            Msg("* [oh_submit] jobs=%u create_us=%.3f push_us=%.3f", signals, us(create), us(push));
+        if (useTracks())
+            Msg("* [oh_tracks] no_update=%u parts=%u cycles=%u built=%u", noUpdate, parts, cycles, built);
+        *this = {};
+    }
+};
+thread_local LocalStats localStats;
+
+const Fmatrix* preparedLocal(CKinematicsAnimated& model, u16 id, const CBlendInstance::BlendSVec& blends)
+{
+    const auto& in = localBatch.input[id];
+    ++localStats.eligible;
+    // The worker writes input[] in track mode. Do not inspect even the count
+    // before acquiring the published suffix for this pose.
+    if (localBatch.first.load(std::memory_order_acquire) > id || !in.count)
+    {
+        ++localStats.missed;
+        return nullptr;
+    }
+    // A previous callback may have changed the blends. BuildBoneMatrix has already
+    // rechecked the channel, rule, bone type, visibility and overwrite conditions.
+    bool valid = in.count == blends.size();
+    for (u32 j = 0; valid && j < in.count; ++j)
+    {
+        const auto& b = *blends[j];
+        valid = in.motion[j] == model.LL_GetMotion(b.motionID, id) &&
+            std::memcmp(&in.time[j], &b.timeCurrent, sizeof(float)) == 0 &&
+            std::memcmp(&in.weight[j], &b.blendAmount, sizeof(float)) == 0;
+    }
+    if (!valid)
+    {
+        ++localStats.stale;
+        return nullptr;
+    }
+    ++localStats.used;
+    return &localBatch.local[id];
+}
+} // namespace
+
+CcfTrackScope::CcfTrackScope(CKinematics& skeleton)
+{
+    if (!useTracks() || capture.owner || xray::perf::TlBoneCaller() != xray::perf::bone::Ccf ||
+        xray::perf::TlFfCaller() != xray::perf::ff_caller::ObjectHandler)
+        return;
+    active = true;
+    capture.owner = &skeleton;
+    capture.busy = localBatch.state.load(std::memory_order_relaxed) != LocalBatch::Idle;
+    capture.updated = false;
+    capture.pending = gateTracks() && localBatch.pending.load(std::memory_order_relaxed);
+    if (!capture.busy && !capture.pending)
+        for (auto& part : capture.parts)
+            part.count = 0;
+}
+
+CcfTrackScope::~CcfTrackScope()
+{
+    if (active)
+        capture.owner = nullptr;
+}
+
+CcfLocalPose::CcfLocalPose(CKinematics& skeleton)
+{
+    static const bool verify = useTracks() ? verifyTracks() : strstr(Core.Params, "-oh_local_verify") != nullptr;
+    static const bool enabled = useTracks() || verify || strstr(Core.Params, "-oh_local_pose") != nullptr;
+    if (!enabled || localOwner || xray::perf::TlBoneCaller() != xray::perf::bone::Ccf ||
+        xray::perf::TlFfCaller() != xray::perf::ff_caller::ObjectHandler || !TaskScheduler ||
+        !TaskScheduler->GetPoolWorkersCount())
+        return;
+    auto* model = static_cast<CKinematicsAnimated*>(skeleton.dcast_PKinematicsAnimated());
+    if (!model || model->LL_BoneCount() > LocalBatch::capacity)
+        return;
+
+    if (useTracks() && capture.owner != &skeleton)
+        return;
+    localVerify = verify;
+    localStats.flush();
+    ++localStats.poses;
+    if (useTracks() && capture.pending)
+    {
+        ++localStats.skippedPending;
+        return;
+    }
+    if (useTracks() && (capture.busy || !capture.updated))
+    {
+        if (capture.busy)
+            ++localStats.busy;
+        else
+            ++localStats.noUpdate;
+        return;
+    }
+    LocalBatch::State idle = LocalBatch::Idle;
+    if (!localBatch.state.compare_exchange_strong(idle, LocalBatch::Filling, std::memory_order_acquire))
+    {
+        ++localStats.busy;
+        return;
+    }
+    const u64 start = xray::perf::Ticks();
+    const u32 size = model->LL_BoneCount();
+    u32 count = 0;
+    localBatch.partCount = 0;
+    u32 cycles = 0;
+    if (useTracks())
+    {
+        localBatch.visible = model->LL_GetBonesVisible();
+        if (!model->m_has_addon_bones && model->channels.rule(0).extern_ != animation::add)
+        {
+            for (u16 p = 0; p < MAX_PARTS; ++p)
+            {
+                const auto& samples = capture.parts[p];
+                if (!samples.count || samples.count > 2)
+                    continue;
+                auto& part = localBatch.parts[localBatch.partCount];
+                part.partition = &model->m_Partition->part(p);
+                if (part.partition->bones.empty())
+                    continue;
+                part.samples = samples;
+                u32 j = 0;
+                for (; j < samples.count; ++j)
+                {
+                    const auto slot = samples.cycles[j].slot;
+                    if (slot >= model->m_Motions.size())
+                        break;
+                    part.tables[j] = &model->m_Motions[slot].bone_motions;
+                }
+                if (j != samples.count)
+                    continue;
+                cycles += samples.count;
+                count += u32(part.partition->bones.size());
+                ++localBatch.partCount;
+            }
+        }
+    }
+    else
+    {
+        for (u16 i = 0; i < size; ++i)
+        {
+            auto& in = localBatch.input[i];
+            in.count = 0;
+            const auto& blends = model->LL_GetBlendInstance(i).blend_vector();
+            if (blends.empty() || blends.size() > 2 || !model->LL_GetBoneVisible(i) ||
+                model->LL_GetBoneInstance(i).callback_overwrite() ||
+                (model->m_has_addon_bones && is_addon_bone(&model->LL_GetData(i))) ||
+                model->channels.rule(0).extern_ == animation::add)
+                continue;
+            u32 j = 0;
+            for (; j < blends.size(); ++j)
+            {
+                const auto& b = *blends[j];
+                if (b.channel != 0 || !model->LL_MotionSampleValid(b.motionID, i))
+                    break;
+                in.motion[j] = model->LL_GetMotion(b.motionID, i);
+                in.time[j] = b.timeCurrent;
+                in.weight[j] = b.blendAmount;
+            }
+            if (j == blends.size())
+            {
+                in.count = j;
+                ++count;
+            }
+        }
+    }
+    if (count < 8)
+    {
+        ++localStats.tooSmall;
+        localBatch.state.store(LocalBatch::Idle, std::memory_order_release);
+    }
+    else
+    {
+        localOwner = model;
+        submitted = true;
+        ++localStats.sent;
+        localStats.inputs += count;
+        localStats.parts += localBatch.partCount;
+        localStats.cycles += cycles;
+        localBatch.size = size;
+        localBatch.first.store(size, std::memory_order_relaxed);
+        localBatch.state.store(LocalBatch::Queued, std::memory_order_release);
+        if (batchTracks())
+        {
+            const auto prior = localBatch.consumer.exchange(LocalBatch::Offered, std::memory_order_acq_rel);
+            if (prior != LocalBatch::Offline)
+            {
+                VERIFY(prior == LocalBatch::Listening);
+                ++localStats.reused;
+                localStats.prepare += xray::perf::Ticks() - start;
+                return;
+            }
+            if (gateTracks())
+                localBatch.pending.store(true, std::memory_order_relaxed);
+        }
+        ++localStats.signals;
+        const auto run = [] {
+            if (batchTracks())
+                localBatch.runBatch();
+            else
+                localBatch.run();
+        };
+        if (profileLocalQueue())
+        {
+            PERF_BONE_CALLER(localBatch.lastCancelled ? xray::perf::bone::LocalSubmitAfterCancel :
+                xray::perf::bone::LocalSubmit);
+            const u64 begin = xray::perf::Ticks();
+            Task& task = TaskScheduler->CreateTask(run);
+            const u64 created = xray::perf::Ticks();
+            TaskScheduler->PushTask(task);
+            localStats.create += created - begin;
+            localStats.push += xray::perf::Ticks() - created;
+        }
+        else if (profileLocalCost())
+        {
+            // Nested in prepare. Include ordinary AddTask without scheduler tracing.
+            const u64 begin = xray::perf::Ticks();
+            TaskScheduler->AddTask(run);
+            localStats.dispatchTicks += xray::perf::Ticks() - begin;
+        }
+        else
+            TaskScheduler->AddTask(run);
+    }
+    localStats.prepare += xray::perf::Ticks() - start;
+}
+
+CcfLocalPose::~CcfLocalPose()
+{
+    if (!submitted)
+        return;
+    localOwner = nullptr;
+    const u64 start = xray::perf::Ticks();
+    LocalBatch::State queued = LocalBatch::Queued;
+    if (batchTracks())
+    {
+        LocalBatch::Consumer offered = LocalBatch::Offered;
+        if (localBatch.consumer.compare_exchange_strong(offered, LocalBatch::Listening, std::memory_order_acq_rel))
+        {
+            // Nothing has claimed these inputs. The queued job can pick up
+            // another pose but cannot read this one after the slot is released.
+            ++localStats.cancelled;
+            ++localStats.immediate;
+            localBatch.state.store(LocalBatch::Idle, std::memory_order_release);
+            localStats.finish += xray::perf::Ticks() - start;
+            return;
+        }
+        // The worker may already be listening again just before publishing Done.
+        queued = localBatch.state.load(std::memory_order_acquire);
+    }
+    else if (localBatch.state.compare_exchange_strong(queued, LocalBatch::Cancelled, std::memory_order_acq_rel))
+    {
+        ++localStats.cancelled;
+        localStats.finish += xray::perf::Ticks() - start;
+        return;
+    }
+    // Never steal unrelated tasks under UCalc_ModelLock. A running job only does
+    // arithmetic on the snapshot, does not take locks and cannot wait for the owner.
+    if (queued != LocalBatch::Done)
+    {
+        ++localStats.joined;
+        TaskManager::SpinUntil([] { return localBatch.state.load(std::memory_order_acquire) == LocalBatch::Done; });
+    }
+    if (batchTracks() && localBatch.continuation)
+        ++localStats.followups;
+    localStats.work += localBatch.workerTicks;
+    localStats.built += localBatch.built;
+    localBatch.state.store(LocalBatch::Idle, std::memory_order_release);
+    localStats.finish += xray::perf::Ticks() - start;
+}
+#endif
+
 void CKinematicsAnimated::BuildBoneMatrix(
     const CBoneData* bd, CBoneInstance& bi, const Fmatrix* parent, u8 channel_mask /*= (1<<0)*/)
 {
@@ -1697,19 +2328,72 @@ void CKinematicsAnimated::BuildBoneMatrix(
     {
         // MixChannels copies channel zero unchanged. Keep the exact interpolation
         // and parent product, but avoid building four channels and additive base keys.
-        CKey result;
-        const auto& first = *blends[0];
-        Dequantize(result, first, *LL_GetMotion(first.motionID, id));
-        if (count == 2)
+        const auto buildLocal = [&](Fmatrix& local)
         {
-            const auto& second = *blends[1];
-            CKey keys[2];
-            keys[0] = result;
-            Dequantize(keys[1], second, *LL_GetMotion(second.motionID, id));
-            MixInterlerp(result, keys, blends.begin(), count);
-        }
+            CKey result;
+            const auto& first = *blends[0];
+            Dequantize(result, first, *LL_GetMotion(first.motionID, id));
+            if (count == 2)
+            {
+                const auto& second = *blends[1];
+                CKey keys[2];
+                keys[0] = result;
+                Dequantize(keys[1], second, *LL_GetMotion(second.motionID, id));
+                MixInterlerp(result, keys, blends.begin(), count);
+            }
+            local.mk_xform(result.Q, result.T);
+        };
         Fmatrix local;
-        local.mk_xform(result.Q, result.T);
+#if XR_PERF_METRICS
+        if (localOwner == this && id < localBatch.size)
+        {
+            const bool cost = profileLocalCost();
+            const bool probe = cost && sampleLocalCost();
+            const u64 start = probe ? xray::perf::Ticks() : 0;
+            const Fmatrix* ready = preparedLocal(*this, id, blends);
+            if (ready)
+                local = *ready;
+            const u64 checked = probe ? xray::perf::Ticks() : 0;
+            if (ready && (localVerify || probe))
+            {
+                // Same live blends, under the same model lock. Keep the parent
+                // product, comparison and instrumentation outside both timings.
+                Fmatrix serial;
+                buildLocal(serial);
+                if (probe)
+                {
+                    const u64 end = xray::perf::Ticks();
+                    auto& p = localStats.probes[count - 1];
+                    ++p.samples;
+                    p.lookup += checked - start;
+                    p.serial += end - checked;
+                }
+                if (std::memcmp(&serial, &local, sizeof(local)) != 0)
+                {
+                    ++localStats.errors;
+                    Msg("! [oh_local] mismatch id=%u count=%u", u32(id), count);
+                }
+                if (localVerify)
+                    local = serial;
+            }
+            if (cost && ready)
+                ++localStats.probes[count - 1].hits;
+            if (probe)
+            {
+                if (!ready)
+                {
+                    ++localStats.missSamples;
+                    localStats.missTicks += checked - start;
+                }
+                const u64 tick = xray::perf::Ticks();
+                localStats.clockTicks += xray::perf::Ticks() - tick;
+            }
+            if (!ready)
+                buildLocal(local);
+        }
+        else
+#endif
+            buildLocal(local);
         bi.mTransform.mul_43(*parent, local);
     }
 #endif
