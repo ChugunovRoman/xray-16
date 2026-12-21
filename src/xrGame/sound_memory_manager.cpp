@@ -11,6 +11,7 @@
 #include <xmmintrin.h>
 #endif
 #include "sound_memory_manager.h"
+#include "sound_perception.h"
 #include "memory_manager.h"
 #include "hit_memory_manager.h"
 #include "visual_memory_manager.h"
@@ -57,6 +58,7 @@ CSoundMemoryManager::~CSoundMemoryManager()
 void CSoundMemoryManager::Load(LPCSTR section) {}
 void CSoundMemoryManager::reinit()
 {
+    SoundPerception::Invalidate(*this);
     m_sounds = 0;
     m_priorities.clear();
     m_last_sound_time = 0;
@@ -69,6 +71,7 @@ void CSoundMemoryManager::reinit()
 
 void CSoundMemoryManager::reload(LPCSTR section)
 {
+    SoundPerception::Invalidate(*this);
     m_max_sound_count = READ_IF_EXISTS(pSettings, r_s32, section, "DynamicSoundsCount", 1);
     m_min_sound_threshold = READ_IF_EXISTS(pSettings, r_float, section, "sound_threshold", 0.05f);
     m_self_sound_factor = READ_IF_EXISTS(pSettings, r_float, section, "self_sound_factor", 0.f);
@@ -175,7 +178,7 @@ static float Lookup(u32 now, u32 last, u32 quant, float factor)
 }
 } // namespace SoundDecay
 
-IC void CSoundMemoryManager::update_sound_threshold()
+float CSoundMemoryManager::decayed_threshold() const
 {
     VERIFY(_valid(m_self_sound_factor));
     VERIFY(_valid(m_sound_threshold));
@@ -191,9 +194,9 @@ IC void CSoundMemoryManager::update_sound_threshold()
         ? SoundDecay::Lookup(Device.dwTimeGlobal, m_last_sound_time, m_sound_decrease_quant, m_decrease_factor)
         : SoundDecay::Exponent(elapsed, m_sound_decrease_quant, m_decrease_factor);
 
-    m_sound_threshold = std::max(m_self_sound_factor * m_sound_threshold * exponent, m_min_sound_threshold);
-
-    VERIFY(_valid(m_sound_threshold));
+    const float threshold = std::max(m_self_sound_factor * m_sound_threshold * exponent, m_min_sound_threshold);
+    VERIFY(_valid(threshold));
+    return threshold;
 }
 
 IC u32 CSoundMemoryManager::priority(const MemorySpace::CSoundObject& sound) const
@@ -216,6 +219,32 @@ void CSoundMemoryManager::enable(const IGameObject* object, bool enable)
 }
 
 IC bool is_sound_type(int s, const ESoundTypes& t) { return ((s & t) == t); }
+float CSoundMemoryManager::perceived_power(int sound_type, float sound_power) const
+{
+    VERIFY(_valid(sound_power));
+    if (is_sound_type(sound_type, SOUND_TYPE_WEAPON))
+        sound_power *= m_weapon_factor;
+
+    VERIFY(_valid(sound_power));
+    if (is_sound_type(sound_type, SOUND_TYPE_ITEM))
+        sound_power *= m_item_factor;
+
+    VERIFY(_valid(sound_power));
+    if (is_sound_type(sound_type, SOUND_TYPE_MONSTER))
+        sound_power *= m_npc_factor;
+
+    VERIFY(_valid(sound_power));
+    if (is_sound_type(sound_type, SOUND_TYPE_ANOMALY))
+        sound_power *= m_anomaly_factor;
+
+    VERIFY(_valid(sound_power));
+    if (is_sound_type(sound_type, SOUND_TYPE_WORLD))
+        sound_power *= m_world_factor;
+
+    VERIFY(_valid(sound_power));
+    return sound_power;
+}
+
 void CSoundMemoryManager::feel_sound_new(
     IGameObject* object, int sound_type, CSound_UserDataPtr user_data, const Fvector& position, float sound_power)
 {
@@ -238,6 +267,10 @@ void CSoundMemoryManager::feel_sound_new(
     _mm_prefetch(reinterpret_cast<const char*>(&m_sound_threshold), _MM_HINT_T0);
 #endif
 
+    const auto* plan = SoundPerception::Enabled()
+        ? SoundPerception::Find(*this, object, sound_type, sound_power) : nullptr;
+    if (!plan && SoundPerception::Enabled())
+        SoundPerception::Flush();
     if (user_data)
     {
         PERF_SCOPE(npc_sound_t_visitor); // 26-framemove-game-next.md: the rest of t_memory
@@ -254,11 +287,11 @@ void CSoundMemoryManager::feel_sound_new(
 
     VERIFY(_valid(m_sound_threshold));
     // gwd_skills (spec.md A17): the noise multiplier of the actor - its steps and the sounds of its items, not its shots
-    if (g_actor && object && !is_sound_type(sound_type, SOUND_TYPE_WEAPON_SHOOTING) &&
-        (object == g_actor || object->H_Parent() == g_actor))
-    {
-        sound_power *= g_actor->GwFactor(CActor::gwafNoise);
-    }
+    const bool actor_noise = g_actor && object && !is_sound_type(sound_type, SOUND_TYPE_WEAPON_SHOOTING) &&
+        (object == g_actor || object->H_Parent() == g_actor);
+    const float noise = actor_noise ? g_actor->GwFactor(CActor::gwafNoise) : 1.f;
+    if ((!plan || !SoundPerception::CallbackPower(plan, noise, sound_power)) && actor_noise)
+        sound_power *= noise;
     {
         PERF_SCOPE(npc_sound_t_callback); // the hear callback queue (CScriptEntity::sound_callback)
         m_object->sound_callback(object, sound_type, position, sound_power);
@@ -274,33 +307,18 @@ void CSoundMemoryManager::feel_sound_new(
         _mm_prefetch(reinterpret_cast<const char*>(visual.objects().data()), _MM_HINT_T0);
 #endif
 
-    update_sound_threshold();
-
     CEntityAlive* entity_alive = m_object;
-    if (!entity_alive->g_Alive())
-        return;
+    if (!plan || !entity_alive->g_Alive() || !SoundPerception::Threshold(plan, *this, sound_power))
+    {
+        m_sound_threshold = decayed_threshold();
+        if (!entity_alive->g_Alive())
+        {
+            SoundPerception::HearingChanged(*this);
+            return;
+        }
 
-    VERIFY(_valid(sound_power));
-    if (is_sound_type(sound_type, SOUND_TYPE_WEAPON))
-        sound_power *= m_weapon_factor;
-
-    VERIFY(_valid(sound_power));
-    if (is_sound_type(sound_type, SOUND_TYPE_ITEM))
-        sound_power *= m_item_factor;
-
-    VERIFY(_valid(sound_power));
-    if (is_sound_type(sound_type, SOUND_TYPE_MONSTER))
-        sound_power *= m_npc_factor;
-
-    VERIFY(_valid(sound_power));
-    if (is_sound_type(sound_type, SOUND_TYPE_ANOMALY))
-        sound_power *= m_anomaly_factor;
-
-    VERIFY(_valid(sound_power));
-    if (is_sound_type(sound_type, SOUND_TYPE_WORLD))
-        sound_power *= m_world_factor;
-
-    VERIFY(_valid(sound_power));
+        sound_power = perceived_power(sound_type, sound_power);
+    }
     if (sound_power >= m_sound_threshold)
     {
         if (is_sound_type(sound_type, SOUND_TYPE_WEAPON_SHOOTING))
@@ -310,13 +328,21 @@ void CSoundMemoryManager::feel_sound_new(
             if (_entity_alive && (self->ID() != _entity_alive->ID()) &&
                 (_entity_alive->g_Team() != entity_alive->g_Team()))
             {
+                // The hit callback and the event bus may read or change any
+                // squad. Publish all preceding writes before entering either.
+                if (SoundPerception::Enabled())
+                    SoundPerception::Flush();
                 PERF_SCOPE(npc_sound_t_hit_add);
-                m_object->memory().hit().add(_entity_alive);
+                m_object->memory().hit().add_impl(0, Fvector().set(0, 0, 1), _entity_alive, 0, plan);
             }
         }
         // A selected enemy suppresses only sounds with no source object.
-        if (object || !m_stalker || !m_stalker->memory().enemy().selected())
-            add(object, sound_type, position, sound_power);
+        // A hit callback can detach the listener from its group.
+        if (m_sounds && (object || !m_stalker || !m_stalker->memory().enemy().selected()))
+        {
+            if (!plan || !SoundPerception::StoreSound(plan, *this, object, sound_type, position, sound_power))
+                add(object, sound_type, position, sound_power);
+        }
     }
     else
     {
@@ -327,6 +353,7 @@ void CSoundMemoryManager::feel_sound_new(
     m_last_sound_time = Device.dwTimeGlobal;
     VERIFY(_valid(m_sound_threshold));
     m_sound_threshold = _max(m_sound_threshold, sound_power);
+    SoundPerception::HearingChanged(*this);
     VERIFY(_valid(m_sound_threshold));
 }
 
@@ -345,10 +372,10 @@ void CSoundMemoryManager::add(const CSoundObject& sound_object, bool check_for_e
         xr_vector<CSoundObject>::iterator I =
             std::min_element(m_sounds->begin(), m_sounds->end(), SLevelTimePredicate<CGameObject>());
         VERIFY(m_sounds->end() != I);
-        *I = sound_object;
+        SoundPerception::Replace(*m_sounds, *I, sound_object);
     }
     else
-        m_sounds->push_back(sound_object);
+        SoundPerception::Append(*m_sounds, sound_object);
 }
 
 void CSoundMemoryManager::add(const IGameObject* object, int sound_type, const Fvector& position, float sound_power)
@@ -432,6 +459,7 @@ void CSoundMemoryManager::add(const IGameObject* object, int sound_type, const F
                           ((*J).m_squad_mask.get() | m_stalker->agent_manager().member().mask(m_stalker))));
         if (!game_object)
             (*J).m_object_params.m_position = position;
+        SoundPerception::Changed(*m_sounds, *J);
     }
 }
 
@@ -450,14 +478,13 @@ void CSoundMemoryManager::update()
                 m_object ? m_object->cName().c_str() : "?");
         return;
     }
-    const auto it = std::remove_if(m_sounds->begin(), m_sounds->end(), [](const CSoundObject& object)
+    SoundPerception::EraseIf(*m_sounds, [](const CSoundObject& object)
     {
         if (!object.m_object)
             return false;
 
         return !!object.m_object->H_Parent();
     });
-    m_sounds->erase(it, m_sounds->end());
 
 #ifdef USE_SELECTED_SOUND
     xr_delete(m_selected_sound);
@@ -485,7 +512,7 @@ void CSoundMemoryManager::remove(const MemorySpace::CSoundObject* sound_object)
         return sound_object == &object;
     });
     if (I != m_sounds->end())
-        m_sounds->erase(I);
+        SoundPerception::Erase(*m_sounds, I);
 }
 
 struct CSoundObjectPredicate
@@ -524,17 +551,16 @@ void CSoundMemoryManager::remove_links(IGameObject* object)
             {
                 PERF_INC(relcase_shared_purges);
                 PERF_ADD(relcase_shared_items, m_sounds->size());
-                m_sounds->erase(std::remove_if(m_sounds->begin(), m_sounds->end(),
-                                    [batch](const MemorySpace::CSoundObject& sound_object)
-                                    {
-                                        if (!sound_object.m_object)
-                                            return false;
-                                        const u16 id = object_id(sound_object.m_object);
-                                        if (id != u16(-1))
-                                            return batch->contains_id(id);
-                                        return batch->contains(sound_object.m_object);
-                                    }),
-                    m_sounds->end());
+                SoundPerception::EraseIf(*m_sounds,
+                    [batch](const MemorySpace::CSoundObject& sound_object)
+                    {
+                        if (!sound_object.m_object)
+                            return false;
+                        const u16 id = object_id(sound_object.m_object);
+                        if (id != u16(-1))
+                            return batch->contains_id(id);
+                        return batch->contains(sound_object.m_object);
+                    });
             }
             else
                 PERF_INC(relcase_shared_skips);
@@ -544,7 +570,7 @@ void CSoundMemoryManager::remove_links(IGameObject* object)
             PERF_ADD(relcase_shared_items, m_sounds->size());
             SOUNDS::iterator I = std::find_if(m_sounds->begin(), m_sounds->end(), CSoundObjectPredicate(object));
             if (I != m_sounds->end())
-                m_sounds->erase(I);
+                SoundPerception::Erase(*m_sounds, I);
         }
     }
 
@@ -580,17 +606,16 @@ void CSoundMemoryManager::remove_links_batch(const RelcaseBatch& batch)
         {
             PERF_INC(relcase_shared_purges);
             PERF_ADD(relcase_shared_items, m_sounds->size());
-            m_sounds->erase(std::remove_if(m_sounds->begin(), m_sounds->end(),
-                                [&batch](const MemorySpace::CSoundObject& sound_object)
-                                {
-                                    if (!sound_object.m_object)
-                                        return false;
-                                    const u16 id = object_id(sound_object.m_object);
-                                    if (id != u16(-1))
-                                        return batch.contains_id(id);
-                                    return batch.contains(sound_object.m_object);
-                                }),
-                m_sounds->end());
+            SoundPerception::EraseIf(*m_sounds,
+                [&batch](const MemorySpace::CSoundObject& sound_object)
+                {
+                    if (!sound_object.m_object)
+                        return false;
+                    const u16 id = object_id(sound_object.m_object);
+                    if (id != u16(-1))
+                        return batch.contains_id(id);
+                    return batch.contains(sound_object.m_object);
+                });
         }
         else
             PERF_INC(relcase_shared_skips);

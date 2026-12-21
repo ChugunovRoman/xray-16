@@ -2382,6 +2382,9 @@
     <ClInclude Include="sound_memory_manager.h">
       <Filter>AI\AComponents\MemoryManager\raw_data_managers\SoundMemoryManager</Filter>
     </ClInclude>
+    <ClInclude Include="sound_perception.h">
+      <Filter>AI\AComponents\MemoryManager\raw_data_managers\SoundMemoryManager</Filter>
+    </ClInclude>
     <ClInclude Include="sound_memory_manager_inline.h">
       <Filter>AI\AComponents\MemoryManager\raw_data_managers\SoundMemoryManager</Filter>
     </ClInclude>
@@ -6525,6 +6528,9 @@
       <Filter>AI\AComponents\MemoryManager\raw_data_managers\HitMemoryManager</Filter>
     </ClCompile>
     <ClCompile Include="sound_memory_manager.cpp">
+      <Filter>AI\AComponents\MemoryManager\raw_data_managers\SoundMemoryManager</Filter>
+    </ClCompile>
+    <ClCompile Include="sound_perception.cpp">
       <Filter>AI\AComponents\MemoryManager\raw_data_managers\SoundMemoryManager</Filter>
     </ClCompile>
     <ClCompile Include="visual_memory_manager.cpp">

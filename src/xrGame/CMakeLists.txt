@@ -1317,6 +1317,8 @@ target_sources(xrGame PRIVATE
     sound_collection_storage.h
     sound_collection_storage_inline.h
     sound_memory_manager.cpp
+    sound_perception.cpp
+    sound_perception.h
     sound_memory_manager.h
     sound_memory_manager_inline.h
     sound_player.cpp

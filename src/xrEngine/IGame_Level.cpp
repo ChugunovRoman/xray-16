@@ -658,30 +658,11 @@ void IGame_Level::SoundEvent_Dispatch()
     // 22-game-thread.md, step 2: the game may drop delegates here (cap, dedupe)
     SoundEvent_Filter(snd_Events);
 
-    u32 delivered = 0;
-    const auto dispatch_one = [&delivered](const _esound_delegate& D)
-    {
-        VERIFY(D.dest && D.source);
-        // Feedback read once (29-game-thread-next.md). Another thread may stop the sound between the check and the
-        // use (ref_sound::stop, the physics step: i_stop clears feedback under m_emitters_lock); the emitter object
-        // itself lives until CSoundRender_Core::update on main.
-        CSound_emitter* const feedback = D.source->feedback;
-        if (!feedback)
-            return;
-        ZoneScopedN("feel_sound_new");
-        ++delivered;
-        D.dest->feel_sound_new(D.source->g_object, D.source->g_type, D.source->g_userdata,
-            feedback->is_2D() ? Device.vCameraPosition : feedback->get_params()->position, D.power);
-    };
-
-    // Single-threaded only: feel_sound_new -> CScriptEntity::sound_callback mutates m_saved_sounds and reads
-    // luabind::object (Lua is not thread-safe). Parallel dispatch via TaskScheduler caused heap corruption.
-    while (!snd_Events.empty())
-    {
-        const _esound_delegate D = std::move(snd_Events.back());
-        snd_Events.pop_back();
-        dispatch_one(D);
-    }
+    // A prepared game-side batch can have consumed the queue already.
+    if (snd_Events.empty())
+        return;
+    const auto delivered = Feel::detail::DispatchSounds(snd_Events, Device.vCameraPosition,
+        [](const auto&) {});
     PERF_ADD(npc_sound_delivered, delivered); // the feel_sound_new calls of the frame (after SoundEvent_Filter)
     (void)delivered; // without XR_PERF_METRICS
 }

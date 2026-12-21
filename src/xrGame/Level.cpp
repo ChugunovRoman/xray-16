@@ -12,6 +12,8 @@
 #include "xrEngine/EngineThreading.h"
 #include "ParticlesObject.h"
 #include "Level.h"
+#include "sound_perception.h"
+#include "xrEngine/Feel_Sound.h"
 #include "MutantEvolution.h"
 #include "CommandMode.h"
 #include "level_preview_model.h"
@@ -124,6 +126,7 @@ struct SoundFrame final : pureFrame
             const bool busy = !task->IsFinished();
             if (busy)
                 TaskScheduler->Wait(*task);
+            std::atomic_thread_fence(std::memory_order_acquire);
             task = nullptr;
             if (trace)
             {
@@ -139,12 +142,13 @@ struct SoundFrame final : pureFrame
                 }
             }
         }
+        SoundPerception::Drain();
     }
 };
 SoundFrame s_sound_frame;
 bool SoundJobsEnabled()
 {
-    static const bool enabled = strstr(Core.Params, "-sound_job_order") != nullptr;
+    static const bool enabled = strstr(Core.Params, "-sound_job_order") || SoundPerception::Enabled();
     return enabled;
 }
 } // namespace
@@ -224,6 +228,7 @@ CLevel::~CLevel()
     Device.PostSchedulerVisionBatch = nullptr;
     // Early kick: nothing may still compute this level's models (normally joined in the frame of the kick already)
     BonesPrepassEarlyKickJoin();
+    SoundPerception::Reset();
     if (SoundJobsEnabled())
         Device.seqFrame.Remove(&s_sound_frame);
     Device.BonesPrepassCallback = nullptr;
@@ -2812,12 +2817,254 @@ bool SoundDispatchLess(const SoundDispatchOrder& a, const SoundDispatchOrder& b)
     return a.index < b.index;
 }
 
-// The worker sees only opaque listener keys and original indices. Phase A can still change
-// the queue, so the game thread checks each surviving key before reusing the permutation.
+// Object and listener addresses below are opaque identities. Only the owner
+// reads the actor hierarchy, source feedback, positions and callback slots.
+using Delegates = xr_vector<IGame_Level::_esound_delegate>;
+bool SoundDispatchKeepsAll(const IGame_Level::_esound_delegate& entry);
+
+struct FilterRun
+{
+    SoundDispatchRun run;
+    u32 serial, limit;
+    u8 kind;
+};
+
+struct FilterRow
+{
+    const Feel::Sound* dest;
+    const IGameObject* object;
+    float power, distance;
+    bool nearActor;
+};
+
+struct FilterSettings
+{
+    float nearDistance, actorRange2, otherDistance;
+    u32 combat, other, perListener;
+
+    static FilterSettings Read()
+    {
+        return {npc_perf_sound_dispatch_near_dist, _sqr(npc_perf_sound_dispatch_actor_dist),
+            npc_sound_noncombat_dist, u32(npc_perf_sound_dispatch_max_combat), u32(npc_perf_sound_dispatch_max),
+            npc_sound_noncombat_per_listener > 0 ? u32(npc_sound_noncombat_per_listener) : 0};
+    }
+};
+
+struct SoundFilter
+{
+    FilterSettings settings{};
+    xr_vector<FilterRun> runs;
+    xr_vector<FilterRow> rows;
+    xr_vector<u32> kept, exemptions;
+    xr_vector<u8> classes, dropped;
+    xr_vector<SoundDispatchCandidate> candidates;
+    xr_vector<SoundDispatchCopy> copies;
+    xr_vector<SoundDispatchRun> bySource;
+    u32 capped, deduped, noncombat, limited;
+    bool usable;
+
+    static u8 Kind(const IGameObject* actor, const IGameObject* source, int type)
+    {
+        if (actor && source)
+        {
+            if (source == actor || source->H_Root() == actor)
+                return SoundDispatchActor;
+            auto* explosive = smart_cast<CExplosive*>(const_cast<IGameObject*>(source));
+            if (explosive && explosive->Initiator() == actor->ID())
+                return SoundDispatchActor;
+        }
+        return SoundDispatchIsCombat(type) ? SoundDispatchCombat : SoundDispatchOther;
+    }
+
+    bool Near(const FilterRun& r, const IGameObject* actor, const IGameObject* listener, float distance) const
+    {
+        return actor && r.kind != SoundDispatchActor && r.run.end - r.run.begin > r.limit &&
+            distance > settings.nearDistance &&
+            listener->Position().distance_to_sqr(actor->Position()) <= settings.actorRange2;
+    }
+
+    void Capture(const Delegates& events, const IGameObject* actor)
+    {
+        settings = FilterSettings::Read();
+        usable = true;
+        runs.clear();
+        rows.resize(events.size());
+        for (u32 begin = 0; begin < events.size();)
+        {
+            u32 end = begin + 1;
+            while (end < events.size() && events[end].event == events[begin].event)
+                ++end;
+            const auto& sound = events[begin].source;
+            const auto* source = sound->feedback ? sound->g_object : nullptr;
+            const u8 kind = Kind(actor, source, sound->g_type);
+            const u32 limit = kind == SoundDispatchCombat ? settings.combat : settings.other;
+            runs.push_back({{begin, end, source, sound->g_type}, events[begin].event, limit, kind});
+            for (u32 i = begin; i < end; ++i)
+            {
+                const auto& e = events[i];
+                usable &= e.dest && e.dest_object;
+                rows[i] = {e.dest, e.dest_object, e.power, e.dist,
+                    e.dest_object && Near(runs.back(), actor, e.dest_object, e.dist)};
+            }
+            begin = end;
+        }
+    }
+
+    bool Valid(const Delegates& events, const IGameObject* actor) const
+    {
+        const auto live = FilterSettings::Read();
+        if (!usable || events.size() != rows.size() || settings.nearDistance != live.nearDistance ||
+            settings.actorRange2 != live.actorRange2 || settings.otherDistance != live.otherDistance ||
+            settings.combat != live.combat || settings.other != live.other || settings.perListener != live.perListener)
+            return false;
+        for (const auto& r : runs)
+        {
+            const auto& sound = events[r.run.begin].source;
+            const auto* source = sound->feedback ? sound->g_object : nullptr;
+            if (source != r.run.source || sound->g_type != r.run.type || r.kind != Kind(actor, source, sound->g_type))
+                return false;
+            for (u32 i = r.run.begin; i < r.run.end; ++i)
+            {
+                const auto& e = events[i];
+                const auto& row = rows[i];
+                if (e.dest != row.dest || e.dest_object != row.object || e.event != r.serial ||
+                    e.power != row.power || e.dist != row.distance ||
+                    row.nearActor != Near(r, actor, e.dest_object, e.dist))
+                    return false;
+            }
+        }
+        // Querying an eSound slot can create it. Only check the exemptions
+        // actually needed for these cuts and never access Lua on a worker.
+        for (u32 index : exemptions)
+            if (SoundDispatchKeepsAll(events[index]))
+                return false;
+        return true;
+    }
+
+    void Compute(const xr_vector<SoundDispatchOrder>& order)
+    {
+        ZoneScopedN("SoundJob/filter");
+        dropped.assign(rows.size(), 0);
+        classes.resize(rows.size());
+        kept.clear();
+        exemptions.clear();
+        bySource.clear();
+        capped = deduped = noncombat = limited = 0;
+        if (!usable)
+            return;
+        const auto louder = [](const SoundDispatchCandidate& a, const SoundDispatchCandidate& b)
+        {
+            return a.power > b.power;
+        };
+        for (const auto& r : runs)
+        {
+            const auto& run = r.run;
+            bySource.push_back(run);
+            std::fill(classes.begin() + run.begin, classes.begin() + run.end, r.kind);
+            if (r.kind == SoundDispatchActor || run.end - run.begin <= r.limit)
+                continue;
+            candidates.clear();
+            for (u32 i = run.begin; i < run.end; ++i)
+            {
+                const auto& e = rows[i];
+                if (r.kind == SoundDispatchOther ? (e.distance <= settings.otherDistance) :
+                    (e.distance <= settings.nearDistance || e.nearActor))
+                    continue;
+                candidates.push_back({e.power, i});
+            }
+            if (candidates.size() <= r.limit)
+                continue;
+            std::nth_element(candidates.begin(), candidates.begin() + r.limit, candidates.end(), louder);
+            for (auto it = candidates.begin() + r.limit; it != candidates.end(); ++it)
+            {
+                const u32 i = it->index;
+                exemptions.push_back(i);
+                dropped[i] = 1;
+                ++capped;
+                if (r.kind == SoundDispatchOther && (rows[i].distance <= settings.nearDistance || rows[i].nearActor))
+                    ++noncombat;
+            }
+        }
+
+        std::sort(bySource.begin(), bySource.end(), [](const auto& a, const auto& b)
+        {
+            if (a.source != b.source)
+                return std::less<const IGameObject*>()(a.source, b.source);
+            return a.type < b.type;
+        });
+        for (size_t first = 0; first < bySource.size();)
+        {
+            size_t last = first + 1;
+            while (last < bySource.size() && bySource[first].source == bySource[last].source &&
+                bySource[first].type == bySource[last].type)
+                ++last;
+            if (last > first + 1 && bySource[first].source)
+            {
+                copies.clear();
+                for (size_t r = first; r < last; ++r)
+                    for (u32 i = bySource[r].begin; i < bySource[r].end; ++i)
+                        if (!dropped[i])
+                            copies.push_back({rows[i].dest, rows[i].power, i});
+                std::sort(copies.begin(), copies.end(), [](const auto& a, const auto& b)
+                {
+                    if (a.dest != b.dest)
+                        return std::less<const Feel::Sound*>()(a.dest, b.dest);
+                    if (a.power != b.power)
+                        return a.power > b.power;
+                    return a.index > b.index;
+                });
+                for (size_t i = 1; i < copies.size(); ++i)
+                    if (copies[i].dest == copies[i - 1].dest)
+                    {
+                        dropped[copies[i].index] = 1;
+                        ++deduped;
+                    }
+            }
+            first = last;
+        }
+
+        for (size_t first = 0; first < order.size();)
+        {
+            size_t last = first + 1;
+            while (last < order.size() && order[first].dest == order[last].dest)
+                ++last;
+            if (settings.perListener)
+            {
+                candidates.clear();
+                for (size_t k = first; k < last; ++k)
+                {
+                    const u32 i = order[k].index;
+                    if (!dropped[i] && classes[i] == SoundDispatchOther)
+                        candidates.push_back({rows[i].power, i});
+                }
+                if (candidates.size() > settings.perListener)
+                {
+                    exemptions.push_back(order[first].index);
+                    auto cut = candidates.begin() + settings.perListener;
+                    std::nth_element(candidates.begin(), cut, candidates.end(), louder);
+                    for (auto it = cut; it != candidates.end(); ++it)
+                    {
+                        dropped[it->index] = 1;
+                        ++limited;
+                    }
+                }
+            }
+            for (size_t k = first; k < last; ++k)
+                if (!dropped[order[k].index])
+                    kept.push_back(order[k].index);
+            first = last;
+        }
+    }
+};
+
+// The worker sees opaque identity keys and immutable filter rows.
+
 struct SoundJob
 {
     xr_vector<SoundDispatchOrder> order;
     xr_vector<const Feel::Sound*> keys;
+    SoundFilter filter;
+    bool squads = false;
     std::atomic<bool> ready{false};
     u32 frame = u32(-1);
     bool remote = false;
@@ -2850,7 +3097,9 @@ void SoundFrame::OnFrame()
     static const bool decay = strstr(Core.Params, "-sound_job_decay") != nullptr;
     job.stats = stats;
     job.verify = check;
-    job.decay = arm ? arm == 3 : decay;
+    // With squads, the third arm measures the whole group pipeline. Keep
+    // the separate decay experiment out of all three arms of this comparison.
+    job.decay = arm ? (arm == 3 && !SoundPerception::Enabled()) : decay;
     const u64 start = job.stats ? xray::perf::Ticks() : 0;
     job.frame = Device.dwFrame;
     job.ready.store(false, std::memory_order_relaxed);
@@ -2860,7 +3109,16 @@ void SoundFrame::OnFrame()
         job.keys.push_back(event.dest);
     if (job.decay)
         SoundDecay::Capture(Device.dwTimeGlobal);
-    task = &TaskScheduler->AddTask([]
+    // Optional paired trial: stock, fully buffered squads, direct first
+    // write. Keep the existing order-only arm in ordinary sound trials.
+    static const bool compareWrites = strstr(Core.Params, "-sound_single_cycle") != nullptr;
+    job.squads = SoundPerception::Enabled() && (arm != 2 || compareWrites);
+    if (job.squads)
+    {
+        job.filter.Capture(events, g_pGameLevel->CurrentEntity());
+        SoundPerception::Start(arm != 2);
+    }
+    task = &TaskScheduler->AddTask([](Task& parent)
     {
         ZoneScopedN("SoundJob/prepare");
         auto& job = s_sound_job;
@@ -2873,6 +3131,11 @@ void SoundFrame::OnFrame()
         std::sort(job.order.begin(), job.order.end(), SoundDispatchLess);
         if (job.decay)
             SoundDecay::Compute();
+        if (job.squads)
+        {
+            job.filter.Compute(job.order);
+            SoundPerception::Prepare(parent, job.filter.kept);
+        }
         if (job.stats)
         {
             job.remote = TaskManager::GetCurrentWorkerID() != 0; // main is registered first
@@ -2919,14 +3182,66 @@ bool SoundDispatchKeepsAll(const IGame_Level::_esound_delegate& entry)
 //   SoundEvent_Dispatch takes them from the back, so each listener still gets its sounds in the order it got them
 //   before; only the order between listeners changes (and with it the order of the NPCs in the hear callback queue
 //   of the next frame).
-void CLevel::SoundEvent_Filter(xr_vector<_esound_delegate>& events)
+namespace
 {
-    if (events.empty())
-        return;
-    ZoneScoped;
+bool FilterQueue(Delegates& events, const IGameObject* actor)
+{
+    using _esound_delegate = IGame_Level::_esound_delegate;
     PERF_SCOPE(npc_sound_filter);
-
-    const IGameObject* actor = CurrentEntity();
+    auto& job = s_sound_job;
+    const bool submitted = SoundJobsEnabled() && job.frame == Device.dwFrame;
+    const bool ready = submitted && job.ready.load(std::memory_order_acquire);
+    const bool full = submitted && job.squads;
+    const auto& prepared = job.filter;
+    bool use = full && ready && prepared.Valid(events, actor);
+    if (full && job.stats)
+    {
+        static struct { u32 frames, ready, accepted, checked, bypassed; u64 work, capture; } summary{};
+        ++summary.frames;
+        summary.ready += ready;
+        summary.accepted += use;
+        summary.checked += use && job.verify;
+        summary.bypassed += use && !job.verify;
+        summary.work += ready ? job.work : 0;
+        summary.capture += job.submit;
+        if (summary.frames == 32)
+        {
+            Msg("* [sound_filter_batch] frames=%u ready=%u accepted=%u checked=%u bypassed=%u "
+                "capture_ms=%.4f work_ms=%.4f", summary.frames, summary.ready, summary.accepted,
+                summary.checked, summary.bypassed, xray::perf::TicksToMilliseconds(summary.capture),
+                xray::perf::TicksToMilliseconds(summary.work));
+            summary = {};
+        }
+    }
+    const u32 count = u32(events.size());
+    if (use && !job.verify)
+    {
+        u32 kept[SoundDispatchClassCount] = {};
+        const bool map = SoundPerception::BeginDelivery(count);
+        auto& out = s_sound_dispatch_grouped;
+        out.clear();
+        out.reserve(prepared.kept.size());
+        for (u32 index : prepared.kept)
+        {
+            if (map)
+                SoundPerception::MapDelivery(u32(out.size()), index);
+            ++kept[prepared.classes[index]];
+            out.push_back(std::move(events[index]));
+        }
+        events.swap(out);
+        out.clear();
+        u32 used = 0, missed = 0;
+        SoundDecay::Use(job.decay, false, false, used, missed);
+        PERF_ADD(npc_sound_capped, prepared.capped);
+        PERF_ADD(npc_sound_deduped, prepared.deduped);
+        PERF_ADD(npc_sound_noncombat_cut, prepared.noncombat);
+        PERF_ADD(npc_sound_listener_capped, prepared.limited);
+        PERF_ADD(npc_sound_kept_combat, kept[SoundDispatchCombat]);
+        PERF_ADD(npc_sound_kept_other, kept[SoundDispatchOther]);
+        PERF_ADD(npc_sound_kept_actor, kept[SoundDispatchActor]);
+        (void)kept;
+        return map;
+    }
     const float near_dist = npc_perf_sound_dispatch_near_dist;
     const float actor_dist_sqr = _sqr(npc_perf_sound_dispatch_actor_dist);
     // G3 tunables, read once: the console runs on main while this runs on the game logic thread
@@ -2940,7 +3255,6 @@ void CLevel::SoundEvent_Filter(xr_vector<_esound_delegate>& events)
     // The runs of the sound events: SoundEvent_Register queues the listeners of one event back to back
     xr_vector<SoundDispatchRun>& runs = s_sound_dispatch_runs;
     runs.clear();
-    const u32 count = static_cast<u32>(events.size());
     for (u32 begin = 0; begin < count;)
     {
         u32 end = begin + 1;
@@ -3064,9 +3378,6 @@ void CLevel::SoundEvent_Filter(xr_vector<_esound_delegate>& events)
 
     // G3: the kept delegates in the listener order (by listener, then by the original index)
     xr_vector<SoundDispatchOrder>& order = s_sound_dispatch_order;
-    auto& job = s_sound_job;
-    const bool submitted = SoundJobsEnabled() && job.frame == Device.dwFrame;
-    const bool ready = submitted && job.ready.load(std::memory_order_acquire);
     const bool timed = submitted && job.stats;
     const u64 start = timed ? xray::perf::Ticks() : 0;
     // A cap or dedupe only removes entries. Removing them from a total order gives
@@ -3191,11 +3502,36 @@ void CLevel::SoundEvent_Filter(xr_vector<_esound_delegate>& events)
     xr_vector<_esound_delegate>& out = s_sound_dispatch_grouped;
     out.clear();
     out.reserve(order.size());
+    if (use)
+    {
+        size_t k = 0;
+        for (const auto& entry : order)
+        {
+            if (!events[entry.index].dest)
+                continue;
+            if (k >= prepared.kept.size() || prepared.kept[k] != entry.index ||
+                prepared.classes[entry.index] != classes[entry.index])
+            {
+                use = false;
+                break;
+            }
+            ++k;
+        }
+        if (!use || k != prepared.kept.size() || capped != prepared.capped || deduped != prepared.deduped ||
+            listener_capped != prepared.limited || noncombat_cut != prepared.noncombat)
+        {
+            Msg("! [sound_job] filter mismatch frame=%u errors=1", Device.dwFrame);
+            use = false;
+        }
+    }
+    const bool map = use && SoundPerception::BeginDelivery(count);
     for (const SoundDispatchOrder& entry : order)
     {
         _esound_delegate& delegate = events[entry.index];
         if (!delegate.dest)
             continue; // dropped by the per-listener cap
+        if (map)
+            SoundPerception::MapDelivery(static_cast<u32>(out.size()), entry.index);
         ++kept[classes[entry.index]];
         out.push_back(std::move(delegate));
     }
@@ -3214,6 +3550,34 @@ void CLevel::SoundEvent_Filter(xr_vector<_esound_delegate>& events)
     (void)noncombat_cut;
     (void)listener_capped;
     (void)kept;
+    return map;
+}
+} // namespace
+
+void CLevel::SoundEvent_Filter(xr_vector<_esound_delegate>& events)
+{
+    if (events.empty())
+        return;
+    bool prepared;
+    {
+        ZoneScoped;
+        prepared = FilterQueue(events, CurrentEntity());
+    }
+    if (!prepared)
+        return;
+
+    // The shared pop loop owns the queue until empty. In particular, never
+    // reorder callbacks by squad. Publish writes before each visible boundary.
+    struct DeliveryScope
+    {
+        ~DeliveryScope() { SoundPerception::EndDelivery(); }
+    } delivery;
+    const u32 delivered = Feel::detail::DispatchSounds(events, Device.vCameraPosition,
+        [](const auto& entry) {
+            SoundPerception::BeforeDelivery(entry.dest, !!entry.source->g_userdata);
+        });
+    PERF_ADD(npc_sound_delivered, delivered);
+    (void)delivered;
 }
 
 int psLUA_GCSTEP = 100; // 10

@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "sound_perception.h"
 #include <algorithm>
 #include <tracy/Tracy.hpp>
 #include "xrCommon/xr_unordered_map.h"
@@ -907,7 +908,12 @@ IC void CAgentEnemyManager::setup_mask(
     if (I != objects.end())
     {
         MemorySpace::note_candidate_write();
-        (*I).m_squad_mask.assign((*I).m_squad_mask.get() | enemy.m_distribute_mask.get());
+        const auto mask = I->m_squad_mask.get() | enemy.m_distribute_mask.get();
+        if (I->m_squad_mask.get() != mask)
+        {
+            I->m_squad_mask.assign(mask);
+            SoundPerception::Changed(objects, *I);
+        }
     }
 }
 

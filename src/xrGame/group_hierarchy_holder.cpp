@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "sound_perception.h"
 #include "group_hierarchy_holder.h"
 #include "squad_hierarchy_holder.h"
 #include "Entity.h"
@@ -143,6 +144,7 @@ CGroupHierarchyHolder::~CGroupHierarchyHolder()
     VERIFY(!m_agent_manager);
 
     // The group owns the senses buffers for its whole life - see unregister_in_agent_manager.
+    SoundPerception::Forget(m_visible_objects, m_sound_objects, m_hit_objects);
     xr_delete(m_visible_objects);
     xr_delete(m_sound_objects);
     xr_delete(m_hit_objects);
@@ -258,6 +260,7 @@ void CGroupHierarchyHolder::register_in_group_senses(CEntity* member)
     if (monster)
     {
         monster->memory().visual().set_squad_objects(&visible_objects());
+        SoundPerception::Invalidate(monster->memory().sound());
         monster->memory().sound().set_squad_objects(&sound_objects());
         monster->memory().hit().set_squad_objects(&hit_objects());
     }
@@ -308,6 +311,8 @@ void CGroupHierarchyHolder::unregister_in_agent_manager(CEntity* member)
     if (get_agent_manager())
     {
         agent_manager().member().remove(member);
+        // Erasing an order shifts the masks of the remaining listeners.
+        SoundPerception::RosterChanged(m_sound_objects);
         if (agent_manager().member().members().empty())
             xr_delete(m_agent_manager);
     }
@@ -321,6 +326,7 @@ void CGroupHierarchyHolder::unregister_in_agent_manager(CEntity* member)
     // a group per ALife squad and smart is left behind as squads move between smarts (Entity.cpp).
     if (m_members.empty())
     {
+        SoundPerception::Forget(m_visible_objects, m_sound_objects, m_hit_objects);
         if (m_visible_objects)
             VISIBLE_OBJECTS().swap(*m_visible_objects);
         if (m_sound_objects)
@@ -336,6 +342,7 @@ void CGroupHierarchyHolder::unregister_in_group_senses(CEntity* member)
     if (monster)
     {
         monster->memory().visual().set_squad_objects(0);
+        SoundPerception::Invalidate(monster->memory().sound());
         monster->memory().sound().set_squad_objects(0);
         monster->memory().hit().set_squad_objects(0);
     }

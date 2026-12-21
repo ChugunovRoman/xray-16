@@ -9,6 +9,7 @@
 #include "pch_script.h"
 #include "addon_object_events.h"
 #include "hit_memory_manager.h"
+#include "sound_perception.h"
 #include "memory_space_impl.h"
 #include "CustomMonster.h"
 #include "xrAICore/Navigation/ai_object_location.h"
@@ -95,6 +96,12 @@ void CHitMemoryManager::reload(LPCSTR section)
 
 void CHitMemoryManager::add(float amount, const Fvector& vLocalDir, const IGameObject* who, s16 element)
 {
+    add_impl(amount, vLocalDir, who, element, nullptr);
+}
+
+void CHitMemoryManager::add_impl(float amount, const Fvector& vLocalDir, const IGameObject* who, s16 element,
+    const SoundPerception::Plan* plan)
+{
 #ifndef MASTER_GOLD
     if (who && smart_cast<CActor const*>(who) && psAI_Flags.test(aiIgnoreActor))
         return;
@@ -140,6 +147,10 @@ void CHitMemoryManager::add(float amount, const Fvector& vLocalDir, const IGameO
     if (!entity_alive || (m_object->tfGetRelationType(entity_alive) == ALife::eRelationTypeFriend))
         return;
 
+    // Validate the hit placement after Lua and the event bus, never before them.
+    if (!m_hits || (plan && SoundPerception::StoreHit(plan, *this, entity_alive)))
+        return;
+
     MemorySpace::note_candidate_write();
     HITS::iterator J = std::find(m_hits->begin(), m_hits->end(), object_id(who));
     if (m_hits->end() == J)
@@ -161,10 +172,10 @@ void CHitMemoryManager::add(float amount, const Fvector& vLocalDir, const IGameO
         {
             HITS::iterator I = std::min_element(m_hits->begin(), m_hits->end(), SLevelTimePredicate<CEntityAlive>());
             VERIFY(m_hits->end() != I);
-            *I = hit_object;
+            SoundPerception::Replace(*m_hits, *I, hit_object);
         }
         else
-            m_hits->push_back(hit_object);
+            SoundPerception::Append(*m_hits, hit_object);
     }
     else
     {
@@ -172,6 +183,7 @@ void CHitMemoryManager::add(float amount, const Fvector& vLocalDir, const IGameO
             (!m_stalker ? (*J).m_squad_mask.get() :
                           ((*J).m_squad_mask.get() | m_stalker->agent_manager().member().mask(m_stalker))));
         (*J).m_amount = _max(amount, (*J).m_amount);
+        SoundPerception::Changed(*m_hits, *J);
     }
 }
 
@@ -199,15 +211,15 @@ void CHitMemoryManager::add(const CHitObject& _hit_object)
         {
             HITS::iterator I = std::min_element(m_hits->begin(), m_hits->end(), SLevelTimePredicate<CEntityAlive>());
             VERIFY(m_hits->end() != I);
-            *I = hit_object;
+            SoundPerception::Replace(*m_hits, *I, hit_object);
         }
         else
-            m_hits->push_back(hit_object);
+            SoundPerception::Append(*m_hits, hit_object);
     }
     else
     {
         hit_object.m_squad_mask.assign(hit_object.m_squad_mask.get() | (*J).m_squad_mask.get());
-        *J = hit_object;
+        SoundPerception::Replace(*m_hits, *J, hit_object);
     }
 }
 
@@ -226,12 +238,11 @@ void CHitMemoryManager::update()
                 m_object ? m_object->cName().c_str() : "?");
         return;
     }
-    const auto it = std::remove_if(m_hits->begin(), m_hits->end(), [](const CHitObject& object)
+    SoundPerception::EraseIf(*m_hits, [](const CHitObject& object)
     {
         VERIFY(object.m_object);
         return !object.m_object || !!object.m_object->getDestroy() || object.m_object->H_Parent();
     });
-    m_hits->erase(it, m_hits->end());
 
 #ifdef USE_SELECTED_HIT
     xr_delete(m_selected_hit);
@@ -268,7 +279,7 @@ void CHitMemoryManager::remove(const MemorySpace::CHitObject* hit_object)
         return hit_object == &object;
     });
     if (I != m_hits->end())
-        m_hits->erase(I);
+        SoundPerception::Erase(*m_hits, I);
 }
 
 void CHitMemoryManager::remove_links(IGameObject* object)
@@ -294,17 +305,16 @@ void CHitMemoryManager::remove_links(IGameObject* object)
             {
                 PERF_INC(relcase_shared_purges);
                 PERF_ADD(relcase_shared_items, m_hits->size());
-                m_hits->erase(std::remove_if(m_hits->begin(), m_hits->end(),
-                                  [batch](const MemorySpace::CHitObject& hit_object)
-                                  {
-                                      if (!hit_object.m_object)
-                                          return false;
-                                      const u16 id = object_id(hit_object.m_object);
-                                      if (id != u16(-1))
-                                          return batch->contains_id(id);
-                                      return batch->contains(hit_object.m_object);
-                                  }),
-                    m_hits->end());
+                SoundPerception::EraseIf(*m_hits,
+                    [batch](const MemorySpace::CHitObject& hit_object)
+                    {
+                        if (!hit_object.m_object)
+                            return false;
+                        const u16 id = object_id(hit_object.m_object);
+                        if (id != u16(-1))
+                            return batch->contains_id(id);
+                        return batch->contains(hit_object.m_object);
+                    });
             }
             else
                 PERF_INC(relcase_shared_skips);
@@ -314,7 +324,7 @@ void CHitMemoryManager::remove_links(IGameObject* object)
             PERF_ADD(relcase_shared_items, m_hits->size());
             HITS::iterator I = std::find_if(m_hits->begin(), m_hits->end(), CHitObjectPredicate(object));
             if (I != m_hits->end())
-                m_hits->erase(I);
+                SoundPerception::Erase(*m_hits, I);
         }
     }
 
@@ -355,17 +365,16 @@ void CHitMemoryManager::remove_links_batch(const RelcaseBatch& batch)
         {
             PERF_INC(relcase_shared_purges);
             PERF_ADD(relcase_shared_items, m_hits->size());
-            m_hits->erase(std::remove_if(m_hits->begin(), m_hits->end(),
-                              [&batch](const MemorySpace::CHitObject& hit_object)
-                              {
-                                  if (!hit_object.m_object)
-                                      return false;
-                                  const u16 id = object_id(hit_object.m_object);
-                                  if (id != u16(-1))
-                                      return batch.contains_id(id);
-                                  return batch.contains(hit_object.m_object);
-                              }),
-                m_hits->end());
+            SoundPerception::EraseIf(*m_hits,
+                [&batch](const MemorySpace::CHitObject& hit_object)
+                {
+                    if (!hit_object.m_object)
+                        return false;
+                    const u16 id = object_id(hit_object.m_object);
+                    if (id != u16(-1))
+                        return batch.contains_id(id);
+                    return batch.contains(hit_object.m_object);
+                });
         }
         else
             PERF_INC(relcase_shared_skips);

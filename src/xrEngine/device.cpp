@@ -530,6 +530,8 @@ void CRenderDevice::ProcessFrame()
 #if XR_PERF_METRICS
     // frame/total: from here to the fps-limit sleep (reset() below), i.e. the whole frame/* breakdown.
     std::optional<xray::perf::ScopedTime> perf_frame_total(std::in_place, xray::perf::Metric::frame_total);
+    static const bool traceSoundFrames = strstr(Core.Params, "-sound_job_cycle") != nullptr;
+    const u64 soundFrameStart = traceSoundFrames ? xray::perf::Ticks() : 0;
 #endif
 
     {
@@ -770,7 +772,16 @@ void CRenderDevice::ProcessFrame()
         updateDelta = 1000 / ps_fps_limit_in_menu;
 
 #if XR_PERF_METRICS
+    // Same boundaries as frame/total, including the early snapshot and
+    // filter submission. The frame number advances inside FrameMove.
+    const u64 soundFrameEnd = traceSoundFrames ? xray::perf::Ticks() : 0;
     perf_frame_total.reset();
+    if (traceSoundFrames && g_pGameLevel && g_pGameLevel->bReady && !Paused())
+    {
+        if (const u32 arm = XRay::Engine::SoundTrial(dwFrame))
+            Msg("* [sound_frame] frame=%u arm=%u ms=%.4f", dwFrame, arm,
+                xray::perf::TicksToMilliseconds(soundFrameEnd - soundFrameStart));
+    }
 #endif
     // 50z5-extra-diagnostics.md: vsync, the window mode, the monitor, the frame budget of the limiter and its sleep of
     // this frame (the [frame] pace line)

@@ -1147,6 +1147,7 @@
     <ClInclude Include="sound_collection_storage.h" />
     <ClInclude Include="sound_collection_storage_inline.h" />
     <ClInclude Include="sound_memory_manager.h" />
+    <ClInclude Include="sound_perception.h" />
     <ClInclude Include="sound_memory_manager_inline.h" />
     <ClInclude Include="sound_player.h" />
     <ClInclude Include="sound_player_inline.h" />
@@ -2981,6 +2982,10 @@
     </ClCompile>
     <ClCompile Include="sound_collection_storage.cpp" />
     <ClCompile Include="sound_memory_manager.cpp">
+      <PrecompiledHeaderFile>pch_script.h</PrecompiledHeaderFile>
+      <PrecompiledHeaderOutputFile>$(IntDir)$(ProjectName)_script.pch</PrecompiledHeaderOutputFile>
+    </ClCompile>
+    <ClCompile Include="sound_perception.cpp">
       <PrecompiledHeaderFile>pch_script.h</PrecompiledHeaderFile>
       <PrecompiledHeaderOutputFile>$(IntDir)$(ProjectName)_script.pch</PrecompiledHeaderOutputFile>
     </ClCompile>

@@ -23,8 +23,11 @@ class CEntityAlive;
 class CCustomMonster;
 class CAI_Stalker;
 
+namespace SoundPerception { struct Access; struct Plan; }
+
 class CHitMemoryManager
 {
+    friend struct SoundPerception::Access;
 public:
     typedef MemorySpace::CHitObject CHitObject;
     typedef xr_vector<CHitObject> HITS;
@@ -88,6 +91,9 @@ public:
     void on_requested_spawn(IGameObject* object);
 
 private:
+    friend class CSoundMemoryManager;
+    void add_impl(float amount, const Fvector& direction, const IGameObject* who, s16 element,
+        const SoundPerception::Plan* plan);
     void clear_delayed_objects();
 };
 

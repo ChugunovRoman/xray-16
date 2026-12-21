@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "sound_perception.h"
 #include <tracy/Tracy.hpp>
 #include "memory_manager.h"
 #include "visual_memory_manager.h"
@@ -875,6 +876,8 @@ void CMemoryManager::update(float time_delta)
         PERF_SCOPE(ai_mem_danger);
         danger().update();
     }
+    if (m_stalker && SoundPerception::Enabled())
+        SoundPerception::SelectionChanged(sound());
 
     STOP_PROFILE
 }
@@ -1196,6 +1199,8 @@ void CMemoryManager::remove_links(IGameObject* object)
     danger().remove_links(object);
     enemy().remove_links(object);
     item().remove_links(object);
+    if (m_stalker && SoundPerception::Enabled())
+        SoundPerception::SelectionChanged(sound());
 }
 
 // R1 (32-frame-spikes.md; CAI_Stalker::net_RelcaseBatch): remove_links for every object of the
@@ -1210,6 +1215,8 @@ void CMemoryManager::remove_links_batch(const RelcaseBatch& batch)
     danger().remove_links_batch(batch);
     enemy().remove_links_batch(batch);
     item().remove_links_batch(batch);
+    if (m_stalker && SoundPerception::Enabled())
+        SoundPerception::SelectionChanged(sound());
 }
 
 void CMemoryManager::on_restrictions_change()
@@ -1240,6 +1247,7 @@ void CMemoryManager::make_object_visible_somewhen(const CEntityAlive* enemy)
     //		Msg						("[%6d] make_object_visible_somewhen [%s] =
     //%x",Device.dwTimeGlobal,*enemy->cName(),obj1->m_squad_mask.get());
     obj1->visible(mask, prev);
+    SoundPerception::Changed(visual().objects(), *obj1);
 }
 
 void CMemoryManager::save(NET_Packet& packet) const

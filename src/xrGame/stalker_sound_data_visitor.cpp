@@ -10,6 +10,7 @@
 #include "stalker_sound_data_visitor.h"
 #include "ai/stalker/ai_stalker.h"
 #include "stalker_sound_data.h"
+#include "sound_perception.h"
 #include "agent_manager.h"
 #include "agent_member_manager.h"
 #include "memory_manager.h"
@@ -25,6 +26,9 @@ void CStalkerSoundDataVisitor::visit(CStalkerSoundData* data)
         return;
 
     if (object().is_relation_enemy(&data->object()))
+        return;
+
+    if (SoundPerception::Enabled() && SoundPerception::ShareDanger(object(), data->object()))
         return;
 
     if (!data->object().memory().enemy().selected())

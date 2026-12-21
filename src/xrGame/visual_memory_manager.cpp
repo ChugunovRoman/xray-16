@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "sound_perception.h"
 #include "visual_memory_manager.h"
 #include "performance_cvars.h"
 #include "ai/stalker/ai_stalker.h"
@@ -619,10 +620,10 @@ void CVisualMemoryManager::add_visible_object(
             xr_vector<CVisibleObject>::iterator I =
                 std::min_element(m_objects->begin(), m_objects->end(), SLevelTimePredicate<CGameObject>());
             VERIFY(m_objects->end() != I);
-            *I = visible_object;
+            SoundPerception::Replace(*m_objects, *I, visible_object);
         }
         else
-            m_objects->push_back(visible_object);
+            SoundPerception::Append(*m_objects, visible_object);
     }
     else
     {
@@ -634,6 +635,7 @@ void CVisualMemoryManager::add_visible_object(
             (*J).m_squad_mask.assign((*J).m_squad_mask.get() | object_mask);
             (*J).m_enabled = true;
         }
+        SoundPerception::Changed(*m_objects, *J);
     }
     //	STOP_PROFILE
 }
@@ -650,16 +652,16 @@ void CVisualMemoryManager::add_visible_object(const CVisibleObject visible_objec
     xr_vector<CVisibleObject>::iterator J =
         std::find(m_objects->begin(), m_objects->end(), object_id(visible_object.m_object));
     if (m_objects->end() != J)
-        *J = visible_object;
+        SoundPerception::Replace(*m_objects, *J, visible_object);
     else if (m_max_object_count <= m_objects->size())
     {
         xr_vector<CVisibleObject>::iterator I =
             std::min_element(m_objects->begin(), m_objects->end(), SLevelTimePredicate<CGameObject>());
         VERIFY(m_objects->end() != I);
-        *I = visible_object;
+        SoundPerception::Replace(*m_objects, *I, visible_object);
     }
     else
-        m_objects->push_back(visible_object);
+        SoundPerception::Append(*m_objects, visible_object);
 }
 
 #ifdef DEBUG
@@ -763,7 +765,7 @@ void CVisualMemoryManager::remove(const MemorySpace::CVisibleObject* visible_obj
         return visible_object == &object;
     });
     if (I != m_objects->end())
-        m_objects->erase(I);
+        SoundPerception::Erase(*m_objects, I);
 }
 
 void CVisualMemoryManager::remove_links(IGameObject* object)
@@ -783,13 +785,12 @@ void CVisualMemoryManager::remove_links(IGameObject* object)
             {
                 PERF_INC(relcase_shared_purges);
                 PERF_ADD(relcase_shared_items, m_objects->size());
-                m_objects->erase(std::remove_if(m_objects->begin(), m_objects->end(),
-                                     [batch](const MemorySpace::CVisibleObject& visible_object)
-                                     {
-                                         return visible_object.m_object &&
-                                             batch->contains_id(object_id(visible_object.m_object));
-                                     }),
-                    m_objects->end());
+                SoundPerception::EraseIf(*m_objects,
+                    [batch](const MemorySpace::CVisibleObject& visible_object)
+                    {
+                        return visible_object.m_object &&
+                            batch->contains_id(object_id(visible_object.m_object));
+                    });
             }
             else
                 PERF_INC(relcase_shared_skips);
@@ -799,7 +800,7 @@ void CVisualMemoryManager::remove_links(IGameObject* object)
             PERF_ADD(relcase_shared_items, m_objects->size());
             VISIBLES::iterator I = std::find_if(m_objects->begin(), m_objects->end(), CVisibleObjectPredicateEx(object));
             if (I != m_objects->end())
-                m_objects->erase(I);
+                SoundPerception::Erase(*m_objects, I);
         }
     }
     {
@@ -822,13 +823,12 @@ void CVisualMemoryManager::remove_links_batch(const RelcaseBatch& batch)
         {
             PERF_INC(relcase_shared_purges);
             PERF_ADD(relcase_shared_items, m_objects->size());
-            m_objects->erase(std::remove_if(m_objects->begin(), m_objects->end(),
-                                 [&batch](const MemorySpace::CVisibleObject& visible_object)
-                                 {
-                                     return visible_object.m_object &&
-                                         batch.contains_id(object_id(visible_object.m_object));
-                                 }),
-                m_objects->end());
+            SoundPerception::EraseIf(*m_objects,
+                [&batch](const MemorySpace::CVisibleObject& visible_object)
+                {
+                    return visible_object.m_object &&
+                        batch.contains_id(object_id(visible_object.m_object));
+                });
         }
         else
             PERF_INC(relcase_shared_skips);
@@ -940,6 +940,15 @@ void CVisualMemoryManager::update(float time_delta)
 
     START_PROFILE("Memory Manager/visuals/update/make_invisible")
     {
+        const auto expire = [&](size_t i)
+        {
+            auto& record = (*m_objects)[i];
+            if (record.visible(mask))
+            {
+                record.visible(mask, false);
+                SoundPerception::Changed(*m_objects, record);
+            }
+        };
         const auto isExpired = [&](size_t i)
         {
             return (*m_objects)[i].m_level_time + current_state().m_still_visible_time < Device.dwTimeGlobal;
@@ -950,7 +959,7 @@ void CVisualMemoryManager::update(float time_delta)
         {
             for (; first < expiry.split; ++first)
                 if (isExpired(first))
-                    (*m_objects)[first].visible(mask, false);
+                    expire(first);
 
             auto& stats = expiryStats;
             const auto waitStart = xray::perf::Ticks();
@@ -982,7 +991,7 @@ void CVisualMemoryManager::update(float time_delta)
             else
             {
                 for (const u32 i : expired)
-                    (*m_objects)[i].visible(mask, false);
+                    expire(i);
                 first = m_objects->size();
                 ++stats.used;
             }
@@ -998,7 +1007,7 @@ void CVisualMemoryManager::update(float time_delta)
 #endif
         for (; first < m_objects->size(); ++first)
             if (isExpired(first))
-                (*m_objects)[first].visible(mask, false);
+                expire(first);
     }
     STOP_PROFILE
 
@@ -1031,8 +1040,7 @@ void CVisualMemoryManager::update(float time_delta)
     START_PROFILE("Memory Manager/visuals/update/removing_offline")
     // verifying if object is online
     {
-        m_objects->erase(
-            std::remove_if(m_objects->begin(), m_objects->end(), SRemoveOfflinePredicate()), m_objects->end());
+        SoundPerception::EraseIf(*m_objects, SRemoveOfflinePredicate());
     }
 
     // verifying if object is online

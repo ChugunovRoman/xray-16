@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "sound_perception.h"
 #include <tracy/Tracy.hpp>
 #include "agent_memory_manager.h"
 #include "agent_manager.h"
@@ -29,7 +30,14 @@ IC void CAgentMemoryManager::reset_memory_masks(T& objects)
     typename T::iterator E = objects.end();
     for (; I != E; ++I)
         if (object().member().combat_mask() & (*I).m_squad_mask.get())
-            (*I).m_squad_mask.assign((*I).m_squad_mask.get() | object().member().combat_mask());
+        {
+            const auto mask = I->m_squad_mask.get() | object().member().combat_mask();
+            if (I->m_squad_mask.get() != mask)
+            {
+                I->m_squad_mask.assign(mask);
+                SoundPerception::Changed(objects, *I);
+            }
+        }
 }
 
 void CAgentMemoryManager::reset_memory_masks()
@@ -49,7 +57,11 @@ IC void CAgentMemoryManager::update_memory_masks(const squad_mask_type& mask, T&
     {
         squad_mask_type m = (*I).m_squad_mask.get();
         update_memory_mask(mask, m);
-        (*I).m_squad_mask.assign(m);
+        if (I->m_squad_mask.get() != m)
+        {
+            I->m_squad_mask.assign(m);
+            SoundPerception::Changed(objects, *I);
+        }
     }
 }
 
@@ -66,7 +78,11 @@ void CAgentMemoryManager::update_memory_masks(const squad_mask_type& mask)
     {
         squad_mask_type m = (*I).m_visible.get();
         update_memory_mask(mask, m);
-        (*I).m_visible.assign(m);
+        if (I->m_visible.get() != m)
+        {
+            I->m_visible.assign(m);
+            SoundPerception::Changed(visibles(), *I);
+        }
     }
 }
 

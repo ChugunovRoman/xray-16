@@ -24,8 +24,11 @@ enum ESoundTypes : u32;
 class CCustomMonster;
 class CAI_Stalker;
 
+namespace SoundPerception { struct Access; struct Plan; }
+
 class CSoundMemoryManager
 {
+    friend struct SoundPerception::Access;
 public:
     typedef MemorySpace::CSoundObject CSoundObject;
     typedef xr_vector<CSoundObject> SOUNDS;
@@ -73,7 +76,8 @@ private:
 #endif
 
 private:
-    IC void update_sound_threshold();
+    float decayed_threshold() const;
+    float perceived_power(int sound_type, float power) const;
     IC u32 priority(const CSoundObject& sound) const;
     void add(const CSoundObject& sound_object, bool check_for_existance = false);
     void add(const IGameObject* object, int sound_type, const Fvector& position, float sound_power);

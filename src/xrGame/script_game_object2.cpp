@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "sound_perception.h"
 #include "script_game_object.h"
 #include "script_game_object_impl.h"
 #include "xrPhysics/PHStepDefer.h"
@@ -552,6 +553,7 @@ void CScriptGameObject::set_sound_threshold(float value)
         return;
     }
     monster->memory().sound().set_threshold(value);
+    SoundPerception::HearingChanged(monster->memory().sound());
 }
 
 void CScriptGameObject::restore_sound_threshold()
@@ -564,6 +566,7 @@ void CScriptGameObject::restore_sound_threshold()
         return;
     }
     monster->memory().sound().restore_threshold();
+    SoundPerception::HearingChanged(monster->memory().sound());
 }
 
 void CScriptGameObject::SetStartDialog(LPCSTR dialog_id)

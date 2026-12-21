@@ -20,8 +20,11 @@ namespace SquadHierarchyHolder
 typedef xr_vector<CGroupHierarchyHolder*> GROUP_REGISTRY;
 }
 
+namespace SoundPerception { struct Access; }
+
 class CSquadHierarchyHolder
 {
+    friend struct SoundPerception::Access;
 private:
     enum
     {

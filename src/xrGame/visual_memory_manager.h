@@ -21,8 +21,11 @@ class IGameObject;
 class IReader;
 class NET_Packet;
 
+namespace SoundPerception { struct Access; struct Plan; }
+
 class CVisualMemoryManager
 {
+    friend struct SoundPerception::Access;
 #ifdef DEBUG
     friend class CAI_Stalker;
 #endif
