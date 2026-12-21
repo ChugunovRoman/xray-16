@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
 
@@ -220,6 +221,12 @@ inline bool trackFireBranches(const char* args)
         !std::strstr(args, "-ff_candidates_early") && !std::strstr(args, "-oh_deps"));
 }
 
+inline bool prepareNeighbours(const char* args)
+{
+    return !std::strstr(args, "-no_ucl_near") &&
+        (std::strstr(args, "-ucl_near_batch") || std::strstr(args, "-ucl_near_verify")) && useFirePipeline(args);
+}
+
 inline bool reportFirePipeline(const char* args)
 {
     return std::strstr(args, "-pseq_stats") || std::strstr(args, "-oh_pipeline_") || std::strstr(args, "-oh_recent_");
@@ -284,6 +291,7 @@ private:
     xr_vector<SpatialData*> item_data;
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
     friend class ISpatial_DB;
+    friend class PHCollideBatch;
     std::atomic<u64> fireRevision{};
 #endif
 
@@ -440,6 +448,15 @@ public:
         xr_vector<std::pair<u32, u32>> ranges;
     };
 
+private:
+    friend struct UpdateNeighbours;
+    friend class CObjectSpace;
+    void begin_neighbours(std::shared_ptr<const FireConeTree> tree);
+    void end_neighbours(bool closing = false);
+    void note_neighbour(u16 id, bool obstacle, const Fvector& point, float range);
+    bool prepared_neighbours(xr_vector<ISpatial*>& result, u16 id, bool obstacle, const Fvector& point, float range);
+
+public:
     void capture_fire_cone_tree(FireConeTree& tree);
     static void prepare_fire_cone(const FireConeTree& tree, const CFrustum& frustum, FireConeResult& result);
     u32 q_prepared_fire_cone(xr_vector<ISpatial*>& result, xr_vector<ISpatial*>* reference,

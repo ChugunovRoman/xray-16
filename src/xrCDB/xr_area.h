@@ -85,6 +85,10 @@ private:
 
     // Movement can stop at the first valid neighbour. Public GetNearest always returns the full list.
     friend class CMovementManager;
+    friend class moving_objects;
+    enum class NearestSource : u8 { Generic, Movement, Obstacles };
+    int GetNearestImpl(xr_vector<IGameObject*>& nearest, const Fvector& point, float range, IGameObject* ignore,
+        bool first_only, xr_vector<ISpatial*>* scratch, NearestSource source);
     int GetNearestImpl(xr_vector<IGameObject*>& nearest, const Fvector& point, float range, IGameObject* ignore,
         bool first_only, xr_vector<ISpatial*>* scratch = nullptr);
 

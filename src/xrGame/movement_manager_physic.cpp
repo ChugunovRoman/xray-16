@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "xrCore/Profiling/StalkerUpdateProfile.hpp"
 #include "movement_manager.h"
 #include "npc_cpp_profile.h"
 #include "entity_alive.h"
@@ -30,6 +31,7 @@
 #include "xrCore/Profiling/PerfMetrics.hpp"
 
 #include <atomic>
+#include <cstring>
 
 // Lain: added
 #include "steering_behaviour.h"
@@ -141,6 +143,7 @@ void dump_collision_hit(CPHMovementControl* movement_control)
 #endif
 void CMovementManager::apply_collision_hit(CPHMovementControl* movement_control)
 {
+    UCL_PROFILE_SCOPE(Game, Hit);
     VERIFY(movement_control);
     if (object().g_Alive() && !fsimilar(0.f, movement_control->gcontact_HealthLost))
     {
@@ -285,6 +288,14 @@ void CMovementManager::count_forced_kinematic() const
 // collides (DoCollideObj -> merged island -> false), that NPC goes through Calculate() with a real physics step
 // that pushes them apart and wakes the other one (NearCallback -> EnableObject -> a forced check on its next
 // frame), and the hysteresis keeps both on full checks until they are clear again.
+#include <mutex>
+
+namespace npc_motion
+{
+bool conflictsEnabled();
+bool conflict(u16 id, const Fvector& start, const Fvector& end, IGameObject& other);
+}
+
 bool CMovementManager::try_position_skip(
     CPHMovementControl* movement_control, const Fvector& dest_position, float motion)
 {
@@ -350,6 +361,14 @@ bool CMovementManager::try_position_skip(
     {
         IGameObject* const neighbour = *it;
         if (neighbour == current || smart_cast<CActor*>(neighbour))
+        {
+            body_near = true;
+            break;
+        }
+        // A conflict vetoes only the unchecked shortcut. The normal controller
+        // still owns the final collision response, callbacks and velocity.
+        if (npc_motion::conflictsEnabled() && object().cast_stalker() &&
+            npc_motion::conflict(object().ID(), object().Position(), dest_position, *neighbour))
         {
             body_near = true;
             break;
@@ -548,6 +567,7 @@ Fvector CMovementManager::path_position(const float& time_to_check)
 // position above the level box is still found) and must contain it, else there is no reliable floor (off the AI map).
 bool CMovementManager::ground_floor_y(const Fvector& position, float refine_above, float& floor_y) const
 {
+    UCL_PROFILE_SCOPE(Game, Floor);
     if (!ai().get_level_graph())
         return false;
     const CLevelGraph& graph = ai().level_graph();
@@ -730,10 +750,710 @@ void CMovementManager::ground_diag(CPHMovementControl* movement_control, const F
     m_ground_prev_valid = true;
 }
 
+namespace npc_motion
+{
+struct Input
+{
+    Fvector position, from, to;
+    float speed;
+    u32 point, time, frame;
+    u16 id;
+    bool last;
+    bool maySkip;
+};
+struct Output
+{
+    Fvector direction, motion, velocity;
+    float delta, distance, length;
+    bool valid;
+    Fvector end;
+    u16 nearby[12];
+    u16 mask, size;
+    bool blocked, yield;
+};
+struct Job
+{
+    Input in;
+    Output out;
+};
+constexpr u32 batch = 32;
+constexpr u32 capacity = 4096;
+static xr_vector<Job> jobs;
+static std::atomic<bool> ready[65536 / batch];
+static u32 slot[65536];
+// Slot is consumed as each actor advances. The read-only index remains
+// stable for the whole batch. Only the main thread records actual moves.
+static u16 environment[65536];
+static u16 byX[65536];
+struct Applied
+{
+    Fvector start, end;
+    bool moved;
+};
+static Applied applied[capacity];
+static bool sweep;
+static u32 tested, reused, forced, resolved;
+
+bool conflictsEnabled()
+{
+    static const bool on = strstr(Core.Params, "-npc_motion_conflicts") != nullptr;
+    return on;
+}
+
+// Closest approach of the two foot trajectories during this tick. The
+// radii are a conservative skip policy, never a replacement for ODE.
+static bool crosses(const Fvector& a, const Fvector& b, const Fvector& c, const Fvector& d)
+{
+    Fvector offset, v, w;
+    offset.sub(a, c);
+    v.sub(b, a);
+    w.sub(d, c);
+    v.sub(w);
+    const float speed2 = v.x * v.x + v.z * v.z;
+    float t = speed2 > EPS_S ? -(offset.x * v.x + offset.z * v.z) / speed2 : 0.f;
+    clamp(t, 0.f, 1.f);
+    offset.mad(v, t);
+    return _abs(offset.y) < 1.6f && offset.x * offset.x + offset.z * offset.z < 0.8f * 0.8f;
+}
+
+static xr_vector<Input> next;
+static u32 count, now, fp;
+static bool active;
+static struct Counters
+{
+    u32 frames, prepared, queries, late, changed, unsupported, used, errors;
+} stats;
+
+bool world()
+{
+    static const bool on = strstr(Core.Params, "-npc_world_intents") != nullptr;
+    return on;
+}
+
+bool enabled()
+{
+#if defined(XR_ARCHITECTURE_X64)
+    static const bool on = strstr(Core.Params, "-npc_motion_batch") != nullptr;
+    return on || world();
+#else
+    return false;
+#endif
+}
+bool verify()
+{
+    static const bool check = strstr(Core.Params, "-npc_motion_batch_verify") ||
+        strstr(Core.Params, "-npc_world_intents_verify");
+    return check;
+}
+
+static Fvector makeVelocity(Fvector v, float speed)
+{
+    v.normalize_safe();
+    if (v.y > 0.9f)
+        v.y = 0.8f;
+    if (v.y < -0.9f)
+        v.y = -0.8f;
+    v.normalize_safe();
+    v.mul(speed);
+    return v;
+}
+
+// Read the live level only on the owner thread, before the first SingleUpdate.
+// The participation mask excludes sleeping actors from path access while still
+// keeping their positions as stationary obstacles.
+static u32 participating[65536];
+static u32 epoch;
+static struct WorldStats
+{
+    u32 frames, actors, plans, moving, pairs, limited, applied;
+} worldStats;
+
+static bool soa()
+{
+    static const bool on = world() && strstr(Core.Params, "-npc_world_soa");
+    return on;
+}
+
+// Spawn notifications never mutate the published columns. Re-resolve IDs
+// on the owner thread, including after a despawn/respawn between two ticks.
+static std::mutex spawnLock;
+static xr_vector<u16> pending;
+void spawned(u16 id)
+{
+    if (soa())
+    {
+        std::lock_guard<std::mutex> guard(spawnLock);
+        pending.push_back(id);
+    }
+}
+
+static void readPlan(CCustomMonster* npc, Input& a)
+{
+    a.speed = 0.f;
+    a.frame = Device.dwFrame;
+    if (participating[a.id] == epoch)
+    {
+        auto& m = npc->movement();
+        if (m.enabled() && m.actual() && m.old_desirable_speed() > 0.f)
+        {
+            const auto& path = m.detail().path();
+            if (path.size() >= 2 && !m.detail().completed(a.position, true))
+            {
+                const u32 point = m.detail().curr_travel_point_index();
+                if (point < path.size() - 1)
+                {
+                    a.point = point;
+                    a.from = path[point].position;
+                    a.to = path[point + 1].position;
+                    a.last = point + 2 == path.size();
+                    a.speed = m.old_desirable_speed();
+                    const u32 cap = npc->ucl_lod_skipped_last_frame() ?
+                        std::max(100u, u32(npc_perf_ucl_lod_max_delta_ms)) : 100u;
+                    a.time = now - std::min(cap, now - npc->last_client_update_time());
+                }
+            }
+        }
+    }
+}
+
+static CCustomMonster* living(IGameObject* obj)
+{
+    if (!obj || obj->getDestroy() || obj->H_Parent())
+        return nullptr;
+    auto* npc = obj->cast_custom_monster();
+    return npc && npc->g_Alive() && _valid(npc->Position()) ? npc : nullptr;
+}
+
+static bool same(const Fvector&, const Fvector&);
+struct WorldColumns
+{
+    xr_vector<u16> registry, ids;
+    xr_vector<float> x, y, z, speed;
+    u32 row[65536]{};
+    bool tracked[65536]{};
+    bool seeded = false;
+    u32 changes = 0, errors = 0;
+
+    u32 segmentWrites = 0, segmentHits = 0;
+
+    // The path is mutable even between builds. Compare its effective segment
+    // directly so in-place edits and multiple rebuilds per tick are visible.
+    void refreshPlan(u32 i, CCustomMonster& npc, bool fresh)
+    {
+        auto& a = jobs[i].in;
+        float desired = 0.f;
+        if (participating[a.id] == epoch)
+        {
+            auto& m = npc.movement();
+            if (m.enabled() && m.actual())
+            {
+                const float value = m.old_desirable_speed();
+                if (value > 0.f)
+                {
+                    const auto& detail = m.detail();
+                    const auto& path = detail.path();
+                    const u32 n = u32(path.size());
+                    if (n >= 2)
+                    {
+                        const u32 point = detail.curr_travel_point_index();
+                        if (point < n - 1)
+                        {
+                            const bool last = point + 2 == n;
+                            const auto& from = path[point].position;
+                            const auto& to = path[point + 1].position;
+                            if (fresh || !a.speed || point != a.point || last != a.last ||
+                                !same(from, a.from) || !same(to, a.to))
+                            {
+                                a.point = point;
+                                a.last = last;
+                                a.from = from;
+                                a.to = to;
+                                ++segmentWrites;
+                            }
+                            else
+                                ++segmentHits;
+                            desired = value;
+                            const u32 cap = npc.ucl_lod_skipped_last_frame() ?
+                                std::max(100u, u32(npc_perf_ucl_lod_max_delta_ms)) : 100u;
+                            a.time = now - std::min(cap, now - npc.last_client_update_time());
+                            ++worldStats.plans;
+                        }
+                    }
+                }
+            }
+        }
+        if (fresh || speed[i] != desired)
+            speed[i] = a.speed = desired;
+    }
+
+    void track(u16 id)
+    {
+        if (!tracked[id])
+        {
+            registry.push_back(id);
+            tracked[id] = true;
+        }
+    }
+
+    void remove(u16 id)
+    {
+        if (!row[id])
+            return;
+        const u32 i = row[id] - 1;
+        ids[i] = ids.back();
+        row[ids[i]] = i + 1;
+        row[id] = 0;
+        jobs[i].in = jobs[ids.size() - 1].in;
+        ids.pop_back();
+        for (auto* column : {&x, &y, &z, &speed})
+        {
+            (*column)[i] = column->back();
+            column->pop_back();
+        }
+    }
+
+    void refresh()
+    {
+        auto& objects = Level().Objects;
+        if (!seeded)
+        {
+            for (u32 k = 0, n = objects.o_count(); k < n; ++k)
+                if (auto* obj = objects.o_get_by_iterator(k))
+                    if (obj->cast_custom_monster())
+                        track(obj->ID());
+            seeded = true;
+        }
+        {
+            std::lock_guard<std::mutex> guard(spawnLock);
+            for (u16 id : pending)
+                track(id);
+            pending.clear();
+        }
+        if (jobs.size() < registry.size())
+            jobs.resize(registry.size());
+        const u32 previous = u32(ids.size());
+        bool dirty = false;
+        // Direct Lua/physics writes can bypass movement callbacks. Check only
+        // registered monsters, including sleepers and possible revivals.
+        for (u32 k = 0; k < registry.size();)
+        {
+            const u16 id = registry[k];
+            auto* obj = objects.net_Find(id);
+            auto* npc = living(obj);
+            if (!npc)
+            {
+                dirty |= row[id] != 0;
+                remove(id);
+                if (!obj || !obj->cast_custom_monster())
+                {
+                    tracked[id] = false;
+                    registry[k] = registry.back();
+                    registry.pop_back();
+                    continue;
+                }
+                ++k;
+                continue;
+            }
+            ++k;
+            const bool fresh = !row[id];
+            if (fresh)
+            {
+                ids.push_back(id);
+                row[id] = u32(ids.size());
+                for (auto* column : {&x, &y, &z, &speed})
+                    column->push_back(0.f);
+            }
+            const u32 i = row[id] - 1;
+            auto& a = jobs[i].in;
+            const auto& p = npc->Position();
+            if (fresh || !same(a.position, p))
+            {
+                dirty |= fresh || x[i] != p.x;
+                x[i] = p.x;
+                y[i] = p.y;
+                z[i] = p.z;
+                a.position = p;
+                a.id = id;
+                ++changes;
+            }
+            refreshPlan(i, *npc, fresh);
+        }
+        // A removal can move an already refreshed row. Publish slots once
+        // compaction is complete, without touching live objects again.
+        count = u32(ids.size());
+        for (u32 i = 0; i < count; ++i)
+            slot[ids[i]] = i + 1;
+        for (u32 i = previous; i < count; ++i)
+            byX[i] = u16(i);
+        if (previous > count)
+            for (u32 i = 0; i < count; ++i)
+                byX[i] = u16(i);
+        auto less = [this](u16 a, u16 b) { return x[a] < x[b]; };
+        if (dirty && !std::is_sorted(byX, byX + count, less))
+            std::sort(byX, byX + count, less);
+    }
+};
+static WorldColumns columns;
+
+static void snapshot(IGameObject* const* first, IGameObject* const* last)
+{
+    if (!++epoch)
+    {
+        std::fill_n(participating, 65536, 0u);
+        ++epoch;
+    }
+    for (; first != last; ++first)
+        participating[(*first)->H_Root()->ID()] = epoch;
+    if (soa())
+        columns.refresh();
+    if (!soa() || verify())
+    {
+        auto& objects = Level().Objects;
+        for (u32 k = 0, n = objects.o_count(); k < n; ++k)
+        {
+            auto* npc = living(objects.o_get_by_iterator(k));
+            if (!npc)
+                continue;
+            Input a{};
+            a.id = npc->ID();
+            a.position = npc->Position();
+            readPlan(npc, a);
+            next.push_back(a);
+            if (!soa())
+                worldStats.plans += a.speed > 0.f;
+            else if (const u32 index = slot[a.id])
+            {
+                const auto& b = jobs[index - 1].in;
+                columns.errors += b.id != a.id || !same(a.position, b.position) || a.speed != b.speed ||
+                    (a.speed && (a.point != b.point || a.last != b.last || a.time != b.time ||
+                        !same(a.from, b.from) || !same(a.to, b.to)));
+            }
+            else
+                ++columns.errors;
+        }
+        if (soa())
+        {
+            columns.errors += next.size() != count;
+            next.clear();
+        }
+    }
+    ++worldStats.frames;
+    worldStats.actors += soa() ? count : u32(next.size());
+}
+
+// Resolve from immutable desired trajectories, never from partially modified
+// neighbours. The lower-priority mover yields if half a step clears the pair.
+// Ties rotate by frame. ODE remains authoritative even for unresolved pairs.
+void resolveWorld()
+{
+    ZoneScopedN("npc_motion/resolve_world");
+    float longest = 0.f;
+    for (u32 i = 0; i < count; ++i)
+    {
+        auto& j = jobs[i];
+        auto& o = j.out;
+        o.blocked = o.yield = false;
+        o.end = j.in.position;
+        if (!ready[i / batch].load(std::memory_order_acquire))
+            o.valid = false;
+        if (o.valid)
+        {
+            o.end.add(o.motion);
+            longest = std::max(longest, o.distance);
+            ++worldStats.moving;
+        }
+    }
+    // Query only movers, retaining all stationary actors as candidates.
+    // Visit moving pairs once. Neither priority nor the half-step test
+    // depends on the order in which the pairs are enumerated.
+    for (u32 i = 0; i < count; ++i)
+    {
+        auto& a = jobs[i];
+        if (!a.out.valid)
+            continue;
+        const auto& x = a.in.position;
+        const float reach = 0.8f + longest + a.out.distance;
+        auto it = std::lower_bound(byX, byX + count, x.x - reach,
+            [](u16 index, float left) { return (soa() ? columns.x[index] : jobs[index].in.position.x) < left; });
+        for (; it != byX + count; ++it)
+        {
+            if (soa())
+            {
+                if (columns.x[*it] > x.x + reach)
+                    break;
+                if (_abs(columns.z[*it] - x.z) > reach)
+                    continue;
+            }
+            auto& b = jobs[*it];
+            const auto& y = b.in.position;
+            if (y.x > x.x + reach)
+                break;
+            if ((b.out.valid && *it <= i) || _abs(x.z - y.z) > reach ||
+                !crosses(x, a.out.end, y, b.out.end))
+                continue;
+            ++worldStats.pairs;
+            a.out.blocked = b.out.blocked = true;
+            if (crosses(x, x, y, y))
+                continue; // never slow separation of an existing overlap
+            const bool preferA = (a.in.id < b.in.id) != ((Device.dwFrame & 1u) != 0);
+            auto& slow = (!b.out.valid || !preferA) ? a : b;
+            const auto& other = &slow == &a ? b : a;
+            Fvector half = slow.in.position;
+            half.mad(slow.out.motion, 0.5f);
+            if (!crosses(slow.in.position, half, other.in.position, other.out.end))
+                slow.out.yield = true;
+        }
+    }
+    for (u32 i = 0; i < count; ++i)
+        worldStats.limited += jobs[i].out.yield;
+}
+
+u32 begin(IGameObject* const* first, IGameObject* const* last)
+{
+    ZoneScopedN("npc_motion/snapshot");
+    active = true;
+    sweep = !world() && conflictsEnabled();
+    now = Device.dwTimeGlobal;
+#ifdef XR_ARCHITECTURE_X64
+    fp = _mm_getcsr() & 0xffc0u;
+#endif
+    count = 0;
+    if (world())
+    {
+        next.clear();
+        snapshot(first, last);
+    }
+    if (jobs.size() < next.size())
+        jobs.resize(next.size());
+    for (const Input& in : next)
+    {
+        if (Device.dwFrame - in.frame > 3 || !_valid(in.position.x))
+            continue;
+        jobs[count].in = in;
+        if (world())
+            byX[count] = u16(count);
+        if (sweep)
+        {
+            byX[count] = u16(count);
+            applied[count].moved = false;
+            environment[in.id] = u16(count + 1);
+        }
+        slot[in.id] = ++count;
+    }
+    if (sweep || (world() && !soa()))
+        std::sort(byX, byX + count, [](u16 a, u16 b) { return jobs[a].in.position.x < jobs[b].in.position.x; });
+    next.clear();
+    next.reserve(capacity);
+    stats.prepared += count;
+    const u32 batches = (count + batch - 1) / batch;
+    for (u32 i = 0; i < batches; ++i)
+        ready[i].store(false, std::memory_order_relaxed);
+    return batches;
+}
+
+void compute(u32 group)
+{
+    ZoneScopedN("npc_motion/compute");
+#ifdef XR_ARCHITECTURE_X64
+    if ((_mm_getcsr() & 0xffc0u) != fp)
+        return;
+#endif
+    const u32 end = std::min(count, (group + 1) * batch);
+    for (u32 i = group * batch; i < end; ++i)
+    {
+        const Input& a = jobs[i].in;
+        Output& o = jobs[i].out;
+        o.valid = false;
+        if (world() && !(soa() ? columns.speed[i] : a.speed))
+            continue;
+        o.delta = float(now - a.time) / 1000.f;
+        if (!(o.delta >= EPS && o.delta <= 0.25f && a.speed >= 0.f))
+            continue;
+        // Leave waypoint transitions and their callbacks to path_position.
+        if (!a.last)
+        {
+            const float d = a.position.distance_to(a.from);
+            if (d > a.from.distance_to(a.to) && d > a.position.distance_to(a.to))
+                continue;
+        }
+        o.direction.sub(a.to, a.position);
+        o.length = o.direction.magnitude();
+        o.distance = a.speed * o.delta;
+        if (!(o.length >= EPS_L && o.distance <= o.length))
+            continue;
+        o.motion.mul(o.direction, o.distance / o.length);
+        o.velocity = makeVelocity(o.direction, a.speed);
+        o.valid = true;
+        o.size = o.mask = 0;
+        if (!sweep || !a.maySkip)
+            continue;
+        o.end.add(a.position, o.motion);
+        // Hints only. Missing, truncated or changed pairs use the live path.
+        const float reach = o.distance + 1.0f;
+        auto it = std::lower_bound(byX, byX + count, a.position.x - reach,
+            [](u16 index, float x) { return jobs[index].in.position.x < x; });
+        for (; it != byX + count && o.size < 12; ++it)
+        {
+            const u32 j = *it;
+            const auto& b = jobs[j].in;
+            if (b.position.x > a.position.x + reach)
+                break;
+            if (i == j || _abs(b.position.x - a.position.x) > reach ||
+                _abs(b.position.z - a.position.z) > reach)
+                continue;
+            if (crosses(a.position, o.end, b.position, b.position))
+                o.mask |= u16(1u << o.size);
+            o.nearby[o.size++] = u16(j);
+        }
+    }
+    ready[group].store(true, std::memory_order_release);
+}
+
+static bool same(const Fvector& a, const Fvector& b)
+{
+    return std::memcmp(&a, &b, sizeof(Fvector)) == 0;
+}
+
+static const Output* resolve(u16 id, const Fvector& position, float speed, float delta, u32 point,
+    const Fvector& from, const Fvector& to, bool last)
+{
+    ++stats.queries;
+    if (!slot[id])
+        return nullptr;
+    const u32 index = slot[id] - 1;
+    const auto& a = jobs[index].in;
+    const auto& o = jobs[index].out;
+    if (!ready[index / batch].load(std::memory_order_acquire))
+        ++stats.late;
+    else if (!o.valid)
+        ++stats.unsupported;
+    else if (a.point != point || a.last != last || a.speed != speed || o.delta != delta ||
+        !same(a.position, position) || !same(a.from, from) || !same(a.to, to))
+        ++stats.changed;
+    else
+    {
+        ++stats.used;
+        return &o;
+    }
+    return nullptr;
+}
+
+bool conflict(u16 id, const Fvector& start, const Fvector& end, IGameObject& other)
+{
+    if (!active || !sweep || other.getDestroy() || !other.cast_stalker() || !other.cast_entity_alive() ||
+        !other.cast_entity_alive()->g_Alive())
+        return false;
+    ++tested;
+    const auto& live = other.Position();
+    const u16 peer = environment[other.ID()];
+    const u16 own = slot[id];
+    const Applied* prior = peer ? &applied[peer - 1] : nullptr;
+    const bool moved = prior && prior->moved && same(prior->end, live);
+    bool hit = false, cached = false;
+    if (own && peer && !moved && ready[(own - 1) / batch].load(std::memory_order_acquire))
+    {
+        const auto& job = jobs[own - 1];
+        const auto& o = job.out;
+        if (o.valid && o.size && same(start, job.in.position) && same(end, o.end) &&
+            same(live, jobs[peer - 1].in.position))
+        {
+            for (u16 k = 0; k < o.size; ++k)
+                if (o.nearby[k] == peer - 1)
+                {
+                    hit = (o.mask & (1u << k)) != 0;
+                    cached = true;
+                    ++reused;
+                    break;
+                }
+        }
+    }
+    if (!cached || verify())
+    {
+        const bool current = crosses(start, end, moved ? prior->start : live, live);
+        if (cached && current != hit)
+        {
+            ++stats.errors;
+            Msg("! [npc_motion] mismatch sweep id=%u", u32(id));
+        }
+        hit = current;
+    }
+    forced += hit;
+    resolved += hit && moved;
+    return hit;
+}
+
+// Called after the batch tasks have joined. Keep skipped NPCs for the next LOD tick.
+void end()
+{
+    active = false;
+    for (u32 i = 0; i < count; ++i)
+    {
+        const auto& a = jobs[i].in;
+        if (!world() && slot[a.id] && next.size() < capacity && Device.dwFrame - a.frame < 3)
+            next.push_back(a);
+        if (sweep)
+            environment[a.id] = 0;
+        slot[a.id] = 0;
+    }
+    if (++stats.frames == 32)
+    {
+        if (soa())
+        {
+            Msg("* [npc_soa] rows=%u writes=%u errors=%u", count, columns.changes, columns.errors);
+            Msg("* [npc_segments] writes=%u hits=%u", columns.segmentWrites, columns.segmentHits);
+            columns.segmentWrites = columns.segmentHits = 0;
+            columns.changes = 0;
+        }
+        Msg("* [npc_motion] verify=%u prepared=%u queries=%u late=%u changed=%u unsupported=%u used=%u errors=%u",
+            u32(verify()), stats.prepared, stats.queries, stats.late, stats.changed, stats.unsupported, stats.used, stats.errors);
+        if (sweep)
+            Msg("* [npc_sweep] tested=%u reused=%u forced=%u prior=%u", tested, reused, forced, resolved);
+        if (world())
+        {
+            const auto& w = worldStats;
+            Msg("* [npc_world] frames=%u actors=%u plans=%u moving=%u pairs=%u limited=%u applied=%u",
+                w.frames, w.actors, w.plans, w.moving, w.pairs, w.limited, w.applied);
+            worldStats = {};
+        }
+        tested = reused = forced = resolved = 0;
+        stats = {};
+    }
+}
+} // namespace npc_motion
+
 void CMovementManager::move_along_path(CPHMovementControl* movement_control, Fvector& dest_position, float time_delta)
 {
     u8 branch = gb_none;
+    npc_motion::Applied* actual = nullptr;
+    if (npc_motion::active && npc_motion::sweep && object().cast_stalker())
+    {
+        const u16 index = npc_motion::environment[object().ID()];
+        if (index)
+        {
+            actual = &npc_motion::applied[index - 1];
+            actual->start = object().Position();
+        }
+    }
     move_along_path_body(movement_control, dest_position, time_delta, branch);
+    if (actual)
+    {
+        actual->end = dest_position;
+        actual->moved = !npc_motion::same(actual->start, actual->end);
+    }
+    if (npc_motion::active && !npc_motion::world() && object().cast_stalker())
+    {
+        const u16 id = object().ID();
+        npc_motion::slot[id] = 0;
+        const u32 point = detail().m_current_travel_point;
+        const auto& path = detail().path();
+        if (branch != gb_none && branch != gb_idle && point < path.size() && point + 1 < path.size() &&
+            old_desirable_speed() > 0.f && npc_motion::next.size() < npc_motion::capacity)
+        {
+            npc_motion::next.push_back({dest_position, path[point].position, path[point + 1].position,
+                old_desirable_speed(), point, Device.dwTimeGlobal, Device.dwFrame, id, point + 2 == path.size(), m_try_skip_left != 0});
+        }
+    }
+    UCL_PROFILE_SCOPE(Game, Ground);
     PERF_SCOPE(mv_ground); // 28-updatecl-main.md: movement/ground (ground_diag here, ground_snap in the body)
     ground_diag(movement_control, dest_position, branch);
 }
@@ -756,6 +1476,7 @@ void CMovementManager::move_along_path_body(
     // Если нет движения по пути
     if (!move_along_path())
     {
+        UCL_PROFILE_SCOPE(Game, Idle);
         m_speed = 0.f;
         if (try_skip_on)
             try_position_skip_reset(); // the first frame of moving again is a full check
@@ -781,6 +1502,7 @@ void CMovementManager::move_along_path_body(
             }
             else
             {
+                UCL_PROFILE_SCOPE(Game, IdleCalc);
                 PERF_SCOPE(mv_idle_calc); // 28-updatecl-main.md: the frame step of a standing NPC with its character on
                 movement_control->Calculate(detail().path(), 0.f, detail().m_current_travel_point, precision);
                 movement_control->GetPosition(dest_position);
@@ -791,6 +1513,7 @@ void CMovementManager::move_along_path_body(
         // would hang there until it walks again
         bool idle_snapped;
         {
+            UCL_PROFILE_SCOPE(Game, Ground);
             PERF_SCOPE(mv_ground);
             idle_snapped =
                 !movement_control->IsCharacterEnabled() && ground_snap(movement_control, dest_position, time_delta);
@@ -824,10 +1547,36 @@ void CMovementManager::move_along_path_body(
     Fvector dir_to_target;
     float dist_to_target;
     u32 current_travel_point = detail().m_current_travel_point;
+    const npc_motion::Output* prepared = nullptr;
+    if (npc_motion::active && (npc_motion::world() || object().cast_stalker()))
     {
+        const auto& path = detail().path();
+        const u32 i = current_travel_point;
+        if (i < path.size() && i + 1 < path.size())
+            prepared = npc_motion::resolve(object().ID(), object().Position(), desirable_speed, time_delta,
+                i, path[i].position, path[i + 1].position, i + 2 == path.size());
+    }
+    const bool apply = prepared && !npc_motion::verify();
+    if (apply)
+    {
+        dest_position = object().Position();
+        dist = prepared->distance;
+        dist_to_target = prepared->length;
+        dir_to_target = prepared->direction;
+    }
+    else
+    {
+        UCL_PROFILE_SCOPE(Game, PathPosition);
         PERF_SCOPE(mv_path_position); // 28-updatecl-main.md: movement/path_position
         dest_position = path_position(old_desirable_speed(), object().Position(), time_delta, current_travel_point,
             dist, dist_to_target, dir_to_target);
+        if (prepared && (current_travel_point != detail().m_current_travel_point ||
+            !npc_motion::same(dest_position, object().Position()) || dist != prepared->distance ||
+            dist_to_target != prepared->length || !npc_motion::same(dir_to_target, prepared->direction)))
+        {
+            ++npc_motion::stats.errors;
+            Msg("! [npc_motion] mismatch path id=%u", u32(object().ID()));
+        }
     }
 
     // Lain: added steering behaviour
@@ -867,13 +1616,14 @@ void CMovementManager::move_along_path_body(
     if (!forced_kinematic)
     {
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementNearestQuery);
+        UCL_PROFILE_SCOPE(Game, Nearest);
         PERF_SCOPE(mv_nearest); // 26-framemove-game-next.md, M3: movement/*
         // With no skip budget try_position_skip returns before inspecting any bodies.
         // Keep the full list for contact diagnostics and every potential skip decision.
         const bool first_only = (!try_skip_on || !m_try_skip_left) && !npc_cpp_profile::enabled();
         Level().ObjectSpace.GetNearestImpl(m_nearest_objects, dest_position,
             DISTANCE_PHISICS_ENABLE_CHARACTERS + (movement_control->IsCharacterEnabled() ? 0.5f : 0.f), &object(),
-            first_only);
+            first_only, nullptr, CObjectSpace::NearestSource::Movement);
     }
     else
     {
@@ -887,24 +1637,42 @@ void CMovementManager::move_along_path_body(
     VERIFY(dist >= 0.f);
     VERIFY(dist_to_target >= 0.f);
     //	VERIFY				(dist <= dist_to_target);
-    motion.mul(dir_to_target, dist / dist_to_target);
+    const bool contested = apply && npc_motion::world() && prepared->blocked;
+    const bool slow = contested && prepared->yield && !movement_control->PhysicsOnlyMode() &&
+        !movement_control->bExernalImpulse && !movement_control->ForcedPhysicsControl() &&
+        !movement_control->JumpState() && !movement_control->IsLosingControl() && !movement_control->PHCapture();
+    if (apply)
+    {
+        motion = prepared->motion;
+        if (slow)
+        {
+            ++npc_motion::worldStats.applied;
+            motion.mul(0.5f);
+            desirable_speed *= 0.5f;
+            desirable_dist = dist = prepared->distance * 0.5f;
+        }
+    }
+    else
+        motion.mul(dir_to_target, dist / dist_to_target);
     dest_position.add(motion);
 
     // Ground snap: every branch below but a failed TryPosition moves the NPC to this point without gravity
     bool ground_snapped;
     {
+        UCL_PROFILE_SCOPE(Game, Ground);
         PERF_SCOPE(mv_ground);
         ground_snapped = ground_snap(movement_control, dest_position, time_delta);
     }
 
-    Fvector velocity = dir_to_target;
-    velocity.normalize_safe();
-    if (velocity.y > 0.9f)
-        velocity.y = 0.8f;
-    if (velocity.y < -0.9f)
-        velocity.y = -0.8f;
-    velocity.normalize_safe(); //как не странно, mdir - не нормирован
-    velocity.mul(desirable_speed); //*1.25f
+    Fvector velocity = apply ? prepared->velocity : npc_motion::makeVelocity(dir_to_target, desirable_speed);
+    if (slow)
+        velocity.mul(0.5f);
+    if (prepared && !apply && (!npc_motion::same(motion, prepared->motion) ||
+        !npc_motion::same(velocity, prepared->velocity)))
+    {
+        ++npc_motion::stats.errors;
+        Msg("! [npc_motion] mismatch motion id=%u", u32(object().ID()));
+    }
 
     if (!movement_control->PhysicsOnlyMode())
         movement_control->SetCharacterVelocity(velocity);
@@ -937,7 +1705,7 @@ void CMovementManager::move_along_path_body(
 
     // Stage 4: a frame inside the TryPosition budget of this NPC moves it the way the "no neighbours" branch
     // below does - the same state a successful TryPosition leaves (see try_position_skip for why that is safe)
-    if (try_skip_on && DBG_PH_MOVE_CONDITIONS(!ph_dbg_draw_mask.test(phDbgAlwaysUseAiPhMove) &&)
+    if (!contested && try_skip_on && DBG_PH_MOVE_CONDITIONS(!ph_dbg_draw_mask.test(phDbgAlwaysUseAiPhMove) &&)
         !m_nearest_objects.empty() && try_position_skip(movement_control, dest_position, motion.magnitude()))
     {
         movement_control->SetPosition(dest_position);
@@ -953,12 +1721,14 @@ void CMovementManager::move_along_path_body(
     { //  физ. объект
         // calls = the frames a physical object was near: the share of the query that pays off
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementCollisionMove);
+        UCL_PROFILE_SCOPE(Game, Collision);
         PERF_SCOPE(mv_collision_move); // TryPosition, and Calculate when it fails (movement/try_fail)
 
         if (DBG_PH_MOVE_CONDITIONS(!ph_dbg_draw_mask.test(phDbgNeverUseAiPhMove) &&) !movement_control->TryPosition(
                 dest_position))
         {
             NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementTryPositionFail);
+            UCL_PROFILE_SCOPE(Game, Failed);
             PERF_SCOPE(mv_try_fail);
             branch = gb_physics;
             if (try_skip_on)
@@ -987,6 +1757,7 @@ void CMovementManager::move_along_path_body(
     else
     {
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementKinematic);
+        UCL_PROFILE_SCOPE(Game, Kinematic);
         PERF_SCOPE(mv_kinematic); // 28-updatecl-main.md: the branch without neighbours (SetPosition, DisableCharacter)
         if (try_skip_on)
             try_position_skip_reset(); // no neighbours: the next frame with some is a full check

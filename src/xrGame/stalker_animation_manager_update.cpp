@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "xrCore/Profiling/StalkerUpdateProfile.hpp"
 #include "stalker_animation_manager.h"
 #include "ai/stalker/ai_stalker.h"
 #include "game_object_space.h"
@@ -209,18 +210,32 @@ void CStalkerAnimationManager::update_impl()
     if (!object().g_Alive())
         return;
 
-    update_tracks();
-    play_delayed_callbacks();
+    {
+        UCL_PROFILE_SCOPE(Game, Tracks);
+        update_tracks();
+    }
+    {
+        UCL_PROFILE_SCOPE(Game, Callbacks);
+        play_delayed_callbacks();
+    }
 
-    if (play_script())
-        return;
+    {
+        UCL_PROFILE_SCOPE(Game, ScriptGlobal);
+        if (play_script())
+            return;
 
-    if (play_global())
-        return;
-
-    play_head();
-    play_torso();
-    play_legs();
+        if (play_global())
+            return;
+    }
+    {
+        UCL_PROFILE_SCOPE(Game, HeadTorso);
+        play_head();
+        play_torso();
+    }
+    {
+        UCL_PROFILE_SCOPE(Game, Legs);
+        play_legs();
+    }
 
     torso().synchronize(m_skeleton_animated, m_legs);
 }

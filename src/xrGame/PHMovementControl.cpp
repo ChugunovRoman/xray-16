@@ -1,4 +1,5 @@
 #include "StdAfx.h"
+#include "xrCore/Profiling/StalkerUpdateProfile.hpp"
 
 #include "PHMovementControl.h"
 #include "xrCDB/Intersect.hpp"
@@ -1079,6 +1080,7 @@ void CPHMovementControl::SetPosition(const Fvector& P)
 }
 bool CPHMovementControl::TryPosition(Fvector& pos)
 {
+    UCL_PROFILE_SCOPE(Game, Try);
     VERIFY_BOUNDARIES2(
         pos, ph_boundaries(), m_character->PhysicsRefObject(), "CPHMovementControl::TryPosition	arqument pos");
 

@@ -1,4 +1,7 @@
 #include "StdAfx.h"
+#include "PHCollideProfile.h"
+#include "PHCollideBatch.h"
+#include "xrCore/Profiling/StalkerUpdateProfile.hpp"
 
 #include "xrEngine/IGame_Persistent.h"
 
@@ -357,7 +360,16 @@ void CPHObject::CollideDynamicsBroadphase()
     auto& result = m_collide_spatial_overlap;
     PERF_INC(ph_broadphase_calls);
     SpatialCaller spatial_caller(SpatialQueryCaller::physics);
-    g_pGamePersistent->SpatialSpacePhysic.q_box(result, 0, STYPE_PHYSIC, spatial.sphere.P, AABB);
+    {
+        PH_COLLIDE_TIME(boxTime, Box);
+        UCL_PROFILE_SCOPE(Physics, Box);
+#if PH_BATCH_CHECK
+        if (!PHCollideBatch::boxes() || !PHCollideBatch::tryBox(this, result))
+#endif
+            g_pGamePersistent->SpatialSpacePhysic.q_box(result, 0, STYPE_PHYSIC, spatial.sphere.P, AABB);
+    }
+    PH_COLLIDE_TIME(filterTime, Filter);
+    PH_COLLIDE_UNITS(filterTime, result.size());
     PERF_ADD(ph_broadphase_results, result.size());
     m_collide_dyn_candidates.clear();
     m_collide_dyn_candidates.reserve(result.size());
@@ -502,6 +514,9 @@ void CPHObject::CollideDynamicsNarrow()
         CPHObject* obj2 = *it;
         if (!obj2->m_flags.test(st_dirty))
             continue;
+#if PH_BATCH_CHECK
+        PHCollideBatch::PairScope check(this, obj2);
+#endif
         NearCallback(this, obj2, dSpacedGeom(), obj2->dSpacedGeom());
     }
 }
@@ -511,7 +526,14 @@ void CPHObject::CollideStepPostBroadphase()
     {
         // F0 (plans/optimization_mt/21-physics-step.md): dynamic pairs, the frame step on the physics thread only.
         PERF_SCOPE_IF(ph_world->Processing(), ph_step_narrow);
-        CollideRayMotions();
+        {
+#if PH_COLLIDE_PROFILING
+            ph_collide_profile::Timer rayTime(ph_collide_profile::Rays, ph_collide_profile::Ray);
+#endif
+            CollideRayMotions();
+        }
+        PH_COLLIDE_TIME(pairTime, Pairs);
+        PH_COLLIDE_UNITS(pairTime, m_collide_dyn_candidates.size());
         CollideDynamicsNarrow();
     }
     if (CPHCollideValidator::DoCollideStatic(*this))
@@ -519,6 +541,9 @@ void CPHObject::CollideStepPostBroadphase()
         // physics/step/static_ai: the level mesh part of physics/step/static paid by live NPC controllers.
         PERF_SCOPE_IF(xray::perf::g_perf_metrics_active && ph_world->Processing() && IsAiController(this),
             ph_step_static_ai);
+#if PH_COLLIDE_PROFILING
+        ph_collide_profile::Timer meshTime(ph_collide_profile::Static, ph_collide_profile::Mesh);
+#endif
         CollideStatic(dSpacedGeom(), this);
     }
     CollideClearDirty();
@@ -533,6 +558,7 @@ void CPHObject::Collide()
     {
         // F0 (plans/optimization_mt/21-physics-step.md): q_box + filter, the frame step on the physics thread only.
         PERF_SCOPE_IF(ph_world->Processing(), ph_step_broadphase);
+        PH_COLLIDE_TIME(broadTime, Broad);
         CollideDynamicsBroadphase();
     }
     CollideStepPostBroadphase();
@@ -540,18 +566,27 @@ void CPHObject::Collide()
 
 void CPHObject::CollideDynamics()
 {
-    CollideDynamicsBroadphase();
-    CollideDynamicsNarrow();
+    {
+        UCL_PROFILE_SCOPE(Physics, Broad);
+        CollideDynamicsBroadphase();
+    }
+    {
+        UCL_PROFILE_SCOPE(Physics, Narrow);
+        CollideDynamicsNarrow();
+    }
 }
 
 void CPHObject::reinit_single()
 {
+    UCL_PROFILE_SCOPE(Physics, Reset);
     IslandReinit();
     const ptrdiff_t offset = s_spatial_data_offset.load(std::memory_order_relaxed);
     for (ISpatial* sp : m_collide_spatial_overlap)
     {
         CPHObject* obj = PhObjectFromSpatial(sp, offset);
-        if (!obj)
+        // q_box may return the owner. Its island was already reset above,
+        // with no collision callbacks between the two visits.
+        if (!obj || obj == this)
             continue;
         obj->IslandReinit();
     }
@@ -570,6 +605,7 @@ void CPHObject::step_prediction(float time)
 }
 bool CPHObject::step_single(dReal step)
 {
+    UCL_PROFILE_SCOPE(Physics, Step);
     // Both collisions below are probes: the island is stepped only when the first one merged nothing.
     PhProbeCollideScope probe;
     CollideDynamics();
@@ -577,10 +613,16 @@ bool CPHObject::step_single(dReal step)
     if (ret)
     {
         // PhTune							(step);
-        IslandStep(step);
+        {
+            UCL_PROFILE_SCOPE(Physics, Solve);
+            IslandStep(step);
+        }
         reinit_single();
         // PhDataUpdate					(step);
-        spatial_move();
+        {
+            UCL_PROFILE_SCOPE(Physics, Publish);
+            spatial_move();
+        }
         CollideDynamics();
         ret = !m_island.IsObjGroun();
     }
@@ -607,6 +649,7 @@ void CPHObject::step(float time) // it is still not a true step for object becau
 
 bool CPHObject::DoCollideObj()
 {
+    UCL_PROFILE_SCOPE(Physics, Initial);
     PhProbeCollideScope probe;
     CollideDynamics();
     bool ret = m_island.IsObjGroun();
@@ -631,7 +674,11 @@ void CPHObject::UnFreezeContent()
 
 void CPHObject::spatial_refresh_bounds()
 {
+#if PH_BATCH_CHECK
+    PHCollideBatch::refreshBounds(this);
+#else
     get_spatial_params();
+#endif
 }
 
 void CPHObject::spatial_register()

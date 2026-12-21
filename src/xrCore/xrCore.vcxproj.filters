@@ -662,6 +662,9 @@
     <ClInclude Include="Profiling\PerfMetrics.hpp">
       <Filter>Profiling</Filter>
     </ClInclude>
+    <ClInclude Include="Profiling\StalkerUpdateProfile.hpp">
+      <Filter>Profiling</Filter>
+    </ClInclude>
     <ClInclude Include="Platform\HwProfile.h">
       <Filter>Platform</Filter>
     </ClInclude>

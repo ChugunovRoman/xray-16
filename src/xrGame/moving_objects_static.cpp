@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "xrCore/Profiling/StalkerUpdateProfile.hpp"
 #include "moving_objects.h"
 #include "ai_space.h"
 #include "xrAICore/Navigation/level_graph.h"
@@ -28,6 +29,7 @@ bool moving_objects::collided_static(const Fvector& position, const float& radiu
 
 bool moving_objects::collided_static(moving_object* object, const Fvector& dest_position)
 {
+    UCL_PROFILE_SCOPE(Game, StaticTest);
     float radius = object->radius() + ai().level_graph().header().cell_size() * .5f;
     float linear_velocity = dest_position.distance_to(object->position()) / time_to_check;
     float distance_to_check = time_to_check * linear_velocity;
@@ -125,11 +127,17 @@ public:
 
 void moving_objects::fill_nearest_list(const Fvector& position, const float& radius, moving_object* object)
 {
-    Level().ObjectSpace.GetNearest(
-        m_spatial_objects, m_nearest_static, position, radius, const_cast<CEntityAlive*>(&object->object()));
+    {
+        UCL_PROFILE_SCOPE(Game, StaticNearby);
+        Level().ObjectSpace.GetNearestImpl(m_nearest_static, position, radius,
+            const_cast<CEntityAlive*>(&object->object()), false, &m_spatial_objects, CObjectSpace::NearestSource::Obstacles);
+    }
 
-    m_nearest_static.erase(std::remove_if(m_nearest_static.begin(), m_nearest_static.end(), ignore_predicate(object)),
-        m_nearest_static.end());
+    {
+        UCL_PROFILE_SCOPE(Game, StaticFilter);
+        m_nearest_static.erase(std::remove_if(m_nearest_static.begin(), m_nearest_static.end(), ignore_predicate(object)),
+            m_nearest_static.end());
+    }
 }
 
 void moving_objects::query_action_static(

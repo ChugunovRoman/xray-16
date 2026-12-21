@@ -1,4 +1,5 @@
 #include "StdAfx.h"
+#include "xrCore/Profiling/StalkerUpdateProfile.hpp"
 
 #include "PHDynamicData.h"
 #include "Physics.h"
@@ -31,18 +32,28 @@ CPHAICharacter::CPHAICharacter() { m_forced_physics_control = false; }
 void CPHAICharacter::Create(dVector3 sizes)
 {
     inherited::Create(sizes);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    ph_initial::registerSpace(m_space);
+#endif
 
     m_forced_physics_control = false; //.
 }
 bool CPHAICharacter::TryPosition(Fvector pos, bool exact_state)
 {
+    UCL_PROFILE_ROOT(Physics, m_phys_ref_object && m_phys_ref_object->IsStalker() ?
+        u32(m_phys_ref_object->ObjectID()) : u32(-1));
     PERF_INC(ph_try_position_calls);
     if (!b_exist)
         return false;
     if (m_forced_physics_control || JumpState())
         return false; // b_was_on_object||b_on_object||
-    if (DoCollideObj())
-        return false;
+    {
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+        ph_initial::Scope initial(dSpacedGeom());
+#endif
+        if (DoCollideObj())
+            return false;
+    }
     Fvector current_pos;
     GetPosition(current_pos);
     Fvector cur_vel;

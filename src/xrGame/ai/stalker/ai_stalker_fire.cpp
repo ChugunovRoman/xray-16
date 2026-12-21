@@ -2359,7 +2359,8 @@ struct Stream
         }
         pose.next = pending;
         pending = &pose;
-        if (++count == 8)
+        static const unsigned grain = strstr(Core.Params, "-oh_pose4") ? 4 : 8;
+        if (++count == grain)
             submit();
         return true;
     }
@@ -2554,7 +2555,12 @@ void Pose::run()
                 continue;
             const collide::ray_defs ray(plan.origin, r.direction, plan.length, CDB::OPT_CULL, collide::rqtBoth);
             if (!CCF_Skeleton::RaySnapshotMayHit(shape, ray))
+            {
+                static const bool boundsMiss = strstr(Core.Params, "-oh_bounds_miss") != nullptr;
+                if (boundsMiss)
+                    sample->hits[i] = &empty;
                 continue;
+            }
             CCF_Skeleton::IntersectRaySnapshot(shape, ray, out);
             ++tests;
             sample->hits[i] = out.empty() ? &empty : &results.emplace_back(std::move(out));
@@ -2569,6 +2575,7 @@ void Pose::run()
 struct Stats
 {
     u32 picks{}, rays{}, statics{}, ordered{}, repaired{}, matched{}, exact{}, stale{}, captured{}, errors{};
+    u32 unbound{}, noSlot{}, noPose{}, changed{}, late{}, missingHit{};
     u32 atLogic{}, atNonRT{}, atSequence{};
     u32 launched{}, done{}, byNonRT{}, used{}, tasks{};
     u32 compactRays{}, probes{}, poses{}, earlyHits{}, tests{}, readyPoses{};
@@ -2591,6 +2598,8 @@ struct Stats
             Msg("* [pseq_nonrt] tasks=%u plans=%u done=%u by_nonrt=%u compact=%u used=%u submit_ms=%.3f worker_ms=%.3f overlap_ms=%.3f",
                 tasks, launched, done, byNonRT, compactRays, used, xray::perf::TicksToMilliseconds(submit),
                 xray::perf::TicksToMilliseconds(worker), xray::perf::TicksToMilliseconds(overlap));
+        Msg("* [oh_miss] unbound=%u no_slot=%u no_pose=%u changed=%u late=%u missing_hit=%u stale=%u used=%u",
+            unbound, noSlot, noPose, changed, late, missingHit, stale, exact);
         Msg("* [oh_pipeline] verify=%u picks=%u rays=%u static=%u ordered=%u repaired=%u matched=%u "
             "exact=%u stale=%u captured=%u errors=%u logic=%u nonrt=%u sequence=%u",
             u32(verify()), picks, rays, statics, ordered, repaired, matched, exact, stale, captured, errors,
@@ -2733,10 +2742,26 @@ struct Apply
     {
         const auto* s = bindings[index].sample;
         if (!s || !s->slot)
+        {
+            ++(s ? stats.noSlot : stats.unbound);
             return false;
+        }
         const auto* pose = s->slot->pose.load(std::memory_order_acquire);
-        if (!pose || pose->form != form || !pose->ready.load(std::memory_order_acquire) || !s->hits[n])
+        if (!pose || pose->form != form)
+        {
+            ++(pose ? stats.changed : stats.noPose);
             return false;
+        }
+        if (!pose->ready.load(std::memory_order_acquire))
+        {
+            ++stats.late;
+            return false;
+        }
+        if (!s->hits[n])
+        {
+            ++stats.missingHit;
+            return false;
+        }
         const auto status = pose->form->ConsumeRaySnapshot(pose->shape, ray, *s->hits[n], result, verify());
         if (status == CCF_Skeleton::PreparedRayResult::Stale)
         {
@@ -2745,6 +2770,12 @@ struct Apply
         }
         if (status == CCF_Skeleton::PreparedRayResult::Mismatch)
             mismatch("exact");
+        if (verify() && s->hits[n]->empty() && !CCF_Skeleton::RaySnapshotMayHit(pose->shape, ray))
+        {
+            Level().ObjectSpace.RayQuery(result, form, ray);
+            if (!result.r_results().empty())
+                mismatch("bounds_miss");
+        }
         ++stats.exact;
         stats.earlyHits += pose->early;
         return true;
@@ -3743,6 +3774,13 @@ public:
         world.reset();
     }
 
+    std::shared_ptr<const ISpatial_DB::FireConeTree> previousTree() const
+    {
+        if (!world || !batch || frame + 1 != Device.dwFrame || batch->tree.branches.empty())
+            return {};
+        return {batch, &batch->tree};
+    }
+
     // Only the owner accesses the index. The previous game thread has joined.
     void reset()
     {
@@ -4335,8 +4373,33 @@ static void depQueryEnd(u64 start, const Fvector& position, const Fvector& direc
 #endif
 
 #if defined(XR_ARCHITECTURE_X64)
+// The old batch owns immutable arrays. The alias keeps them alive even
+// after reset, and cancelled jobs never use the game objects in handles.
+struct UpdateNeighbours
+{
+    static bool enabled()
+    {
+        static const bool on = Spatial::prepareNeighbours(Core.Params) &&
+            fire_pipeline::enabled();
+        return on;
+    }
+
+    static void begin()
+    {
+        if (enabled())
+            g_pGamePersistent->SpatialSpace.begin_neighbours(RecentFire::get().previousTree());
+    }
+
+    static void end(bool closing = false)
+    {
+        if (enabled())
+            g_pGamePersistent->SpatialSpace.end_neighbours(closing);
+    }
+};
+
 void CloseObjectHandlerPipeline()
 {
+    UpdateNeighbours::end(true);
     if (fire_pipeline::enabled())
         RecentFire::get().close();
 }
@@ -4345,6 +4408,7 @@ void CloseObjectHandlerPipeline()
 void OhDepFrame()
 {
 #if defined(XR_ARCHITECTURE_X64)
+    UpdateNeighbours::begin();
     if (RecentFire::enabled())
         RecentFire::get().reset();
 #endif
@@ -4425,6 +4489,8 @@ void OhDepDrop(CAI_Stalker& npc)
 void OhDepStage(u32 index)
 {
 #if defined(XR_ARCHITECTURE_X64)
+    if (index == 0)
+        UpdateNeighbours::end();
     if (index == 0 && RecentFire::enabled())
         RecentFire::get().launch();
     else if (index && fire_pipeline::enabled() && RecentFire::enabled())

@@ -1,6 +1,9 @@
 #include "StdAfx.h"
+#include "PHCollideProfile.h"
+#include "PHCollideBatch.h"
 
 #include "PHWorld.h"
+#include "Physics.h"
 #include "tri-colliderknoopc/dTriList.h"
 #include "PhysicsCommon.h"
 
@@ -54,6 +57,120 @@
 ///////////////////////////////////////////////////////////
 // BOOL		g_bDebugDumpPhysicsStep				= 0;
 CPHWorld* ph_world = 0;
+
+#if PH_COLLIDE_PROFILING
+namespace ph_collide_profile
+{
+namespace
+{
+// One outstanding step in the active physics world. The wake event
+// publishes the reset, the done event publishes the worker's counters.
+// Print only on main after WaitPhysicsStep, outside PhysicsOverlapJoin.
+struct Frame
+{
+    u64 kick{}, start{}, finish{}, waitStart{}, waitEnd{};
+    u64 collide{}, first{}, longest{};
+    u32 steps{}, frame{};
+};
+Frame frame;
+Window window;
+thread_local Frame* worker = nullptr;
+constexpr u32 rate = 16;
+
+enum Mode { Off, Timings, Sample, Detail };
+Mode mode()
+{
+    static const Mode selected = strstr(Core.Params, "-ph_collide_detail") ? Detail :
+        strstr(Core.Params, "-ph_collide_profile") ? Sample :
+        strstr(Core.Params, "-ph_collide_stats") ? Timings : Off;
+    return selected;
+}
+
+struct Pass
+{
+    Frame* step;
+    u64 start;
+    u32 skip;
+    bool sampling;
+
+    Pass(u32 serial, u32 objects) : step(worker)
+    {
+        sampling = step && mode() >= Sample;
+        if (!step)
+            return;
+        window.initial += objects;
+        ++window.steps;
+        // Rotate the sampled list positions across substeps without touching game RNG.
+        skip = (serial * 2654435761u) >> 28;
+        start = Ticks();
+    }
+
+    bool select()
+    {
+        if (!sampling)
+            return false;
+        ++window.visited;
+        if (skip)
+        {
+            --skip;
+            return false;
+        }
+        skip = rate - 1;
+        ++window.sampled;
+        return true;
+    }
+
+    ~Pass()
+    {
+        if (!step)
+            return;
+        const u64 time = Ticks() - start;
+        if (!step->steps++)
+            step->first = time;
+        step->collide += time;
+        step->longest = std::max(step->longest, time);
+    }
+};
+
+void report()
+{
+    using xray::perf::TicksToMilliseconds;
+    if (!frame.waitEnd)
+        return;
+
+    const auto ms = [](u64 value) { return TicksToMilliseconds(value); };
+    const auto& f = frame;
+    Msg("* [ph_frame] frame=%u mode=%u steps=%u wake=%.6f wall=%.6f collide=%.6f first=%.6f longest=%.6f "
+        "available=%.6f wait=%.6f tail=%.6f", f.frame, u32(mode()), f.steps, ms(f.start - f.kick),
+        ms(f.finish - f.start), ms(f.collide), ms(f.first), ms(f.longest), ms(f.waitStart - f.kick),
+        ms(f.waitEnd - f.waitStart), ms(f.finish > f.waitStart ? f.finish - f.waitStart : 0));
+    TracyPlot("ph_collide/ms", ms(f.collide));
+    TracyPlot("ph_collide/tail_ms", ms(f.finish > f.waitStart ? f.finish - f.waitStart : 0));
+    frame.waitEnd = 0;
+    if (mode() < Sample || ++window.frames < 32)
+        return;
+
+    constexpr const char* domains[] = { "object", "npc", "other", "mesh", "ray" };
+    constexpr const char* parts[] = { "Total", "Broad", "Box", "Filter", "Rays", "Pairs", "Static", "Near",
+        "Notify", "Merge", "Wake", "Geometry", "Apply", "Surface", "Callbacks", "Init", "Attach",
+        "Primitive", "Refill", "Walk", "Finish" };
+    static_assert(sizeof(domains) / sizeof(*domains) == Domains && sizeof(parts) / sizeof(*parts) == Parts);
+    Msg("* [ph_window] first=%u last=%u frames=%u rate=%u steps=%u initial=%u visited=%u sampled=%u detail=%u",
+        window.first, f.frame, window.frames, rate, window.steps, window.initial, window.visited, window.sampled,
+        u32(window.detail));
+    for (u32 i = 0; i < Domains; ++i)
+        for (u32 j = 0; j < Parts; ++j)
+        {
+            const auto& row = window.rows[i][j];
+            if (row.calls)
+                Msg("* [ph_part] first=%u domain=%s part=%s n=%u units=%u ms=%.6f self=%.6f", window.first,
+                    domains[i], parts[j], row.calls, row.units, ms(row.total), ms(row.self));
+        }
+    window = {};
+}
+} // namespace
+} // namespace ph_collide_profile
+#endif
 
 namespace
 {
@@ -350,6 +467,9 @@ dVector3 center			=	{level_center.x,0.f,level_center.z};
 void CPHWorld::Destroy()
 {
     ZoneScoped;
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    ph_initial::retire(true);
+#endif
 
     // Phase 3: stop the dedicated physics thread first, before anything it could touch (Mesh,
     // m_commander, ODE world) is torn down below. By the time Destroy() runs the frame cycle for
@@ -427,6 +547,9 @@ void CPHWorld::OnFrameStep()
 
 void CPHWorld::BeginSchedulerOverlapFrame()
 {
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    ph_initial::retire(false);
+#endif
     m_begin_camera_pos = Device.vCameraPosition; // used by the Kick only in game/render overlap frames
 #if XR_PERF_METRICS
     m_overlap_begin_ticks = xray::perf::Ticks();
@@ -566,7 +689,21 @@ void CPHWorld::PhysicsWorkerLoop()
         }
         {
             PERF_SCOPE(ph_step_wall);
+#if PH_COLLIDE_PROFILING
+            if (ph_collide_profile::mode())
+            {
+                ph_collide_profile::worker = &ph_collide_profile::frame;
+                ph_collide_profile::frame.start = xray::perf::Ticks();
+            }
+#endif
             OnFrameStep();
+#if PH_COLLIDE_PROFILING
+            if (ph_collide_profile::worker)
+            {
+                ph_collide_profile::frame.finish = xray::perf::Ticks();
+                ph_collide_profile::worker = nullptr;
+            }
+#endif
         }
         m_physics_done.Set();
     }
@@ -594,6 +731,23 @@ void CPHWorld::KickPhysicsOverlap()
     m_step_running.store(true, std::memory_order_release);
     m_physics_in_flight = true;
     m_physics_done.Reset();
+#if PH_COLLIDE_PROFILING
+    if (ph_collide_profile::mode())
+    {
+        auto& sample = ph_collide_profile::frame;
+        auto& totals = ph_collide_profile::window;
+        if (!totals.frames || totals.first + totals.frames != Device.dwFrame)
+        {
+            if (totals.frames || totals.steps)
+                totals = {};
+            totals.first = Device.dwFrame;
+            totals.detail = ph_collide_profile::mode() == ph_collide_profile::Detail;
+        }
+        sample = {};
+        sample.frame = Device.dwFrame;
+        sample.kick = xray::perf::Ticks();
+    }
+#endif
     m_physics_wake.Set();
 }
 
@@ -603,7 +757,17 @@ void CPHWorld::WaitPhysicsStep()
     // EndSecondVPCalculateParallel(). Full thread teardown is Destroy()'s job.
     if (!m_physics_in_flight)
         return;
+#if PH_COLLIDE_PROFILING
+    const u64 waitStart = ph_collide_profile::mode() ? xray::perf::Ticks() : 0;
+#endif
     m_physics_done.Wait();
+#if PH_COLLIDE_PROFILING
+    if (waitStart)
+    {
+        ph_collide_profile::frame.waitEnd = xray::perf::Ticks();
+        ph_collide_profile::frame.waitStart = waitStart;
+    }
+#endif
     m_physics_in_flight = false;
     m_step_running.store(false, std::memory_order_release);
 }
@@ -611,6 +775,10 @@ void CPHWorld::WaitPhysicsStep()
 void CPHWorld::JoinPhysicsOverlap()
 {
     WaitPhysicsStep();
+#if PH_COLLIDE_PROFILING
+    if (ph_collide_profile::mode())
+        ph_collide_profile::report();
+#endif
     flush_deferred_mutations();
     // Lua-wrapping physics_world():add_call() entries (see AddCall): drained here on the main thread, once
     // per frame that actually stepped (FrameStep may run zero substeps, e.g. paused or a short frame).
@@ -688,6 +856,12 @@ void CPHWorld::Step()
         ZoneScopedN("ph_collide");
         PERF_SCOPE(ph_collide);
         PERF_SCOPE_IF(frame_step, ph_step_collide);
+#if PH_COLLIDE_PROFILING
+        ph_collide_profile::Pass pass(u32(m_steps_num), u32(m_objects.count()));
+#endif
+#if PH_BATCH_CHECK
+        PHCollideBatch batch(frame_step && s_tl_physics_task_worker, m_objects, m_steps_num);
+#endif
         // Collide must stay on one thread: q_box + smart_cast + NearCallback/ODE must not span a gap where
         // another thread can spatial_unregister or destroy ISpatial* seen in the query (parallel broadphase
         // alone caused use-after-free / invalid vptr in smart_cast).
@@ -697,7 +871,17 @@ void CPHWorld::Step()
 #ifdef DEBUG
             debug_output().DBG_ObjBeforeCollision(obj);
 #endif
-            obj->Collide();
+#if PH_COLLIDE_PROFILING
+            if (pass.select())
+            {
+                ZoneScopedN("ph_collide/sample");
+                ph_collide_profile::Timer root(ph_collide_profile::Total, ph_collide_profile::Object,
+                    &ph_collide_profile::window);
+                obj->Collide();
+            }
+            else
+#endif
+                obj->Collide();
 #ifdef DEBUG
             debug_output().DBG_ObjAfterCollision(obj);
 #endif

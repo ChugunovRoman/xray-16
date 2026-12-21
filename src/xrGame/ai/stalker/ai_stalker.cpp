@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "xrCore/Profiling/StalkerUpdateProfile.hpp"
 #if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
 #include <xmmintrin.h>
 #endif
@@ -1204,6 +1205,44 @@ bool CAI_Stalker::TrySkipUpdateCLLod()
 
     const bool profile = npc_cpp_profile::enabled();
 
+    // A full tick is mandatory if every possible cadence fires. Seen and actor
+    // combat overrides use 2 even in the far tier. Other guards can only veto
+    // skipping. Never predict a skip or move state reads across an UpdateCL.
+    static const bool gate = strstr(Core.Params, "-ucl_gate") != nullptr;
+    static const bool dueFast = gate || strstr(Core.Params, "-ucl_due") != nullptr;
+    static const bool dueVerify = strstr(Core.Params, "-ucl_due_verify") != nullptr ||
+        strstr(Core.Params, "-ucl_gate_verify") != nullptr;
+    bool mandatory = false;
+    if (dueFast && !profile)
+    {
+        const u32 phase = Device.dwFrame + ID();
+        const u32 base = far_tier ? 3u : 2u;
+        // A far combatant can use period 2 only with a configured override.
+        const bool period2 = !gate || !far_tier || (combat_interval &&
+            (npc_ucl_lod_combat_seen_dist > 0 || npc_ucl_lod_combat_actor_dist > 0));
+        const bool due = (!period2 || (phase & 1u) == 0) && (!far_tier || phase % 3 == 0) &&
+            (combat_interval <= base || phase % combat_interval == 0);
+        // No skip is legal beyond the time cap, regardless of weapon or combat
+        // state. Leave the original check below as the verification reference.
+        mandatory = due || (gate && Device.dwTimeGlobal - last_client_update_time() +
+            Device.dwTimeDelta > u32(npc_perf_ucl_lod_max_delta_ms));
+        if (mandatory && !dueVerify)
+        {
+            if (due)
+                PERF_INC(stk_ucl_lod_full);
+            else
+                PERF_INC(stk_ucl_lod_deny_timecap);
+            return false;
+        }
+        if (dueVerify && mandatory)
+        {
+            static u32 checks = 0, capped = 0;
+            capped += !due;
+            if (++checks % 65536 == 0)
+                Msg("* [ucl_due] checked=%u capped=%u", checks, capped);
+        }
+    }
+
     // A fight: the target, the hit reaction, the shots and the recoil need every frame (and the fight is what the
     // player looks at, at any distance)
     // Near stalkers take the combat branch unconditionally. Both tiers use the same
@@ -1217,6 +1256,7 @@ bool CAI_Stalker::TrySkipUpdateCLLod()
     bool weapon_busy = false;
     if (!use_combat_tier)
     {
+        UCL_PROFILE_SCOPE(Game, LodWeapon);
         CInventoryItem* active_item = inventory().ActiveItem();
         CWeapon* weapon = active_item ? active_item->cast_weapon() : nullptr;
         if (weapon)
@@ -1244,6 +1284,7 @@ bool CAI_Stalker::TrySkipUpdateCLLod()
     //  - bone particles (their life time counts the frame delta per UpdateCL);
     //  - a busy weapon (see above; not in the combat tier: the weapon runs its own UpdateCL every frame anyway)
     const auto needs_every_frame = [this]() {
+        UCL_PROFILE_SCOPE(Game, LodGuards);
         CPHMovementControl* movement_control = character_physics_support()->movement();
         return this == Level().CurrentEntity() || this == Level().CurrentViewEntity() ||
             Device.m_SecondViewport.IsSVPActive() || Device.dwFrame - spawn_time() < UCL_LOD_SPAWN_FRAMES ||
@@ -1401,6 +1442,9 @@ bool CAI_Stalker::TrySkipUpdateCLLod()
     // The combat tier: the recoil relaxes by the frame delta of each call (CWeaponShotEffector::Relax) - keep its pace
     // on the skipped frames, the shots of the weapon (its own UpdateCL) read it
     {
+        if (dueVerify && mandatory)
+            Msg("! [ucl_due] mismatch frame=%u id=%u", Device.dwFrame, u32(ID()));
+        UCL_PROFILE_SCOPE(Game, Skip);
         PERF_SCOPE(stk_ucl_lod_skip_path); // 26-framemove-game-next.md: the skipped frame itself, inside lod_decide
         if (combat_tier && weapon_shot_effector().IsActive())
             weapon_shot_effector().Update();
@@ -1716,6 +1760,7 @@ void CAI_Stalker::UpdateDeadShedLod()
 
 void CAI_Stalker::UpdateCL()
 {
+    UCL_PROFILE_ROOT(Game, ID());
     ZoneScopedN("ucl_CAI_Stalker");
     // 39-ucl-stalker-spike.md: every piece of UpdateCL is in a subzone (lod_decide, prologue and the stages below), so
     // the own time of ucl_CAI_Stalker is only the zone edges and the few compares between them. A long own time then
@@ -1732,6 +1777,7 @@ void CAI_Stalker::UpdateCL()
     bool lod_skip;
     {
         ZoneScopedN("ucl_stalker_lod_decide");
+        UCL_PROFILE_SCOPE(Game, Lod);
         PERF_SCOPE(stk_ucl_lod_decide); // 26-framemove-game-next.md: the rest of ucl/stalker
         lod_skip = TrySkipUpdateCLLod();
     }
@@ -1791,6 +1837,7 @@ void CAI_Stalker::UpdateCL()
     {
         {
             ZoneScopedN("ucl_stalker_object_handler");
+            UCL_PROFILE_SCOPE(Game, Handler);
             PERF_SCOPE(stk_ucl_object_handler); // 24-critical-path.md, M2: stalker/ucl/* - the stages of UpdateCL
             // 22-game-thread.md, step 1: the object handler LOD of idle far stalkers (TrySkipObjectHandlerLod)
             if (TrySkipObjectHandlerLod())
@@ -1848,6 +1895,7 @@ void CAI_Stalker::UpdateCL()
             movement().speed(character_physics_support()->movement()) > EPS_L)
         {
             ZoneScopedN("ucl_stalker_danger_movement_sound");
+            UCL_PROFILE_SCOPE(Game, DangerSound);
             PERF_SCOPE(stk_ucl_danger_sound);
             if ((eBodyStateStand == movement().body_state()) && (eMovementTypeRun == movement().movement_type()))
             {
@@ -1863,6 +1911,7 @@ void CAI_Stalker::UpdateCL()
     START_PROFILE("stalker/client_update/inherited")
     {
         ZoneScopedN("ucl_stalker_inherited");
+        UCL_PROFILE_SCOPE(Game, Inherited);
         PERF_SCOPE(stk_ucl_inherited);
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerUpdateCLInherited);
         inherited::UpdateCL();
@@ -1872,6 +1921,7 @@ void CAI_Stalker::UpdateCL()
     START_PROFILE("stalker/client_update/physics")
     {
         ZoneScopedN("ucl_stalker_physics");
+        UCL_PROFILE_SCOPE(Game, Support);
         PERF_SCOPE(stk_ucl_physics);
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerUpdateCLPhysics);
         m_pPhysics_support->in_UpdateCL();
@@ -1885,6 +1935,7 @@ void CAI_Stalker::UpdateCL()
         START_PROFILE("stalker/client_update/sight_manager")
         {
             ZoneScopedN("ucl_stalker_sight_update");
+            UCL_PROFILE_SCOPE(Game, Sight);
             PERF_SCOPE(stk_ucl_sight);
             NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerUpdateCLSightManager);
             try
@@ -1903,6 +1954,7 @@ void CAI_Stalker::UpdateCL()
         START_PROFILE("stalker/client_update/exec_look")
         {
             ZoneScopedN("ucl_stalker_exec_look");
+            UCL_PROFILE_SCOPE(Game, Look);
             PERF_SCOPE(stk_ucl_exec_look);
             NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerUpdateCLExecLook);
             Exec_Look(client_update_fdelta());
@@ -1912,6 +1964,7 @@ void CAI_Stalker::UpdateCL()
         START_PROFILE("stalker/client_update/step_manager")
         {
             ZoneScopedN("ucl_stalker_step_manager");
+            UCL_PROFILE_SCOPE(Game, Steps);
             PERF_SCOPE(stk_ucl_step_manager);
             NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerUpdateCLStepManager);
             CStepManager::update(false);
@@ -1924,6 +1977,7 @@ void CAI_Stalker::UpdateCL()
             NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerUpdateCLWeaponEffector);
             if (weapon_shot_effector().IsActive())
             {
+                UCL_PROFILE_SCOPE(Game, Effector);
                 PERF_SCOPE(stk_ucl_shot_effector);
                 weapon_shot_effector().Update();
             }

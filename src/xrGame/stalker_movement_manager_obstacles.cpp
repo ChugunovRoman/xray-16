@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "xrCore/Profiling/StalkerUpdateProfile.hpp"
 #include "stalker_movement_manager_obstacles.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #include "stalker_movement_manager_space.h"
@@ -57,6 +58,7 @@ CRestrictedObject* stalker_movement_manager_obstacles::create_restricted_object(
 
 void stalker_movement_manager_obstacles::rebuild_path()
 {
+    UCL_PROFILE_SCOPE(Game, Rebuild);
     level_path().make_inactual();
 
     // building level path
@@ -132,6 +134,7 @@ void stalker_movement_manager_obstacles::move_along_path_impl(
         {
             // 28-updatecl-main.md: movement/obstacles = the obstacle queries and the path rebuild they ask for
             PERF_SCOPE(mv_obstacles);
+            UCL_PROFILE_SCOPE(Game, Dynamic);
             m_dynamic_obstacles.update();
         }
         if (!m_dynamic_obstacles.movement_enabled())
@@ -148,6 +151,7 @@ void stalker_movement_manager_obstacles::move_along_path_impl(
 
     {
         PERF_SCOPE(mv_obstacles);
+        UCL_PROFILE_SCOPE(Game, Static);
         m_static_obstacles.update();
 
         if (
@@ -181,7 +185,12 @@ void stalker_movement_manager_obstacles::move_along_path(
         return;
     }
 
-    if (!ai().doors().actualize_doors_state(*m_doors_actor, old_desirable_speed()))
+    const bool doorsReady = [this]
+    {
+        UCL_PROFILE_SCOPE(Game, Doors);
+        return ai().doors().actualize_doors_state(*m_doors_actor, old_desirable_speed());
+    }();
+    if (!doorsReady)
     {
         //		Msg							( "%6d stalker %s waits for the some door to be open/closed",
         //Device.dwTimeGlobal,

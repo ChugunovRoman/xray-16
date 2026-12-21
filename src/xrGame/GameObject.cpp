@@ -1,4 +1,5 @@
 #include "pch_script.h"
+#include "xrCore/Profiling/StalkerUpdateProfile.hpp"
 #include "addon_object_events.h"
 #include "addon_event_bus.h"
 #include <tracy/Tracy.hpp>
@@ -2251,6 +2252,7 @@ void CGameObject::UpdateCL()
     const bool perf_actor = (xray::perf::g_perf_metrics_active || xray::perf::SpikeActive()) && cast_actor();
     if (!is_long_dead)
     {
+        UCL_PROFILE_SCOPE(Game, Spatial);
         ZoneScopedN("ucl_go/spatial_update");
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::GameObjectUpdateCLSpatial);
         PERF_SCOPE_IF(perf_actor, go_ucl_spatial_actor);
@@ -2261,6 +2263,7 @@ void CGameObject::UpdateCL()
 
     // crow
     {
+        UCL_PROFILE_SCOPE(Game, Crow);
         ZoneScopedN("ucl_go/crow");
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::GameObjectUpdateCLCrow);
         PERF_SCOPE_IF(perf_actor, go_ucl_crow_actor);
@@ -2283,6 +2286,7 @@ void CGameObject::UpdateCL()
         return;
 
     {
+        UCL_PROFILE_SCOPE(Game, Matrix);
         ZoneScopedN("ucl_go/matrix_change");
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::GameObjectUpdateCLMatrixChange);
         PERF_SCOPE_IF(perf_actor, go_ucl_matrix_actor);

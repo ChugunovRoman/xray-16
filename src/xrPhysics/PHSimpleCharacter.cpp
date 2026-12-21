@@ -405,6 +405,9 @@ void CPHSimpleCharacter::Destroy()
     if (!b_exist)
         return;
     PH_STEP_HAZARD("CPHSimpleCharacter::Destroy");
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    ph_initial::forgetSpace(m_space);
+#endif
 
     SetPhysicsRefObject(NULL);
 

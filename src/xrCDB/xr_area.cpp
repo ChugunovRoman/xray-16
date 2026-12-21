@@ -77,6 +77,21 @@ int CObjectSpace::GetNearest(xr_vector<ISpatial*>& q_spatial, xr_vector<IGameObj
 int CObjectSpace::GetNearestImpl(xr_vector<IGameObject*>& q_nearest, const Fvector& point, float range,
     IGameObject* ignore_object, bool first_only, xr_vector<ISpatial*>* scratch)
 {
+    return GetNearestImpl(q_nearest, point, range, ignore_object, first_only, scratch, NearestSource::Generic);
+}
+
+int CObjectSpace::GetNearestImpl(xr_vector<IGameObject*>& q_nearest, const Fvector& point, float range,
+    IGameObject* ignore_object, bool first_only, xr_vector<ISpatial*>* scratch, NearestSource source)
+{
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    // Only the two movement consumers opt in. A cache hit must still win,
+    // including the original quantization, ID validation and expiry rules.
+    static const bool batch = Spatial::prepareNeighbours(Core.Params);
+    const bool prepare = batch && source != NearestSource::Generic && ignore_object;
+    const bool obstacle = source == NearestSource::Obstacles;
+    if (prepare)
+        SpatialSpace->note_neighbour(ignore_object->ID(), obstacle, point, range);
+#endif
     ZoneScoped;
     SpatialCaller spatial_caller(SpatialQueryCaller::nearest);
 
@@ -119,7 +134,10 @@ int CObjectSpace::GetNearestImpl(xr_vector<IGameObject*>& q_nearest, const Fvect
     Q.set(point, range);
     Fvector B;
     B.set(range, range, range);
-    SpatialSpace->q_box(q_spatial, 0, STYPE_COLLIDEABLE, point, B);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    if (!prepare || !SpatialSpace->prepared_neighbours(q_spatial, ignore_object->ID(), obstacle, point, range))
+#endif
+        SpatialSpace->q_box(q_spatial, 0, STYPE_COLLIDEABLE, point, B);
 
     // Collect ALL matching objects (no ignore_object filter) so the cache stores the full set.
     xr_vector<u16> all_ids;

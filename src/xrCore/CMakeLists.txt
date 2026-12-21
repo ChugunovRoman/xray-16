@@ -476,6 +476,7 @@ target_sources_grouped(
     Profiling/IniLoadStats.hpp
     Profiling/PerfMetrics.cpp
     Profiling/PerfMetrics.hpp
+    Profiling/StalkerUpdateProfile.hpp
     Profiling/PerfMetricsList.inl
     Profiling/StartupMarks.cpp
     Profiling/StartupMarks.hpp

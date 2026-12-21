@@ -3,6 +3,7 @@
 //////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "xrCore/Profiling/StalkerUpdateProfile.hpp"
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #include "xrCDB/ISpatial.h"
 #include "ai_debug.h"
@@ -572,6 +573,7 @@ void CCustomMonster::UpdateCL()
     NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::CustomMonsterUpdateCL);
     START_PROFILE("CustomMonster/client_update")
     {
+        UCL_PROFILE_SCOPE(Game, Delta);
         ZoneScopedN("ucl_cm_client_delta");
         const u32 elapsed = Device.dwTimeGlobal - m_last_client_update_time;
         // The UpdateCL LOD (stage 3 of plans/optimization_arch/NPC_UPDATECL_WORKERS_2026-10-08.md): the first full
@@ -602,6 +604,7 @@ void CCustomMonster::UpdateCL()
 
     START_PROFILE("CustomMonster/client_update/inherited")
     {
+        UCL_PROFILE_SCOPE(Game, Base);
         ZoneScopedN("ucl_cm_inherited");
         PERF_SCOPE(cm_ucl_inherited); // 26-framemove-game-next.md, M3: cm/ucl/* - the parts of this UpdateCL
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::CustomMonsterUpdateCLInherited);
@@ -637,11 +640,13 @@ void CCustomMonster::UpdateCL()
 
     if (g_mt_config.test(mtSoundPlayer))
     {
+        UCL_PROFILE_SCOPE(Game, Sound);
         ZoneScopedN("ucl_cm_sound_player_defer");
         Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(this, &CCustomMonster::update_sound_player));
     }
     else
     {
+        UCL_PROFILE_SCOPE(Game, Sound);
         ZoneScopedN("ucl_cm_sound_player");
         START_PROFILE("CustomMonster/client_update/sound_player")
         update_sound_player();
@@ -650,11 +655,13 @@ void CCustomMonster::UpdateCL()
 
     START_PROFILE("CustomMonster/client_update/network extrapolation")
     {
+        UCL_PROFILE_SCOPE(Game, Net);
         ZoneScopedN("ucl_cm_net_sync");
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::CustomMonsterUpdateCLNetworkExtrapolation);
         if (NET.empty())
         {
             {
+                UCL_PROFILE_SCOPE(Game, AnimControl);
                 ZoneScopedN("ucl_cm_anim_movement_no_net");
                 PERF_SCOPE(cm_ucl_anim_mov_ctrl);
                 NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::CustomMonsterUpdateCLAnimationController);
@@ -727,6 +734,7 @@ void CCustomMonster::UpdateCL()
     if (Local() && g_Alive())
     {
 #pragma todo("Dima to All : this is FAKE, network is not supported here!")
+        UCL_PROFILE_SCOPE(Game, PositionAnim);
         ZoneScopedN("ucl_cm_update_position_anim");
         PERF_SCOPE(cm_ucl_position_anim);
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::CustomMonsterUpdateCLUpdatePositionAnimation);
@@ -736,6 +744,7 @@ void CCustomMonster::UpdateCL()
     // Use interpolated/last state
     if (g_Alive())
     {
+        UCL_PROFILE_SCOPE(Game, ApplyNet);
         ZoneScopedN("ucl_cm_apply_net_state");
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::CustomMonsterUpdateCLApplyNetState);
         if (!animation_movement_controlled() && m_update_rotation_on_frame)
@@ -766,6 +775,7 @@ void CCustomMonster::UpdateCL()
 #endif // DEBUG
 
     {
+        UCL_PROFILE_SCOPE(Game, AnimControl);
         ZoneScopedN("ucl_cm_anim_movement_controller");
         PERF_SCOPE(cm_ucl_anim_mov_ctrl);
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::CustomMonsterUpdateCLAnimationController);
@@ -784,7 +794,10 @@ void CCustomMonster::UpdatePositionAnimation()
 {
     START_PROFILE("CustomMonster/client_update/movement")
     ZoneScopedN("ucl_cm_movement_on_frame");
-    movement().on_frame(character_physics_support()->movement(), NET_Last.p_pos);
+    {
+        UCL_PROFILE_SCOPE(Game, Movement);
+        movement().on_frame(character_physics_support()->movement(), NET_Last.p_pos);
+    }
     STOP_PROFILE
 
     START_PROFILE("CustomMonster/client_update/animation")
@@ -792,6 +805,7 @@ void CCustomMonster::UpdatePositionAnimation()
     // Animation LOD: skip animation selection for throttled (far, non-combat) NPCs; movement stays every frame.
     if (!bfScriptAnimation() && should_update_animation(Device.dwTimeGlobal))
     {
+        UCL_PROFILE_SCOPE(Game, Select);
         PERF_SCOPE(cm_ucl_select_anim);
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::CustomMonsterSelectAnimation);
         SelectAnimation(XFORM().k, movement().detail().direction(), movement().speed());
@@ -1164,6 +1178,8 @@ void CCustomMonster::Die(IGameObject* who)
     SetActorVisibility(ID(), 0.f);
 }
 
+namespace npc_motion { void spawned(u16 id); }
+
 bool CCustomMonster::net_Spawn(CSE_Abstract* DC)
 {
     memory().reload(cNameSect().c_str());
@@ -1267,6 +1283,7 @@ bool CCustomMonster::net_Spawn(CSE_Abstract* DC)
     shedule.t_max = 250; // This equaltiy is broken by Dima :-( // 30 * NET_Latency / 4;
 
     m_moving_object = xr_new<moving_object>(this);
+    npc_motion::spawned(ID());
 
     return true;
 }

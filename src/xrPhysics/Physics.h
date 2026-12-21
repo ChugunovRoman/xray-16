@@ -53,6 +53,26 @@ private:
     bool m_prev;
 };
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+namespace ph_initial
+{
+struct Scope
+{
+    explicit Scope(dGeomID owner);
+    ~Scope();
+    Scope(const Scope&) = delete;
+    Scope& operator=(const Scope&) = delete;
+private:
+    dGeomID previous;
+};
+// A negative result falls back to the original ODE call at the same site.
+int contacts(dGeomID first, dGeomID second, dContact* out, int limit);
+void registerSpace(dSpaceID space);
+void forgetSpace(dSpaceID space);
+void retire(bool closing);
+}
+#endif
+
 class CPHElement;
 class CPHShell;
 extern dJointGroupID ContactGroup;

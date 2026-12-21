@@ -214,6 +214,8 @@ target_sources_grouped(
     NAME "Physics\\Base\\Objects\\PhyMove\\AICharacter"
     FILES
     PHAICharacter.cpp
+    PHCollideBatch.cpp
+    PHInitialProbe.cpp
     PHAICharacter.h
 )
 
@@ -330,6 +332,9 @@ target_sources_grouped(
     params.h
     PHItemList.h
     PHStepDefer.cpp
+    PHCollideBatch.h
+    PHControllerGeometry.h
+    PHCollideProfile.h
     PHStepDefer.h
     PHWorld.cpp
     PHWorld.h

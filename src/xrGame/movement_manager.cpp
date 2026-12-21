@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "xrCore/Profiling/StalkerUpdateProfile.hpp"
 #include "movement_manager.h"
 #include "npc_cpp_profile.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
@@ -359,6 +360,7 @@ void CMovementManager::on_frame(CPHMovementControl* movement_control, Fvector& d
     if (enabled() && (m_path_state != ePathStatePathVerification) && (m_path_state != ePathStatePathCompleted))
     {
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementUpdatePath);
+        UCL_PROFILE_SCOPE(Game, PathUpdate);
         PERF_SCOPE(mv_update_path); // 28-updatecl-main.md: movement/update_path
         update_path();
     }

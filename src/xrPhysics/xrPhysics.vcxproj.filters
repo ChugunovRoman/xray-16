@@ -219,6 +219,12 @@
     <ClCompile Include="PHAICharacter.cpp">
       <Filter>physics\Base\Objects\PhyMove\AICharacter</Filter>
     </ClCompile>
+    <ClCompile Include="PHCollideBatch.cpp">
+      <Filter>physics\Base\Objects\PhyMove\AICharacter</Filter>
+    </ClCompile>
+    <ClCompile Include="PHInitialProbe.cpp">
+      <Filter>physics\Base\Objects\PhyMove\AICharacter</Filter>
+    </ClCompile>
     <ClCompile Include="PHCapture.cpp">
       <Filter>physics\Base\Objects\PhyMove\Capture</Filter>
     </ClCompile>
@@ -576,6 +582,15 @@
       <Filter>physics\Base\Objects\World</Filter>
     </ClInclude>
     <ClInclude Include="PHItemList.h">
+      <Filter>physics\Base\Objects\World</Filter>
+    </ClInclude>
+    <ClInclude Include="PHCollideBatch.h">
+      <Filter>physics\Base\Objects\World</Filter>
+    </ClInclude>
+    <ClInclude Include="PHControllerGeometry.h">
+      <Filter>physics\Base\Objects\World</Filter>
+    </ClInclude>
+    <ClInclude Include="PHCollideProfile.h">
       <Filter>physics\Base\Objects\World</Filter>
     </ClInclude>
     <ClInclude Include="PHStepDefer.h">

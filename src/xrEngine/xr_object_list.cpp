@@ -565,11 +565,19 @@ void CObjectList::dispatch_singleupdate_workload(IGameObject** b, IGameObject** 
     // on the workers while main goes on with the next chunks; a single chunk has nothing to overlap with. Chunks are
     // smaller than the profile batches: an object is handed over at most a chunk after its UpdateCL, and the tail left
     // to the prepass (the last chunk) is short. A divisor of object_profile_batch.
-    constexpr u32 pipeline_chunk = 64;
-    static_assert(object_profile_batch % pipeline_chunk == 0);
+    static const u32 pipeline_chunk = strstr(Core.Params, "-ucl_chunk128") ? 128 : 64;
+#if XR_PERF_METRICS
+    static const bool detail = strstr(Core.Params, "-ucl_hooks_stats") != nullptr;
+    const auto now = []() -> u64 { return detail ? xray::perf::Ticks() : 0; };
+    const u64 startTicks = now();
+    u64 batchesTicks = 0;
+#endif
     const UpdateBatchHooks hooks = update_batch_hooks;
     const bool pipeline = hooks.begin && hooks.batch_done && hooks.end && n > pipeline_chunk &&
         hooks.begin(b, e, pipeline_chunk);
+#if XR_PERF_METRICS
+    const u64 beginTicks = now();
+#endif
     u32 chunk_index = 0;
     for (IGameObject** batch_b = b; batch_b < e; batch_b += object_profile_batch)
     {
@@ -598,11 +606,31 @@ void CObjectList::dispatch_singleupdate_workload(IGameObject** b, IGameObject** 
                 update_range(chunk_b, chunk_e);
             }
             if (chunk_e != e)
+            {
+#if XR_PERF_METRICS
+                const u64 before = now();
+#endif
                 hooks.batch_done(chunk_index);
+#if XR_PERF_METRICS
+                batchesTicks += now() - before;
+#endif
+            }
         }
     }
+#if XR_PERF_METRICS
+    const u64 endTicks = now();
+#endif
     if (pipeline)
         hooks.end();
+#if XR_PERF_METRICS
+    if (detail)
+    {
+        const auto ms = xray::perf::TicksToMilliseconds;
+        Msg("* [ucl_hooks] frame=%u active=%u begin=%.6f batches=%.6f end=%.6f walk=%.6f",
+            Device.dwFrame, u32(pipeline), ms(beginTicks - startTicks), ms(batchesTicks),
+            ms(now() - endTicks), ms(endTicks - beginTicks - batchesTicks));
+    }
+#endif
 }
 
 void CObjectList::clear_crow_vec(Objects& o)

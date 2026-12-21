@@ -1112,20 +1112,23 @@ int dCollideCylS(dxGeom* o1, dxGeom* o2, int flags, dContactGeom* contact, int s
     VERIFY(skip >= (int)sizeof(dContactGeom));
     VERIFY(dGeomGetClass(o2) == dSphereClass);
     VERIFY(dGeomGetClass(o1) == dCylinderClassUser);
-    // These are the same pointers as dGeomGetPosition/Rotation, including the
-    // temporary world transform installed by ODE for this collision.
-    const dReal* p1 = o1->pos;
-    const dReal* p2 = o2->pos;
-    const dReal* R = o1->R;
+    dReal radius, length;
+    dGeomCylinderGetParams(o1, &radius, &length);
+    const int count = PhCylinderSphere(o1->pos, o1->R, radius, length, o2->pos, dGeomSphereGetRadius(o2), contact);
+    if (count)
+    {
+        contact->g1 = o1;
+        contact->g2 = o2;
+    }
+    return count;
+}
+
+int PhCylinderSphere(const dReal* p1, const dReal* R, dReal cylRadius, dReal length,
+    const dReal* p2, dReal sphereRadius, dContactGeom* contact)
+{
     dVector3 p, normalC, normal;
     const dReal* normalR = 0;
-    dReal cylRadius;
-    dReal hl;
-    dGeomCylinderGetParams(o1, &cylRadius, &hl);
-    hl /= 2.f;
-    dReal sphereRadius;
-    sphereRadius = dGeomSphereGetRadius(o2);
-
+    const dReal hl = length / 2.f;
     int i, invert_normal;
 
     // get vector3 from centers of cyl to shere
@@ -1243,8 +1246,6 @@ int dCollideCylS(dxGeom* o1, dxGeom* o2, int flags, dContactGeom* contact, int s
     contact->normal[0] = -normal[0];
     contact->normal[1] = -normal[1];
     contact->normal[2] = -normal[2];
-    contact->g1 = const_cast<dxGeom*>(o1);
-    contact->g2 = const_cast<dxGeom*>(o2);
     contact->pos[0] = p2[0] - normal[0] * sphereRadius;
     contact->pos[1] = p2[1] - normal[1] * sphereRadius;
     contact->pos[2] = p2[2] - normal[2] * sphereRadius;
@@ -1275,23 +1276,32 @@ int dCollideCylB(dxGeom* o1, dxGeom* o2, int flags, dContactGeom* contact, int s
 
 int dCollideCylCyl(dxGeom* o1, dxGeom* o2, int flags, dContactGeom* contact, int skip)
 {
+    dReal cylRadius1, cylRadius2, cylLength1, cylLength2;
+    dGeomCylinderGetParams(o1, &cylRadius1, &cylLength1);
+    dGeomCylinderGetParams(o2, &cylRadius2, &cylLength2);
+    const int num = PhCylinderPair(o1->pos, o1->R, cylRadius1, cylLength1, o2->pos, o2->R, cylRadius2, cylLength2,
+        flags & NUMC_MASK, contact, skip);
+    for (int i = 0; i < num; ++i)
+    {
+        CONTACT(contact, i * skip)->g1 = o1;
+        CONTACT(contact, i * skip)->g2 = o2;
+    }
+    return num;
+}
+
+int PhCylinderPair(const dReal* p1, const dReal* r1, dReal radius1, dReal length1,
+    const dReal* p2, const dReal* r2, dReal radius2, dReal length2, int limit, dContactGeom* contacts, int stride)
+{
     dVector3 normal;
     dReal depth;
     int code;
-    dReal cylRadius1, cylRadius2;
-    dReal cylLength1, cylLength2;
-    dGeomCylinderGetParams(o1, &cylRadius1, &cylLength1);
-    dGeomCylinderGetParams(o2, &cylRadius2, &cylLength2);
-    int num = dCylCyl(o1->pos, o1->R, cylRadius1, cylLength1, o2->pos, o2->R, cylRadius2, cylLength2, normal,
-        &depth, &code, flags & NUMC_MASK, contact, skip);
-
+    const int num = dCylCyl(p1, r1, radius1, length1, p2, r2, radius2, length2, normal, &depth, &code,
+        limit, contacts, stride);
     for (int i = 0; i < num; ++i)
     {
-        CONTACT(contact, i * skip)->normal[0] = -normal[0];
-        CONTACT(contact, i * skip)->normal[1] = -normal[1];
-        CONTACT(contact, i * skip)->normal[2] = -normal[2];
-        CONTACT(contact, i * skip)->g1 = const_cast<dxGeom*>(o1);
-        CONTACT(contact, i * skip)->g2 = const_cast<dxGeom*>(o2);
+        CONTACT(contacts, i * stride)->normal[0] = -normal[0];
+        CONTACT(contacts, i * stride)->normal[1] = -normal[1];
+        CONTACT(contacts, i * stride)->normal[2] = -normal[2];
     }
     return num;
 }

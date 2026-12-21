@@ -49,6 +49,8 @@
     <ClCompile Include="PHActivationShape.cpp" />
     <ClCompile Include="PHActorCharacter.cpp" />
     <ClCompile Include="PHAICharacter.cpp" />
+    <ClCompile Include="PHCollideBatch.cpp" />
+    <ClCompile Include="PHInitialProbe.cpp" />
     <ClCompile Include="PHCapture.cpp" />
     <ClCompile Include="PHCaptureInit.cpp" />
     <ClCompile Include="PHCharacter.cpp" />
@@ -173,6 +175,9 @@
     <ClInclude Include="PHUpdateObject.h" />
     <ClInclude Include="phvalide.h" />
     <ClInclude Include="PHValideValues.h" />
+    <ClInclude Include="PHCollideBatch.h" />
+    <ClInclude Include="PHControllerGeometry.h" />
+    <ClInclude Include="PHCollideProfile.h" />
     <ClInclude Include="PHStepDefer.h" />
     <ClInclude Include="PHWorld.h" />
     <ClInclude Include="Physics.h" />

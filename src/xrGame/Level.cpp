@@ -104,6 +104,16 @@ ENGINE_API extern int ps_online_npc_interval;
 float g_cl_lvInterp = 0.1;
 u32 lvInterpSteps = 0;
 
+namespace npc_motion
+{
+bool enabled();
+bool world();
+void resolveWorld();
+u32 begin(IGameObject* const* first, IGameObject* const* last);
+void compute(u32 group);
+void end();
+}
+
 namespace
 {
 // Pipelined bones prepass (26-framemove-game-next.md): the UpdateCL batch hooks, defined with the prepass below
@@ -1712,6 +1722,28 @@ bool EarlyBegin(IGameObject* const* b, IGameObject* const* e, u32 chunk)
     Device.SetFrameOverlapActive(true);
     s_early_tid = std::this_thread::get_id();
     s_early_in_loop.store(true, std::memory_order_relaxed);
+    if (npc_motion::enabled())
+    {
+        const u32 groups = npc_motion::begin(b, e);
+        if (npc_motion::world())
+        {
+            if (groups)
+                xr_parallel_for(TaskRange<u32>(0, groups, 1), true, [](const TaskRange<u32>& range)
+                {
+                    for (u32 group = range.begin(); group != range.end(); ++group)
+                        npc_motion::compute(group);
+                });
+            npc_motion::resolveWorld();
+        }
+        else
+        {
+            for (u32 group = 0; group < groups; ++group)
+            {
+                Task& task = TaskScheduler->AddTask([group] { npc_motion::compute(group); });
+                s_early_tasks.push_back(&task);
+            }
+        }
+    }
     return true;
 }
 
@@ -1792,7 +1824,7 @@ void EarlyKick(size_t first)
     // completed jobs, so even a whole frame run by main keeps its handles valid.
     // Batches already overlap the next chunk of UpdateCL. Amortize the enqueue
     // and wakeup cost without accumulating models across chunk boundaries.
-    constexpr size_t models_per_task = 8;
+    static const size_t models_per_task = strstr(Core.Params, "-bones_task16") ? 16 : 8;
     constexpr size_t tasks_per_wave = 256;
     EarlyModel* const models = s_early_models.data();
     const size_t end = s_early_models.size();
@@ -1846,6 +1878,8 @@ void EarlyEnd()
         // only wait for it.
         EarlyJoinTasks();
     }
+    if (npc_motion::enabled())
+        npc_motion::end();
     s_early_in_loop.store(false, std::memory_order_relaxed);
     PERF_ADD(prepass_pipelined, s_early_computed.exchange(0, std::memory_order_relaxed));
     Device.SetFrameOverlapActive(s_early_overlap_prev);

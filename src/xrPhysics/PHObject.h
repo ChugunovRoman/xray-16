@@ -21,6 +21,7 @@ class CPHObject : public SpatialBase
 #ifdef DEBUG
     friend struct SPHObjDBGDraw;
 #endif
+    friend class PHCollideBatch;
     DECLARE_PHLIST_ITEM(CPHObject)
 
     Flags8 m_flags;

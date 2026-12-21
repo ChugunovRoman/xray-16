@@ -825,6 +825,15 @@ CCF_Skeleton::PreparedRayResult CCF_Skeleton::ConsumeRaySnapshot(const RaySnapsh
     if (!lock || ray.flags != CDB::OPT_CULL || snapshot.frame != Device.dwFrame ||
         !GetCurrentRayBounds(bounds))
         return PreparedRayResult::Stale;
+    // A worker can publish an empty list after just the sphere test. In that case
+    // the primitives were never tested, so a moved sphere must not admit a false miss.
+    if (hits.empty() && !RaySnapshotMayHit(snapshot, ray))
+    {
+        if (ray_hits_skeleton_bounds(bounds, ray))
+            return PreparedRayResult::Stale;
+        result.r_clear();
+        return shadow ? PreparedRayResult::Match : PreparedRayResult::Used;
+    }
     if (!same_skeleton_value(bounds.P, snapshot.bounds.P) || !same_skeleton_value(bounds.R, snapshot.bounds.R))
     {
         // The owner can move after BuildState. The sphere only gates the

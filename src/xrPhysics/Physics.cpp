@@ -1,4 +1,7 @@
 #include "StdAfx.h"
+#include "PHCollideProfile.h"
+#include "PHCollideBatch.h"
+#include "xrCore/Profiling/StalkerUpdateProfile.hpp"
 
 #include <limits>
 
@@ -415,10 +418,24 @@ IC static int CollideIntoGroup(dGeomID o1, dGeomID o2, dJointGroupID jointGroup,
     VERIFY(o1);
     VERIFY(o2);
     VERIFY(&contacts[0].geom);
-    n = dCollide(o1, o2, N, &contacts[0].geom, sizeof(dContact));
+    {
+        PH_COLLIDE_TIME(geometryTime, Geometry);
+        UCL_PROFILE_SCOPE(Physics, Collide);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+        n = tl_probe_collide ? ph_initial::contacts(o1, o2, contacts, N) : -1;
+#if PH_BATCH_CHECK
+        if (!tl_probe_collide && PHCollideBatch::contacts())
+            n = PHCollideBatch::tryContacts(o1, o2, contacts, N);
+#endif
+        if (n < 0)
+#endif
+            n = dCollide(o1, o2, N, &contacts[0].geom, sizeof(dContact));
+        PH_COLLIDE_UNITS(geometryTime, n);
+    }
     if (n == 0)
         return 0;
 
+    PH_COLLIDE_TIME(applyTime, Apply);
     if (n > N - 1)
         n = N - 1;
     int i;
@@ -431,6 +448,9 @@ IC static int CollideIntoGroup(dGeomID o1, dGeomID o2, dJointGroupID jointGroup,
 
     for (i = 0; i < n; ++i)
     {
+#if PH_COLLIDE_PROFILING
+        ph_collide_profile::Timer contactTime(ph_collide_profile::Surface);
+#endif
         dContact& c = contacts[i];
         dContactGeom& cgeom = c.geom;
         dSurfaceParameters& surface = c.surface;
@@ -539,16 +559,20 @@ IC static int CollideIntoGroup(dGeomID o1, dGeomID o2, dJointGroupID jointGroup,
             surface.bounce = std::min(material_1->fPHBouncing, material_2->fPHBouncing);
         }
         /////////////////////////////////////////////////////////////////////////////////////////////////
+        PH_COLLIDE_NEXT(contactTime, Callbacks);
         if (usr_data_2 && usr_data_2->object_callbacks)
         {
+            PH_COLLIDE_UNITS(contactTime, 1);
             usr_data_2->object_callbacks->Call(do_collide, false, c, material_1, material_2);
         }
 
         if (usr_data_1 && usr_data_1->object_callbacks)
         {
+            PH_COLLIDE_UNITS(contactTime, 1);
             usr_data_1->object_callbacks->Call(do_collide, true, c, material_1, material_2);
         }
 
+        PH_COLLIDE_NEXT(contactTime, Init);
         if (usr_data_2)
         {
             usr_data_2->pushing_b_neg = usr_data_2->pushing_b_neg &&
@@ -580,6 +604,7 @@ IC static int CollideIntoGroup(dGeomID o1, dGeomID o2, dJointGroupID jointGroup,
 
         if (do_collide && collided_contacts < MAX_CONTACTS)
         {
+            PH_COLLIDE_NEXT(contactTime, Attach);
             dBodyID body_1 = g1->body;
             dBodyID body_2 = g2->body;
             if (static_world)
@@ -682,6 +707,7 @@ IC static int CollideIntoGroup(dGeomID o1, dGeomID o2, dJointGroupID jointGroup,
     if (capped_contacts != 0)
         PERF_ADD(ph_contact_vel_capped, u64(capped_contacts));
 #endif
+    PH_COLLIDE_UNITS(applyTime, collided_contacts);
     return collided_contacts;
 }
 
@@ -739,9 +765,19 @@ void CollideRejectedPair(CPHObject* obj1, CPHObject* obj2, dGeomID o1, dGeomID o
 
 void NearCallback(CPHObject* obj1, CPHObject* obj2, dGeomID o1, dGeomID o2)
 {
+#if PH_COLLIDE_PROFILING
+    using namespace ph_collide_profile;
+    auto* sample = Timer::top;
+    const auto category = !sample || sample->domain == Ray ? Ray :
+        (IsLiveNpcController(obj1) && IsLiveNpcController(obj2) ? NPC : Other);
+    Timer nearTime(Near, category);
+#endif
     CPHIsland* island1 = obj1->DActiveIsland();
     CPHIsland* island2 = obj2->DActiveIsland();
-    obj2->near_callback(obj1);
+    {
+        PH_COLLIDE_TIME(notifyTime, Notify);
+        obj2->near_callback(obj1);
+    }
 
     // Ф2 (distance-based corpse sleep, PHYSICS_ISLAND_CORPSE_SLEEP_2026-10-06.md): a force-slept corpse must
     // not be reactivated by touching another corpse. Without this guard any pile of 2+ overlapping corpses
@@ -866,12 +902,14 @@ void NearCallback(CPHObject* obj1, CPHObject* obj2, dGeomID o1, dGeomID o2)
     {
         if (counting)
             PERF_ADD(ph_near_dyn_contacts, u64(contacts));
+        PH_COLLIDE_TIME(mergeTime, Merge);
         obj1->MergeIsland(obj2);
         // obj2 may never reach the IslandReinit loops of Step/StepTouch (frozen world, CPHStaticGeomShell
         // whose EnableObject does not activate it, deactivation mid-step) -> guarantee its Unmerge.
         ph_world->RegisterMerged(obj2);
         if (!obj2->is_active())
         {
+            PH_COLLIDE_TIME(wakeTime, Wake);
 #if XR_PERF_METRICS
             // physics/wake/ai_by_ai (the frame step, a part of physics/wake/ai) and wake/ai_by_ai_probe (the TryPosition
             // probes, not in physics/wake/*): a live NPC woken by another live NPC's contact - the crowd churn of a

@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "xrCore/Profiling/StalkerUpdateProfile.hpp"
 #include "static_obstacles_avoider.h"
 #include "ai_space.h"
 #include "moving_objects.h"
@@ -106,8 +107,14 @@ void static_obstacles_avoider::on_before_query()
 void static_obstacles_avoider::update()
 {
     on_before_query();
-    query();
-    process_query(true);
+    {
+        UCL_PROFILE_SCOPE(Game, Query);
+        query();
+    }
+    {
+        UCL_PROFILE_SCOPE(Game, Process);
+        process_query(true);
+    }
 }
 
 void static_obstacles_avoider::remove_links(IGameObject* object)

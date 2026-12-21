@@ -7,6 +7,7 @@
 #include "xrPhysics/MathUtils.h"
 #include "xrPhysics/console_vars.h"
 #include "xrPhysics/PHWorld.h"
+#include "xrPhysics/PHCollideProfile.h"
 #include "xrCDB/xr_area.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
 
@@ -77,6 +78,7 @@ template <class T>
 IC int dcTriListCollider::dSortTriPrimitiveCollide(
     T primitive, dxGeom* o1, dxGeom* o2, int flags, dContactGeom* contact, int skip, const Fvector& AABB)
 {
+    PH_COLLIDE_TIME(primitiveTime, Primitive);
     dxGeomUserData* data = dGeomGetUserData(o1);
     dReal* last_pos = data->last_pos;
     bool no_last_pos = last_pos[0] == -dInfinity;
@@ -92,6 +94,7 @@ IC int dcTriListCollider::dSortTriPrimitiveCollide(
     const Fvector* V_array = inl_ph_world().ObjectSpace().GetStaticVerts();
     if (no_last_pos || !last_box.contains(box))
     {
+        PH_COLLIDE_TIME(refillTime, Refill);
         Fvector aabb;
         aabb.set(AABB);
         aabb.mul(ph_console::ph_tri_query_ex_aabb_rate);
@@ -192,6 +195,8 @@ IC int dcTriListCollider::dSortTriPrimitiveCollide(
     gl_cl_tries_state.resize(data->cashed_tries.size(), Flags8().assign(0));
     B = data->cashed_tries.begin(), E = data->cashed_tries.end();
     bool gb_pased = false;
+    PH_COLLIDE_TIME(triTime, Walk);
+    PH_COLLIDE_UNITS(triTime, data->cashed_tries.size());
     for (I = B; I != E; ++I)
     {
 #ifdef DEBUG
@@ -337,6 +342,7 @@ IC int dcTriListCollider::dSortTriPrimitiveCollide(
         }
 	}
 
+    PH_COLLIDE_NEXT(triTime, Finish);
     // if(intersect) ret=0;
     //xr_vector<Triangle>::iterator i;
 
