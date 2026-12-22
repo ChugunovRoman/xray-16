@@ -231,6 +231,14 @@ void CPHSimpleCharacter::TestPathCallback(
 
 void CPHSimpleCharacter::SetBox(const dVector3& sizes)
 {
+    // Encapsulated shapes do not propagate dGeomMoved to their wrappers.
+    markSpaceRevision(m_space);
+    if (m_space && (m_space->gflags & GEOM_REV_TRACKED))
+    {
+        m_shell_transform->gflags |= GEOM_REV_LOCAL;
+        m_hat_transform->gflags |= GEOM_REV_LOCAL;
+        m_cap_transform->gflags |= GEOM_REV_LOCAL;
+    }
     m_radius = std::min(sizes[0], sizes[2]) / 2.f;
     m_cyl_hight = sizes[1] - 2.f * m_radius;
     if (m_cyl_hight < 0.f)
@@ -1260,6 +1268,8 @@ EEnvironment CPHSimpleCharacter::CheckInvironment()
 
 void CPHSimpleCharacter::SetPhysicsRefObject(IPhysicsShellHolder* ref_object)
 {
+    if (m_phys_ref_object != ref_object)
+        markSpaceRevision(m_space);
     m_phys_ref_object = ref_object;
     if (b_exist)
     {

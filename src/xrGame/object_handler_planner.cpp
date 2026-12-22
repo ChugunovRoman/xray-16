@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "WorldCommandBuffer.h"
 #include <tracy/Tracy.hpp>
 #include "object_handler_planner.h"
 #include "object_property_evaluators.h"
@@ -731,9 +732,414 @@ struct WeaponExpansion
 }
 #endif
 
+// All reads of the object graph are inside the joined world-compute phase.
+// Only the result and read set survive the barrier. No worker runs an action.
+namespace
+{
+using NativeSolver = CObjectHandlerPlanner::inherited::inherited;
+using NativeEval = CPropertyEvaluator<CAI_Stalker>;
+using NativeAction = CActionBase<CAI_Stalker>;
+using SolveState = NativeSolver::CState;
+
+bool workerEvaluator(const NativeEval& eval)
+{
+    // Do not call scripts or GetSuitableAmmoTotal (writes the inventory cache).
+    const auto& t = typeid(eval);
+    return t == typeid(CObjectPropertyEvaluatorConst) || t == typeid(CObjectPropertyEvaluatorNoItems) ||
+        t == typeid(CObjectPropertyEvaluatorWeaponHidden) || t == typeid(CObjectPropertyEvaluatorMember) ||
+        t == typeid(CObjectPropertyEvaluatorEmpty) || t == typeid(CObjectPropertyEvaluatorFull) ||
+        t == typeid(CObjectPropertyEvaluatorReady) || t == typeid(CObjectPropertyEvaluatorQueue) ||
+        t == typeid(CObjectPropertyEvaluatorMissile) || t == typeid(CObjectPropertyEvaluatorMissileStarted) ||
+        t == typeid(CObjectPropertyEvaluatorMissileHidden);
+}
+
+bool nativeAction(const NativeAction& op)
+{
+    const auto& t = typeid(op);
+    return t == typeid(CSObjectActionBase) || t == typeid(CObjectActionAim) ||
+        t == typeid(CObjectActionDrop) || t == typeid(CObjectActionFire) ||
+        t == typeid(CObjectActionFireNoReload) || t == typeid(CObjectActionHide) ||
+        t == typeid(CObjectActionIdleMissile) || t == typeid(CObjectActionQueueWait) ||
+        t == typeid(CObjectActionReload) || t == typeid(CObjectActionShow) ||
+        t == typeid(CObjectActionStrapping) || t == typeid(CObjectActionStrappingToIdle) ||
+        t == typeid(CObjectActionSwitch) || t == typeid(CObjectActionThrowMissile) ||
+        t == typeid(CObjectActionUnstrapping) || t == typeid(CObjectActionUnstrappingToIdle);
+}
+
+}
+
+// A value version, not a frame number. Equal inputs after an ABA change
+// are valid for these pure predicates. Never dereference a saved item.
+struct HandlerInputVersion
+{
+    const std::type_info* type{};
+    const void* item{};
+    const void* active{};
+    u32 a{}, b{}, c{}, d{};
+
+    bool operator==(const HandlerInputVersion& rhs) const
+    {
+        return type && type == rhs.type && item == rhs.item && active == rhs.active &&
+            a == rhs.a && b == rhs.b && c == rhs.c && d == rhs.d;
+    }
+
+    static HandlerInputVersion capture(NativeEval& eval)
+    {
+        const auto& t = typeid(eval);
+        if (t == typeid(CObjectPropertyEvaluatorConst))
+            return {&t, nullptr, nullptr, u32(static_cast<CObjectPropertyEvaluatorConst&>(eval).m_value)};
+        if (t == typeid(CObjectPropertyEvaluatorMember))
+        {
+            auto& e = static_cast<CObjectPropertyEvaluatorMember&>(eval);
+            return {&t, e.m_storage, nullptr, u32(e.m_condition_id), u32(e.m_value),
+                u32(e.m_equality), u32(e.m_storage->property(e.m_condition_id))};
+        }
+        if (t == typeid(CObjectPropertyEvaluatorNoItems))
+        {
+            auto* active = static_cast<CObjectPropertyEvaluatorNoItems&>(eval).m_object->inventory().ActiveItem();
+            auto* hud = active ? active->cast_hud_item() : nullptr;
+            return {&t, hud, active, hud ? u32(hud->GetState()) : 0u};
+        }
+        if (t == typeid(CObjectPropertyEvaluatorWeaponHidden))
+        {
+            auto* w = static_cast<CObjectPropertyEvaluatorWeaponHidden&>(eval).m_item;
+            if (!w->m_pInventory)
+                return {};
+            return {&t, w, w->m_pInventory->ActiveItem(), u32(w->GetState())};
+        }
+        if (t == typeid(CObjectPropertyEvaluatorEmpty))
+        {
+            auto& e = static_cast<CObjectPropertyEvaluatorEmpty&>(eval);
+            return {&t, e.m_item, nullptr, e.m_ammo_type, u32(e.m_item->GetAmmoElapsed())};
+        }
+        if (t == typeid(CObjectPropertyEvaluatorFull))
+        {
+            auto& e = static_cast<CObjectPropertyEvaluatorFull&>(eval);
+            return {&t, e.m_item, nullptr, e.m_ammo_type, u32(e.m_item->GetAmmoElapsed()),
+                u32(e.m_item->GetAmmoMagSize())};
+        }
+        if (t == typeid(CObjectPropertyEvaluatorReady))
+        {
+            auto& e = static_cast<CObjectPropertyEvaluatorReady&>(eval);
+            return {&t, e.m_item, nullptr, e.m_ammo_type, u32(e.m_item->GetAmmoElapsed()),
+                u32(e.m_item->GetState()), u32(e.m_item->IsMisfire())};
+        }
+        if (t == typeid(CObjectPropertyEvaluatorQueue))
+        {
+            auto* w = static_cast<CObjectPropertyEvaluatorQueue&>(eval).m_magazined;
+            return {&t, w, nullptr, u32(w && w->StopedAfterQueueFired())};
+        }
+        if (t == typeid(CObjectPropertyEvaluatorMissile))
+        {
+            auto& e = static_cast<CObjectPropertyEvaluatorMissile&>(eval);
+            return {&t, e.m_item, nullptr, e.m_state, u32(e.m_equality), u32(e.m_item->GetState())};
+        }
+        if (t == typeid(CObjectPropertyEvaluatorMissileStarted))
+        {
+            auto* m = static_cast<CObjectPropertyEvaluatorMissileStarted&>(eval).m_item;
+            return {&t, m, nullptr, u32(m->GetState())};
+        }
+        if (t == typeid(CObjectPropertyEvaluatorMissileHidden))
+        {
+            auto& e = static_cast<CObjectPropertyEvaluatorMissileHidden&>(eval);
+            return {&t, e.m_item, e.object().inventory().ActiveItem(), u32(e.m_item->GetState())};
+        }
+        return {};
+    }
+};
+
+namespace
+{
+bool versionsEnabled()
+{
+    static const bool enabled = strstr(Core.Params, "-job_versions") != nullptr;
+    return enabled;
+}
+
+struct SolveRead
+{
+    u32 id;
+    NativeEval* eval;
+    bool value;
+    HandlerInputVersion version;
+};
+
+struct SolveResult
+{
+    xr_vector<SolveRead> reads;
+    SolveState target, inputs, output;
+    xr_vector<u32> path;
+    bool remote{}, wasActual{}, search{}, failed{}, unsupported{};
+    u32 nodes{};
+    std::unique_ptr<StalkerSolveGraph> graph;
+
+    bool read(u32 id, NativeEval* eval)
+    {
+        if (!workerEvaluator(*eval))
+        {
+            unsupported = true;
+            return false;
+        }
+        const bool value = eval->evaluate();
+        reads.push_back({id, eval, value, versionsEnabled() ?
+            HandlerInputVersion::capture(*eval) : HandlerInputVersion{}});
+        return value;
+    }
+};
+
+struct SolveEvaluator final : NativeEval
+{
+    SolveResult& result;
+    u32 id;
+    NativeEval* source;
+    SolveEvaluator(SolveResult& out, u32 key, NativeEval* eval) : result(out), id(key), source(eval) {}
+    _value_type evaluate() override { return result.read(id, source); }
+};
+
+struct SolveFrame
+{
+    world_commands::WorldCommandBuffer<u16> buffer;
+    std::unique_ptr<SolveResult[]> rows;
+    u32 frame{}, frames{};
+    std::atomic<u32> skipped{}, stale{};
+    size_t owner{};
+    bool verify{};
+    std::atomic<u32> remote{}, reused{}, searched{}, changed{}, unsupported{}, missing{}, errors{};
+};
+std::unique_ptr<SolveFrame> solveFrame;
+
+bool solveEnabled()
+{
+    static const bool enabled = strstr(Core.Params, "-job_solve") != nullptr;
+    return enabled;
+}
+}
+
+// Min-weight calculation writes to the operator. Copy the declarative graph
+// only on a cache miss, so worker search has its own weights and scratch data.
+struct StalkerSolveGraph final : NativeSolver
+{
+    bool run(const CObjectHandlerPlanner& planner, SolveResult& result)
+    {
+        setup();
+        for (const auto& pair : planner.evaluators())
+            add_evaluator(pair.first, xr_new<SolveEvaluator>(result, pair.first, pair.second));
+        for (const auto& entry : planner.operators())
+        {
+            const auto& source = *entry.m_operator;
+            if (!nativeAction(source))
+                return false;
+            auto* action = xr_new<NativeAction>(nullptr);
+            for (const auto& c : source.conditions().conditions())
+                action->add_condition(c);
+            for (const auto& c : source.effects().conditions())
+                action->add_effect(c);
+            action->set_weight(source.m_weight);
+            add_operator(entry.m_operator_id, action);
+        }
+        m_target_state = result.target;
+        m_actuality = false;
+        solve_native<void>(nullptr);
+        if (result.unsupported || m_failed)
+            return false;
+        result.output = m_current_state;
+        result.path = m_solution;
+        result.failed = m_failed;
+        return true;
+    }
+
+    bool matches(const CObjectHandlerPlanner& planner) const
+    {
+        if (m_operators.size() != planner.operators().size())
+            return false;
+        for (size_t i = 0; i < m_operators.size(); ++i)
+        {
+            const auto& a = m_operators[i];
+            const auto& b = planner.operators()[i];
+            if (a.m_operator_id != b.m_operator_id || !nativeAction(*b.m_operator) ||
+                !(a.m_operator->conditions() == b.m_operator->conditions()) ||
+                !(a.m_operator->effects() == b.m_operator->effects()) ||
+                a.m_operator->m_weight != _max(b.m_operator->m_weight, a.m_operator->min_weight()))
+                return false;
+        }
+        return true;
+    }
+};
+
+void world_commands::StalkerUpdateJob::beginSolve()
+{
+    if (!solveEnabled())
+        return;
+    if (!solveFrame)
+    {
+        solveFrame = std::make_unique<SolveFrame>();
+        solveFrame->rows = std::make_unique<SolveResult[]>(65536);
+        solveFrame->verify = strstr(Core.Params, "-job_solve_verify") != nullptr;
+    }
+    auto& f = *solveFrame;
+    f.owner = TaskManager::GetCurrentWorkerID();
+    f.frame = Device.dwFrame;
+    f.buffer.begin();
+    if (++f.frames == 33)
+    {
+        Msg("* [job_solve] reused=%u searched=%u changed=%u unsupported=%u missing=%u errors=%u remote=%u",
+            f.reused.exchange(0), f.searched.exchange(0), f.changed.exchange(0),
+            f.unsupported.exchange(0), f.missing.exchange(0), f.errors.exchange(0), f.remote.exchange(0));
+        if (versionsEnabled())
+            Msg("* [job_versions] accepted=%u stale=%u", f.skipped.exchange(0), f.stale.exchange(0));
+        f.frames = 1;
+    }
+}
+
+void world_commands::StalkerUpdateJob::solveHandler(u16 id, const CObjectHandlerPlanner& planner)
+{
+    if (!solveEnabled() || !solveFrame || !solveFrame->buffer.reserve(id))
+        return;
+    ZoneScopedN("StalkerUpdateJob/Solve");
+    auto& f = *solveFrame;
+    auto& r = f.rows[id];
+    r.remote = TaskManager::GetCurrentWorkerID() != f.owner;
+    r.graph.reset();
+    r.reads.clear();
+    r.unsupported = false;
+    r.wasActual = planner.solution_actual_flag();
+    // A dirty goal or operator graph needs the live planner's initialization.
+    // Only replan a previously valid goal invalidated by a condition.
+    if (!r.wasActual)
+    {
+        ++f.unsupported;
+        return;
+    }
+    r.search = false;
+    r.inputs = planner.current_state();
+    r.target = planner.target_state();
+    {
+        for (const auto& c : r.inputs.conditions())
+        {
+            const auto it = planner.evaluators().find(c.condition());
+            if (it == planner.evaluators().end() || r.read(c.condition(), it->second) != c.value() || r.unsupported)
+            {
+                r.search = true;
+                break;
+            }
+        }
+    }
+    if (r.search && !r.unsupported)
+    {
+        ZoneScopedN("StalkerUpdateJob/Search");
+        r.nodes = g_ai_nested_planner_graph_search_max_nodes;
+        r.graph = std::make_unique<StalkerSolveGraph>();
+        if (!r.graph->run(planner, r))
+            r.unsupported = true;
+    }
+    if (r.unsupported)
+    {
+        ++f.unsupported;
+        return;
+    }
+    f.buffer.publish(id, &planner, id);
+}
+
+namespace
+{
+SolveResult* takeSolve(CObjectHandlerPlanner& planner)
+{
+    if (!solveEnabled() || !solveFrame || solveFrame->frame != Device.dwFrame)
+        return nullptr;
+    auto& f = *solveFrame;
+    u16 id;
+    if (!f.buffer.take(planner.object().ID(), &planner, id))
+    {
+        ++f.missing;
+        return nullptr;
+    }
+    auto& r = f.rows[id];
+    if (!r.wasActual || r.unsupported || !planner.solution_actual_flag() || !(r.target == planner.target_state()) ||
+        !(r.inputs == planner.current_state()) || (r.search &&
+            (r.nodes != g_ai_nested_planner_graph_search_max_nodes || !r.graph->matches(planner))))
+    {
+        ++f.changed;
+        return nullptr;
+    }
+    for (const auto& read : r.reads)
+    {
+        const auto it = planner.evaluators().find(read.id);
+        if (it == planner.evaluators().end() || it->second != read.eval)
+        {
+            ++f.changed;
+            return nullptr;
+        }
+        if (versionsEnabled())
+        {
+            if (!(read.version == HandlerInputVersion::capture(*it->second)))
+            {
+                ++f.stale;
+                ++f.changed;
+                return nullptr;
+            }
+            if (f.verify && it->second->evaluate() != read.value)
+            {
+                ++f.errors;
+                Msg("! [job_solve] mismatch condition=%u", read.id);
+                return nullptr;
+            }
+        }
+        else if (!workerEvaluator(*it->second) || it->second->evaluate() != read.value)
+        {
+            ++f.changed;
+            return nullptr;
+        }
+    }
+    if (versionsEnabled())
+        f.skipped += u32(r.reads.size());
+    if (r.remote)
+        ++f.remote;
+    if (r.search)
+        ++f.searched;
+    else
+        ++f.reused;
+    return &r;
+}
+}
+
 void CObjectHandlerPlanner::update()
 {
+    const auto applySolve = [this](auto&& fallback)
+    {
+        auto* result = takeSolve(*this);
+        if (!result)
+        {
+            fallback();
+            return;
+        }
+        if (solveFrame->verify)
+        {
+            fallback();
+            if (m_solution_changed != result->search || (result->search &&
+                (m_failed != result->failed || m_solution != result->path || !(m_current_state == result->output))))
+            {
+                ++solveFrame->errors;
+                Msg("! [job_solve] mismatch id=%u search=%u expected=%u failed=%u path=%u state=%u before=%u",
+                    u32(object().ID()), u32(result->search), u32(m_solution_changed), u32(m_failed),
+                    u32(m_solution == result->path), u32(m_current_state == result->output), u32(result->wasActual));
+            }
+            return;
+        }
+        ++g_ai_evaluator_solve_epoch;
+        m_solution_changed = result->search;
+        if (result->search)
+        {
+            m_actuality = true;
+            m_failed = result->failed;
+            m_current_state = result->output;
+            m_solution = result->path;
+        }
+    };
     ZoneScopedN("CObjectHandlerPlanner::update");
+    const auto selectTransition = [this]
+    {
+        return world_commands::StalkerUpdateJob::selectHandler(object().ID(), *this);
+    };
 #ifdef LOG_ACTION
     if ((psAI_Flags.test(aiGOAPObject) && !m_use_log) || (!psAI_Flags.test(aiGOAPObject) && m_use_log))
         set_use_log(!!psAI_Flags.test(aiGOAPObject));
@@ -744,11 +1150,11 @@ void CObjectHandlerPlanner::update()
     static const bool measure = parallel || strstr(Core.Params, "-weapon_profile") != nullptr;
     if (measure && xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler)
     {
-        update_using([this]
+        update_using([this, &applySolve]
         {
             const auto start = PlannerClock::now();
             WeaponExpansion expansion{ shadow, parallel, {} };
-            solve_with(&expansion);
+            applySolve([&] { solve_with(&expansion); });
             auto& t = plannerTotals;
             t.solveUs += std::chrono::duration<double, std::micro>(PlannerClock::now() - start).count();
             t.searches += m_solution_changed;
@@ -758,9 +1164,9 @@ void CObjectHandlerPlanner::update()
                     t.calls, t.searches, t.nodes, t.batches, t.remote, t.operators, t.errors, t.solveUs, t.expandUs, t.waitUs, t.actualUs, t.current);
                 t = {};
             }
-        });
+        }, selectTransition);
         return;
     }
 #endif
-    inherited::update();
+    update_using([&] { applySolve([this] { this->solve(); }); }, selectTransition);
 }

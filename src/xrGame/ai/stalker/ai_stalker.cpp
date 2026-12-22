@@ -12,6 +12,8 @@
 #include <xmmintrin.h>
 #endif
 #include "ai_stalker.h"
+#include "WorldCommandBuffer.h"
+#include <xrCore/Threading/ParallelFor.hpp>
 #include "MutantEvolution.h"
 #include "ai/ai_monsters_misc.h"
 #include "Weapon.h"
@@ -121,7 +123,7 @@ IC u32 stalker_lod_offset(const u16 object_id, const u32 interval_ms)
     return (interval_ms * (object_id % buckets)) / buckets;
 }
 
-IC EStalkerUpdateLod get_stalker_update_lod(const CAI_Stalker& stalker)
+IC EStalkerUpdateLod get_stalker_update_lod(const CAI_Stalker& stalker, bool animation = false)
 {
 #ifdef DEBUG
     if (stalker.ShouldProcessOnRender())
@@ -135,7 +137,15 @@ IC EStalkerUpdateLod get_stalker_update_lod(const CAI_Stalker& stalker)
     if (!actor)
         return EStalkerUpdateLod::Near;
 
-    const float dist_sqr = stalker.Position().distance_to_sqr(actor->Position());
+    float dist_sqr;
+    if (!animation || !npc_motion::animationDistance(stalker, actor->Position(), dist_sqr))
+        dist_sqr = stalker.Position().distance_to_sqr(actor->Position());
+    else
+    {
+        static const bool verify = strstr(Core.Params, "-ucl_position_verify") != nullptr;
+        if (verify && dist_sqr != stalker.Position().distance_to_sqr(actor->Position()))
+            Msg("! [ucl_position] mismatch animation id=%u", u32(stalker.ID()));
+    }
     if (dist_sqr <= STALKER_LOD_NEAR_DIST_SQR)
         return EStalkerUpdateLod::Near;
     if (dist_sqr <= STALKER_LOD_MEDIUM_DIST_SQR)
@@ -1174,6 +1184,540 @@ constexpr u32 UCL_LOD_SPAWN_FRAMES = 30;
 constexpr u32 UCL_LOD_COMBAT_HIT_MS = 1500;
 } // namespace
 
+namespace world_commands
+{
+namespace
+{
+enum class AnimationOp : u8 { Select, Hold, ScheduleAndSelect };
+struct AnimationPacket
+{
+    Fvector position;
+    u32 previous, next;
+    AnimationOp op;
+};
+
+struct EquipmentInput
+{
+    const CInventoryItem* active{};
+    u32 current{}, next{};
+    u16 slot{};
+    bool weapon{}, hud{}, pending{};
+};
+
+struct WeaponInput
+{
+    const CWeapon* weapon{};
+    const CAI_Stalker* owner{};
+    u32 current{}, next{}, link{};
+    float shotTime{};
+    bool empty{};
+};
+
+struct EquipmentPlan
+{
+    bool combat{}, busy{}, hudBusy{};
+};
+
+static EquipmentInput readEquipment(const CAI_Stalker& npc)
+{
+    EquipmentInput result;
+    result.slot = npc.inventory().GetActiveSlot();
+    auto* active = npc.inventory().ActiveItem();
+    result.active = active;
+    if (active)
+    {
+        result.weapon = active->cast_weapon() != nullptr;
+        if (auto* hud = active->cast_hud_item())
+        {
+            result.hud = true;
+            result.current = hud->GetState();
+            result.next = hud->GetNextState();
+            result.pending = hud->IsPending() != FALSE;
+        }
+    }
+    return result;
+}
+
+// The input list is built by PreUpdateCL, traversed only after its join.
+// A weapon may be updated much later than its owner, so it has its own command.
+struct HandlerInput
+{
+    const CObjectHandlerPlanner* planner{};
+    bool initialized{}, empty{};
+    u32 current{}, first{}, second{};
+    bool hasSecond{};
+};
+
+static HandlerInput readHandler(const CObjectHandlerPlanner& planner)
+{
+    HandlerInput h;
+    h.planner = &planner;
+    h.initialized = planner.initialized();
+    h.empty = planner.solution().empty();
+    if (h.initialized)
+        h.current = planner.current_action_id();
+    if (!h.empty)
+        h.first = planner.solution().front();
+    if (planner.solution().size() > 1)
+    {
+        h.hasSecond = true;
+        h.second = planner.solution()[1];
+    }
+    return h;
+}
+
+struct HandlerPlan
+{
+    PlannerTransition first, successor;
+};
+
+struct EquipmentFrame
+{
+    HandlerInput handlers[65536]{};
+    WorldCommandBuffer<HandlerPlan> actions;
+    WorldCommandBuffer<FireTransition> fire;
+    u32 fireUsed{}, fireExpired{}, fireChanged{};
+    WorldCommandBuffer<MagazineTransition> magazines;
+    bool transitions{}, checkTransitions{};
+    float dt{};
+    u32 magazineUsed{}, magazineStale{}, decays{}, fires{}, misfires{};
+    std::atomic<u32> handlerUsed{}, handlerChanged{}, replaced{};
+    struct Chain { std::atomic<u32> head{0}; };
+    Chain heads[65536];
+    WeaponInput weapons[65536]{};
+    EquipmentInput active[65536]{};
+    WorldCommandBuffer<WeaponUpdate> commands;
+    u32 valid{}, stale{}, full{}, hidden{}, idle{}, missing{}, frames{};
+    bool verify{};
+};
+std::unique_ptr<EquipmentFrame> equipment;
+
+struct StalkerSnapshot
+{
+    const CAI_Stalker* owner{};
+    AnimationPacket animation{};
+    u32 frame{}, last{}, row{u32(-1)};
+    bool moving{};
+};
+
+struct StalkerCommands
+{
+    AnimationPacket animation;
+    u32 row;
+    bool moving, mandatory, capped;
+    float distance;
+    EquipmentPlan equipmentPlan{};
+};
+
+struct AnimationState
+{
+    WorldCommandBuffer<AnimationPacket> commands;
+    WorldCommandBuffer<StalkerCommands> updates;
+    std::unique_ptr<StalkerSnapshot[]> inputs;
+    std::unique_ptr<u16[]> ids;
+    std::atomic<u32> count{0};
+    bool graph{};
+    Fvector camera;
+    float fov{}, baseFov{};
+    u32 frame{}, delta{}, jobFrames{}, taken{}, full{}, movements{}, missingJobs{};
+    int nearDist{}, farDist{}, combat{}, seen{}, actorDist{}, cap{};
+    bool jobs{};
+    Fvector actorPosition{};
+    u32 now{}, interval{}, frames{}, requests{}, missing{}, stale{}, selects{}, holds{}, schedules{}, errors{};
+    bool active{}, hasActor{}, verify{};
+};
+
+AnimationState state;
+
+bool enabled()
+{
+    static const bool on = strstr(Core.Params, "-wcb_anim") != nullptr;
+    return on;
+}
+}
+
+bool StalkerUpdateJob::enabled()
+{
+    static const bool on = strstr(Core.Params, "-stalker_job") && strstr(Core.Params, "-npc_world_intents");
+    return on;
+}
+
+void StalkerUpdateJob::snapshotWeapon(const CAI_Stalker& npc, CWeapon& weapon)
+{
+    if (!state.jobs || !equipment || weapon.ID() == u16(-1) || npc.ID() == u16(-1) ||
+        g_pGameLevel->Objects.net_Find(weapon.ID()) != &weapon || !equipment->commands.reserve(weapon.ID()))
+        return;
+    auto& w = equipment->weapons[weapon.ID()];
+    w = {&weapon, &npc, weapon.GetState(), weapon.GetNextState(), 0};
+    if (equipment->transitions)
+    {
+        w.shotTime = weapon.fShotTimeCounter;
+        w.empty = weapon.GetAmmoElapsed() == 0;
+    }
+    w.link = equipment->heads[npc.ID()].head.exchange(u32(weapon.ID()) + 1, std::memory_order_relaxed);
+}
+
+bool StalkerUpdateJob::takeWeapon(CWeapon& weapon, WeaponUpdate& update)
+{
+    if (!state.jobs || !equipment)
+        return false;
+    auto& f = *equipment;
+    if (!f.commands.take(weapon.ID(), &weapon, update))
+    {
+        ++f.missing;
+        return false;
+    }
+    const auto& w = f.weapons[weapon.ID()];
+    if (weapon.H_Parent() != w.owner || weapon.GetState() != w.current || weapon.GetNextState() != w.next)
+    {
+        ++f.stale;
+        return false;
+    }
+    if (f.verify)
+    {
+        const auto expected = weapon.GetState() != weapon.GetNextState() ? WeaponUpdate::Full :
+            weapon.GetState() == CHUDState::eHidden ? WeaponUpdate::Hidden :
+            weapon.GetState() == CHUDState::eIdle ? WeaponUpdate::Idle : WeaponUpdate::Full;
+        if (expected != update)
+        {
+            Msg("! [equipment] mismatch weapon=%u", u32(weapon.ID()));
+            return false;
+        }
+    }
+    if (update == WeaponUpdate::Hidden)
+        ++f.hidden;
+    else if (update == WeaponUpdate::Idle)
+        ++f.idle;
+    else
+        ++f.full;
+    return true;
+}
+
+PlannerTransition StalkerUpdateJob::selectHandler(u16 id, CObjectHandlerPlanner& planner)
+{
+    const auto live = [&]()
+    {
+        if (planner.solution().empty())
+            return PlannerTransition::Empty;
+        if (!planner.initialized())
+            return PlannerTransition::Start;
+        return planner.current_action_id() == planner.solution().front() ?
+            PlannerTransition::Continue : PlannerTransition::Replace;
+    };
+    static const bool enabled = strstr(Core.Params, "-job_transitions") != nullptr;
+    if (!enabled || !equipment || !equipment->transitions || state.frame != Device.dwFrame)
+        return live();
+    auto& f = *equipment;
+    HandlerPlan plan;
+    if (!f.actions.take(id, &planner, plan))
+        return live();
+    const auto& input = f.handlers[id];
+    const auto now = readHandler(planner);
+    // solve() can advance the goal. Only consume the precomputed successor
+    // when the new head is exactly the second action in the captured plan.
+    const bool advanced = !now.empty && input.hasSecond && now.first == input.second;
+    const auto op = advanced ? plan.successor : plan.first;
+    if (now.initialized != input.initialized || now.current != input.current ||
+        (!advanced && (now.empty != input.empty || now.first != input.first)))
+    {
+        ++f.handlerChanged;
+        return live();
+    }
+    if (f.checkTransitions && op != live())
+    {
+        Msg("! [job_transitions] mismatch handler=%u", u32(id));
+        return live();
+    }
+    ++f.handlerUsed;
+    if (op == PlannerTransition::Replace)
+        ++f.replaced;
+    return op;
+}
+
+bool StalkerUpdateJob::takeFire(CWeapon& weapon, float dt, FireTransition& command)
+{
+    if (!state.jobs || !equipment || !equipment->transitions ||
+        !equipment->fire.take(weapon.ID(), &weapon, command))
+        return false;
+    auto& f = *equipment;
+    if (weapon.H_Parent() != f.weapons[weapon.ID()].owner || weapon.GetState() != CWeapon::eFire ||
+        weapon.GetNextState() != CWeapon::eFire || dt != command.dt ||
+        weapon.fShotTimeCounter != command.before || (weapon.GetAmmoElapsed() == 0) != command.empty)
+    {
+        ++f.fireChanged;
+        return false;
+    }
+    if (f.checkTransitions && (command.expired != (weapon.fShotTimeCounter < 0) ||
+        command.notifyEmpty != (weapon.fShotTimeCounter < 0 && weapon.GetAmmoElapsed() == 0) ||
+        (!command.expired && command.after != weapon.fShotTimeCounter - dt)))
+    {
+        Msg("! [job_transitions] mismatch fire=%u", u32(weapon.ID()));
+        return false;
+    }
+    ++f.fireUsed;
+    f.fireExpired += command.expired;
+    return true;
+}
+
+bool StalkerUpdateJob::takeMagazine(CWeapon& weapon, MagazineTransition& cmd)
+{
+    if (!state.jobs || !equipment || !equipment->transitions ||
+        !equipment->magazines.take(weapon.ID(), &weapon, cmd))
+        return false;
+    auto& f = *equipment;
+    if (weapon.H_Parent() != f.weapons[weapon.ID()].owner || weapon.GetState() != cmd.current ||
+        weapon.GetNextState() != cmd.next || cmd.dt != Device.fTimeDelta ||
+        (cmd.op == MagazineOp::Decay && cmd.before != weapon.fShotTimeCounter))
+    {
+        ++f.magazineStale;
+        return false;
+    }
+    if (f.checkTransitions)
+    {
+        MagazineOp expected = MagazineOp::None;
+        float timer = weapon.fShotTimeCounter;
+        if (weapon.GetState() == weapon.GetNextState())
+        {
+            switch (weapon.GetState())
+            {
+            case CWeapon::eShowing: case CWeapon::eHiding: case CWeapon::eReload: case CWeapon::eIdle:
+                expected = MagazineOp::Decay;
+                timer -= Device.fTimeDelta;
+                clamp(timer, 0.f, flt_max);
+                break;
+            case CWeapon::eFire: expected = MagazineOp::Fire; break;
+            case CWeapon::eMisfire: expected = MagazineOp::Misfire; break;
+            case CWeapon::eMagEmpty: expected = MagazineOp::Empty; break;
+            }
+        }
+        if (cmd.op != expected || (expected == MagazineOp::Decay && timer != cmd.after))
+        {
+            Msg("! [job_transitions] mismatch magazine=%u", u32(weapon.ID()));
+            return false;
+        }
+    }
+    ++f.magazineUsed;
+    f.decays += cmd.op == MagazineOp::Decay;
+    f.fires += cmd.op == MagazineOp::Fire;
+    f.misfires += cmd.op == MagazineOp::Misfire;
+    return true;
+}
+
+static void computePacket(u16 id, u32 row, bool moving)
+{
+    if (!state.jobs)
+        return;
+    const auto& input = state.inputs[id];
+    if (!input.owner || input.frame != state.frame || !state.updates.reserve(id))
+        return;
+    StalkerCommands cmd{};
+    if (equipment)
+    {
+        ZoneScopedN("StalkerUpdateJob/Equipment");
+        auto& f = *equipment;
+        if (f.transitions)
+        {
+            const auto& h = f.handlers[id];
+            if (h.planner && f.actions.reserve(id))
+            {
+                const auto op = h.empty ? PlannerTransition::Empty : !h.initialized ? PlannerTransition::Start :
+                    h.current != h.first ? PlannerTransition::Replace : PlannerTransition::Continue;
+                const auto successor = !h.initialized ? PlannerTransition::Start :
+                    h.current == h.second ? PlannerTransition::Continue : PlannerTransition::Replace;
+                f.actions.publish(id, h.planner, {op, successor});
+                if (!state.graph)
+                    StalkerUpdateJob::solveHandler(id, *h.planner);
+            }
+        }
+        const auto& item = f.active[id];
+        const u32 value = item.current;
+        const bool changing = value != item.next || (value != CHUDState::eIdle && value != CHUDState::eHidden);
+        cmd.equipmentPlan.combat = item.weapon && (value == CWeapon::eFire || value == CWeapon::eFire2 ||
+            value == CWeapon::eMisfire || value == CWeapon::eMagEmpty);
+        cmd.equipmentPlan.busy = item.weapon && changing && !cmd.equipmentPlan.combat;
+        cmd.equipmentPlan.hudBusy = item.hud && (changing || item.pending);
+        for (u32 link = f.heads[id].head.load(std::memory_order_relaxed); link; )
+        {
+            const u16 key = u16(link - 1);
+            const auto& w = f.weapons[key];
+            link = w.link;
+            if (w.owner != input.owner)
+                continue;
+            auto op = WeaponUpdate::Full;
+            if (w.current == w.next)
+            {
+                if (w.current == CHUDState::eHidden)
+                    op = WeaponUpdate::Hidden;
+                else if (w.current == CHUDState::eIdle)
+                    op = WeaponUpdate::Idle;
+            }
+            f.commands.publish(key, w.weapon, op);
+            if (f.transitions && f.magazines.reserve(key))
+            {
+                MagazineTransition transition{w.current, w.next, w.shotTime, f.dt};
+                if (w.current == w.next)
+                {
+                    if (w.current == CWeapon::eShowing || w.current == CWeapon::eHiding ||
+                        w.current == CWeapon::eIdle || w.current == CWeapon::eReload)
+                    {
+                        transition.op = MagazineOp::Decay;
+                        transition.after = w.shotTime - f.dt;
+                        clamp(transition.after, 0.f, flt_max);
+                    }
+                    else if (w.current == CWeapon::eFire)
+                    {
+                        transition.op = MagazineOp::Fire;
+                        if (f.fire.reserve(key))
+                        {
+                            const bool expired = w.shotTime < 0.f;
+                            f.fire.publish(key, w.weapon, {w.shotTime, f.dt, w.shotTime - f.dt,
+                                w.empty, expired, expired && w.empty});
+                        }
+                    }
+                    else if (w.current == CWeapon::eMisfire)
+                        transition.op = MagazineOp::Misfire;
+                    else if (w.current == CWeapon::eMagEmpty)
+                        transition.op = MagazineOp::Empty;
+                }
+                f.magazines.publish(key, w.weapon, transition);
+            }
+        }
+    }
+    cmd.row = row;
+    cmd.moving = moving;
+    cmd.animation = input.animation;
+    auto& anim = cmd.animation;
+    if (state.hasActor && !(anim.position.distance_to_sqr(state.actorPosition) <= STALKER_LOD_MEDIUM_DIST_SQR))
+    {
+        anim.op = state.now < anim.previous ? AnimationOp::Hold : AnimationOp::ScheduleAndSelect;
+        anim.next = state.now + state.interval;
+    }
+    cmd.distance = anim.position.distance_to(state.camera);
+    if (state.fov > EPS && state.baseFov > EPS && state.fov < state.baseFov)
+        cmd.distance *= std::tan(deg2rad(state.fov) * 0.5f) / std::tan(deg2rad(state.baseFov) * 0.5f);
+    const bool farTier = cmd.distance >= float(state.nearDist) && state.farDist > 0 &&
+        cmd.distance >= float(_max(state.nearDist, state.farDist));
+    const u32 phase = state.frame + id;
+    const u32 combat = state.combat >= 2 ? u32(state.combat) : 0;
+    const bool period2 = !farTier || (combat && (state.seen > 0 || state.actorDist > 0));
+    cmd.mandatory = (!period2 || !(phase & 1u)) && (!farTier || phase % 3 == 0) &&
+        (combat <= (farTier ? 3u : 2u) || phase % combat == 0);
+    cmd.capped = state.now - input.last + state.delta > u32(state.cap);
+    state.updates.publish(id, input.owner, cmd);
+}
+
+void StalkerUpdateJob::publish(u16 id, u32 row, bool moving)
+{
+    if (!state.graph)
+        return computePacket(id, row, moving);
+    auto& input = state.inputs[id];
+    input.row = row;
+    input.moving = moving;
+}
+
+void StalkerUpdateJob::dispatch()
+{
+    if (!state.graph)
+        return;
+    const u32 count = state.count.load(std::memory_order_relaxed);
+    if (!count)
+        return;
+    // The live planner may only be read before the first UpdateCL.
+    if (equipment && equipment->transitions && strstr(Core.Params, "-job_solve"))
+    {
+        ZoneScopedN("ol_Graph/ReadWorld");
+        xr_parallel_for(TaskRange<u32>(0, count, 32), true, [](const TaskRange<u32>& range)
+        {
+            ZoneScopedN("ol_Graph/Plan");
+            for (u32 i = range.begin(); i != range.end(); ++i)
+            {
+                const u16 id = state.ids[i];
+                if (auto* planner = equipment->handlers[id].planner)
+                    StalkerUpdateJob::solveHandler(id, *planner);
+            }
+        });
+    }
+    CObjectList::submit_snapshot_jobs(count, [](u32 begin, u32 end)
+    {
+        for (u32 i = begin; i < end; ++i)
+        {
+            const u16 id = state.ids[i];
+            const auto& input = state.inputs[id];
+            computePacket(id, input.row, input.moving);
+        }
+    });
+}
+
+// A nested UpdateCL gets a separate binding, including when its command is missing.
+struct StalkerApply
+{
+    static thread_local StalkerApply* current;
+    StalkerApply* previous{};
+    const CAI_Stalker* owner{};
+    StalkerCommands cmd{};
+    bool animationTaken{};
+    explicit StalkerApply(const CAI_Stalker& npc)
+    {
+        if (!state.jobs)
+            return;
+        previous = current;
+        current = this;
+        if (state.updates.take(npc.ID(), &npc, cmd))
+        {
+            owner = &npc;
+            ++state.taken;
+        }
+        else
+            ++state.missingJobs;
+    }
+    ~StalkerApply()
+    {
+        if (current == this)
+            current = previous;
+    }
+    static const EquipmentPlan* items(const CAI_Stalker& npc)
+    {
+        if (!equipment || !current || current->owner != &npc)
+            return nullptr;
+        const auto& input = equipment->active[npc.ID()];
+        const auto live = readEquipment(npc);
+        if (input.active != live.active || input.slot != live.slot || input.current != live.current ||
+            input.next != live.next || input.pending != live.pending || input.hud != live.hud ||
+            input.weapon != live.weapon || (live.weapon && !live.hud))
+        {
+            ++equipment->stale;
+            return nullptr;
+        }
+        ++equipment->valid;
+        return &current->cmd.equipmentPlan;
+    }
+    bool validLod(const CAI_Stalker& npc) const
+    {
+        return owner == &npc && state.frame == Device.dwFrame && state.now == Device.dwTimeGlobal &&
+            state.delta == Device.dwTimeDelta && state.inputs[npc.ID()].last == npc.last_client_update_time() &&
+            !std::memcmp(&cmd.animation.position, &npc.Position(), sizeof(Fvector)) &&
+            !std::memcmp(&state.camera, &Device.vCameraPosition, sizeof(Fvector)) &&
+            state.fov == Device.fFOV && state.baseFov == g_fov &&
+            state.nearDist == npc_perf_ucl_lod_dist && state.farDist == npc_perf_ucl_lod_dist2 &&
+            state.combat == npc_ucl_lod_combat && state.cap == npc_perf_ucl_lod_max_delta_ms &&
+            state.seen == npc_ucl_lod_combat_seen_dist && state.actorDist == npc_ucl_lod_combat_actor_dist;
+    }
+};
+thread_local StalkerApply* StalkerApply::current{};
+
+bool StalkerUpdateJob::acceptMovement(u16 id, u32 row)
+{
+    auto* entry = StalkerApply::current;
+    if (!entry || !entry->owner || entry->owner->ID() != id)
+        return true;
+    if (!entry->cmd.moving || entry->cmd.row != row)
+        return false;
+    entry->cmd.moving = false;
+    ++state.movements;
+    return true;
+}
+} // namespace world_commands
+
 bool CAI_Stalker::TrySkipUpdateCLLod()
 {
     if (!IsGameTypeSingle())
@@ -1184,9 +1728,34 @@ bool CAI_Stalker::TrySkipUpdateCLLod()
 
     // The tier by the distance to the camera. A zoomed camera without a second viewport (a 2D scope, binoculars)
     // shows far NPCs as big as near ones: shrink the distance by the zoom (the ratio of the half-angle tangents)
-    float dist = Position().distance_to(Device.vCameraPosition);
-    if (Device.fFOV > EPS && g_fov > EPS && Device.fFOV < g_fov)
-        dist *= std::tan(deg2rad(Device.fFOV) * 0.5f) / std::tan(deg2rad(g_fov) * 0.5f);
+    auto* entry = world_commands::StalkerApply::current;
+    const bool planned = entry && entry->validLod(*this);
+    static const bool checkJob = strstr(Core.Params, "-stalker_job_verify") != nullptr;
+    if (planned && !checkJob && !npc_cpp_profile::enabled() && (entry->cmd.mandatory || entry->cmd.capped))
+    {
+        ++world_commands::state.full;
+        if (entry->cmd.mandatory)
+            PERF_INC(stk_ucl_lod_full);
+        else
+            PERF_INC(stk_ucl_lod_deny_timecap);
+        return false;
+    }
+    float dist;
+    if (planned && !checkJob)
+        dist = entry->cmd.distance;
+    else
+    {
+        float squared;
+        const bool preparedDistance = preparedCameraDistance(Position(), squared);
+        dist = preparedDistance ? _sqrt(squared) : Position().distance_to(Device.vCameraPosition);
+        static const bool verifyDistance = strstr(Core.Params, "-ucl_compute_verify") != nullptr;
+        if (verifyDistance && preparedDistance && dist != Position().distance_to(Device.vCameraPosition))
+            Msg("! [ucl_compute_diff] lod id=%u", u32(ID()));
+        if (Device.fFOV > EPS && g_fov > EPS && Device.fFOV < g_fov)
+            dist *= std::tan(deg2rad(Device.fFOV) * 0.5f) / std::tan(deg2rad(g_fov) * 0.5f);
+        if (planned && dist != entry->cmd.distance)
+            Msg("! [stalker_job] mismatch distance id=%u", u32(ID()));
+    }
     const bool near_tier = dist < float(npc_perf_ucl_lod_dist);
 
     // F2 of plans/optimization_mt/24-critical-path.md: the combat tier (always on; npc_ucl_lod_combat N = 2..4, saved,
@@ -1226,6 +1795,8 @@ bool CAI_Stalker::TrySkipUpdateCLLod()
         // state. Leave the original check below as the verification reference.
         mandatory = due || (gate && Device.dwTimeGlobal - last_client_update_time() +
             Device.dwTimeDelta > u32(npc_perf_ucl_lod_max_delta_ms));
+        if (planned && checkJob && gate && mandatory != (entry->cmd.mandatory || entry->cmd.capped))
+            Msg("! [stalker_job] mismatch cadence id=%u", u32(ID()));
         if (mandatory && !dueVerify)
         {
             if (due)
@@ -1257,18 +1828,29 @@ bool CAI_Stalker::TrySkipUpdateCLLod()
     if (!use_combat_tier)
     {
         UCL_PROFILE_SCOPE(Game, LodWeapon);
-        CInventoryItem* active_item = inventory().ActiveItem();
-        CWeapon* weapon = active_item ? active_item->cast_weapon() : nullptr;
-        if (weapon)
+        const auto* plan = world_commands::StalkerApply::items(*this);
+        if (plan && !world_commands::equipment->verify)
         {
-            const u32 state = weapon->GetState();
-            if (state == CWeapon::eFire || state == CWeapon::eFire2 || state == CWeapon::eMisfire ||
-                state == CWeapon::eMagEmpty)
-                use_combat_tier = true;
-            else if (state != CWeapon::eIdle && state != CWeapon::eHidden)
-                weapon_busy = true;
-            else if (weapon->GetNextState() != state)
-                weapon_busy = true;
+            use_combat_tier = plan->combat;
+            weapon_busy = plan->busy;
+        }
+        else
+        {
+            CInventoryItem* active_item = inventory().ActiveItem();
+            CWeapon* weapon = active_item ? active_item->cast_weapon() : nullptr;
+            if (weapon)
+            {
+                const u32 state = weapon->GetState();
+                if (state == CWeapon::eFire || state == CWeapon::eFire2 || state == CWeapon::eMisfire ||
+                    state == CWeapon::eMagEmpty)
+                    use_combat_tier = true;
+                else if (state != CWeapon::eIdle && state != CWeapon::eHidden)
+                    weapon_busy = true;
+                else if (weapon->GetNextState() != state)
+                    weapon_busy = true;
+            }
+            if (plan && (plan->combat != use_combat_tier || plan->busy != weapon_busy))
+                Msg("! [equipment] mismatch combat=%u", u32(ID()));
         }
     }
 
@@ -1507,6 +2089,20 @@ float ai_stalker_oh_lod_camera_distance(const CAI_Stalker& stalker)
 }
 } // namespace
 
+static bool activeHudBusy(const CAI_Stalker& npc)
+{
+    const auto* plan = world_commands::StalkerApply::items(npc);
+    if (plan && !world_commands::equipment->verify)
+        return plan->hudBusy;
+    auto* active = npc.inventory().ActiveItem();
+    auto* hud = active ? active->cast_hud_item() : nullptr;
+    const bool busy = hud && (hud->IsPending() || hud->GetState() != hud->GetNextState() ||
+        (hud->GetState() != CHUDState::eIdle && hud->GetState() != CHUDState::eHidden));
+    if (plan && plan->hudBusy != busy)
+        Msg("! [equipment] mismatch hud=%u", u32(npc.ID()));
+    return busy;
+}
+
 bool CAI_Stalker::TrySkipObjectHandlerLod()
 {
     // Every run stamps its time: the time cap below counts from it
@@ -1572,14 +2168,7 @@ bool CAI_Stalker::TrySkipObjectHandlerLod()
     }
     if (!busy)
     {
-        CInventoryItem* active_item = inventory().ActiveItem();
-        CHudItem* hud_item = active_item ? active_item->cast_hud_item() : nullptr;
-        if (hud_item)
-        {
-            const u32 state = hud_item->GetState();
-            busy = hud_item->IsPending() || state != hud_item->GetNextState() ||
-                (state != CHUDState::eIdle && state != CHUDState::eHidden);
-        }
+        busy = activeHudBusy(*this);
     }
     if (busy)
     {
@@ -1637,15 +2226,9 @@ bool CAI_Stalker::TrySkipObjectHandlerCombatLod()
     if (last_hit && Device.dwTimeGlobal - last_hit < UCL_LOD_COMBAT_HIT_MS)
         return false;
 
-    CInventoryItem* active_item = inventory().ActiveItem();
-    CHudItem* hud_item = active_item ? active_item->cast_hud_item() : nullptr;
-    if (hud_item)
-    {
-        const u32 state = hud_item->GetState();
-        if (hud_item->IsPending() || state != hud_item->GetNextState() ||
-            (state != CHUDState::eIdle && state != CHUDState::eHidden))
-            return false;
-    }
+    if (activeHudBusy(*this))
+        return false;
+
     CObjectHandlerPlanner& oh_planner = CObjectHandler::planner();
     if (!oh_planner.initialized() || !oh_planner.solution_actual_flag())
         return false;
@@ -1762,6 +2345,7 @@ void CAI_Stalker::UpdateCL()
 {
     UCL_PROFILE_ROOT(Game, ID());
     ZoneScopedN("ucl_CAI_Stalker");
+    world_commands::StalkerApply applyJob(*this);
     // 39-ucl-stalker-spike.md: every piece of UpdateCL is in a subzone (lod_decide, prologue and the stages below), so
     // the own time of ucl_CAI_Stalker is only the zone edges and the few compares between them. A long own time then
     // means main stood still between the subzones (preempted / suspended, see the "! [ucl-stall]" line with offcpu),
@@ -2516,13 +3100,201 @@ void CAI_Stalker::SelectAnimation(const Fvector& view, const Fvector& move, floa
         animation().update();
 }
 
+namespace world_commands
+{
+AnimationFrame::AnimationFrame()
+{
+    if (!enabled() || state.active || !IsGameTypeSingle() || !g_pGameLevel)
+        return;
+    state.commands.begin();
+    if (StalkerUpdateJob::enabled())
+    {
+        state.jobs = true;
+        state.graph = strstr(Core.Params, "-ol_graph") != nullptr;
+        state.count.store(0, std::memory_order_relaxed);
+        if (state.graph && !state.ids)
+            state.ids = std::make_unique<u16[]>(65536);
+        state.updates.begin();
+        if (strstr(Core.Params, "-job_equipment"))
+        {
+            if (!equipment)
+                equipment = std::make_unique<EquipmentFrame>();
+            equipment->commands.begin();
+            equipment->transitions = strstr(Core.Params, "-job_transitions") != nullptr;
+            if (equipment->transitions)
+            {
+                equipment->checkTransitions = strstr(Core.Params, "-job_transitions_verify") != nullptr;
+                equipment->dt = Device.fTimeDelta;
+                equipment->actions.begin();
+                StalkerUpdateJob::beginSolve();
+                equipment->magazines.begin();
+                equipment->fire.begin();
+            }
+            equipment->verify = strstr(Core.Params, "-job_equipment_verify") != nullptr;
+            for (auto& chain : equipment->heads)
+                chain.head.store(0, std::memory_order_relaxed);
+        }
+        if (!state.inputs)
+            state.inputs = std::make_unique<StalkerSnapshot[]>(65536);
+        state.camera = Device.vCameraPosition;
+        state.fov = Device.fFOV;
+        state.baseFov = g_fov;
+        state.frame = Device.dwFrame;
+        state.delta = Device.dwTimeDelta;
+        state.nearDist = npc_perf_ucl_lod_dist;
+        state.farDist = npc_perf_ucl_lod_dist2;
+        state.combat = npc_ucl_lod_combat;
+        state.seen = npc_ucl_lod_combat_seen_dist;
+        state.actorDist = npc_ucl_lod_combat_actor_dist;
+        state.cap = npc_perf_ucl_lod_max_delta_ms;
+    }
+    const auto* actor = smart_cast<CActor*>(Level().CurrentEntity());
+    state.hasActor = actor != nullptr;
+    if (actor)
+        state.actorPosition = actor->Position();
+    state.now = Device.dwTimeGlobal;
+    state.interval = u32(_max(1, npc_anim_lod_far_interval_ms));
+    state.verify = strstr(Core.Params, "-wcb_anim_verify") != nullptr;
+    owns = state.active = true;
+}
+
+AnimationFrame::~AnimationFrame()
+{
+    if (!owns)
+        return;
+    state.active = false;
+    if (state.jobs && ++state.jobFrames == 32)
+    {
+        Msg("* [stalker_job] taken=%u missing=%u full=%u movement=%u", state.taken, state.missingJobs, state.full, state.movements);
+        state.jobFrames = state.taken = state.missingJobs = state.full = state.movements = 0;
+    }
+    if (equipment && ++equipment->frames == 32)
+    {
+        auto& f = *equipment;
+        if (f.transitions)
+        {
+            Msg("* [job_transitions] used=%u changed=%u replace=%u magazines=%u stale=%u decay=%u fire=%u misfire=%u",
+                f.handlerUsed.exchange(0), f.handlerChanged.exchange(0), f.replaced.exchange(0),
+                f.magazineUsed, f.magazineStale, f.decays, f.fires, f.misfires);
+            Msg("* [fire_transition] accepted=%u expired=%u changed=%u", f.fireUsed, f.fireExpired, f.fireChanged);
+            f.fireUsed = f.fireExpired = f.fireChanged = 0;
+            f.magazineUsed = f.magazineStale = f.decays = f.fires = f.misfires = 0;
+        }
+        Msg("* [equipment] active=%u stale=%u full=%u hidden=%u idle=%u missing=%u",
+            f.valid, f.stale, f.full, f.hidden, f.idle, f.missing);
+        f.valid = f.stale = f.full = f.hidden = f.idle = f.missing = f.frames = 0;
+    }
+    state.graph = false;
+    state.jobs = false;
+    if (++state.frames >= 32 && state.requests)
+    {
+        Msg("* [wcb_anim] requests=%u missing=%u stale=%u select=%u hold=%u schedule=%u errors=%u",
+            state.requests, state.missing, state.stale, state.selects, state.holds, state.schedules, state.errors);
+        state.frames = state.requests = state.missing = state.stale = 0;
+        state.selects = state.holds = state.schedules = state.errors = 0;
+    }
+}
+
+void AnimationFrame::prepare(const CAI_Stalker& npc)
+{
+    if (!state.active || npc.ID() == u16(-1) || g_pGameLevel->Objects.net_Find(npc.ID()) != &npc)
+        return;
+    if (!state.commands.reserve(npc.ID()))
+        return;
+    // Enemy selection and script ownership remain live decisions at consumption.
+    AnimationPacket packet{npc.Position(), npc.m_next_animation_update_time, 0, AnimationOp::Select};
+    if (state.jobs)
+    {
+        if (equipment)
+        {
+            equipment->active[npc.ID()] = readEquipment(npc);
+            if (equipment->transitions)
+                equipment->handlers[npc.ID()] = npc.g_Alive() ? readHandler(npc.CObjectHandler::planner()) : HandlerInput{};
+        }
+        state.inputs[npc.ID()] = {&npc, packet, state.frame, npc.last_client_update_time()};
+        if (state.graph)
+            state.ids[state.count.fetch_add(1, std::memory_order_relaxed)] = npc.ID();
+        return;
+    }
+    if (state.hasActor && !(packet.position.distance_to_sqr(state.actorPosition) <= STALKER_LOD_MEDIUM_DIST_SQR))
+    {
+        packet.op = state.now < packet.previous ? AnimationOp::Hold : AnimationOp::ScheduleAndSelect;
+        packet.next = state.now + state.interval;
+    }
+    state.commands.publish(npc.ID(), &npc, packet);
+}
+
+bool AnimationFrame::apply(CAI_Stalker& npc, u32 now, bool& select)
+{
+    if (!state.active)
+        return false;
+    ++state.requests;
+    AnimationPacket packet;
+    auto* entry = StalkerApply::current;
+    if (entry && entry->owner == &npc && !entry->animationTaken)
+    {
+        packet = entry->cmd.animation;
+        entry->animationTaken = true;
+    }
+    else if (!state.commands.take(npc.ID(), &npc, packet))
+    {
+        ++state.missing;
+        return false;
+    }
+    const auto* actor = smart_cast<CActor*>(Level().CurrentEntity());
+    if (now != state.now || packet.previous != npc.m_next_animation_update_time ||
+        state.interval != u32(_max(1, npc_anim_lod_far_interval_ms)) ||
+        state.hasActor != (actor != nullptr) ||
+        (actor && (std::memcmp(&actor->Position(), &state.actorPosition, sizeof(Fvector)) ||
+            std::memcmp(&npc.Position(), &packet.position, sizeof(Fvector)))))
+    {
+        ++state.stale;
+        return false;
+    }
+#ifdef DEBUG
+    if (npc.ShouldProcessOnRender())
+        packet.op = AnimationOp::Select;
+#endif
+    if (npc.memory().enemy().selected())
+        packet.op = AnimationOp::Select;
+
+    if (state.verify)
+    {
+        const bool isFar = get_stalker_update_lod(npc) == EStalkerUpdateLod::Far;
+        const auto expected = !isFar ? AnimationOp::Select :
+            now < npc.m_next_animation_update_time ? AnimationOp::Hold : AnimationOp::ScheduleAndSelect;
+        if (packet.op != expected || (expected == AnimationOp::ScheduleAndSelect &&
+                packet.next != now + u32(_max(1, npc_anim_lod_far_interval_ms))))
+        {
+            ++state.errors;
+            Msg("! [wcb_anim_diff] id=%u frame=%u", u32(npc.ID()), Device.dwFrame);
+            return false;
+        }
+    }
+    select = packet.op != AnimationOp::Hold;
+    switch (packet.op)
+    {
+    case AnimationOp::ScheduleAndSelect:
+        npc.m_next_animation_update_time = packet.next;
+        ++state.schedules;
+        break;
+    case AnimationOp::Hold: ++state.holds; break;
+    case AnimationOp::Select: ++state.selects; break;
+    }
+    return true;
+}
+} // namespace world_commands
+
 bool CAI_Stalker::should_update_animation(u32 now_ms)
 {
+    bool select;
+    if (world_commands::AnimationFrame::apply(*this, now_ms, select))
+        return select;
     // Animation LOD: full-rate for Near/Medium and any combat NPC (get_stalker_update_lod() -> Near when
     // an enemy is selected). Only far, non-combat NPCs are throttled; movement().on_frame still runs every
     // frame, so position/path stay correct -- only animation blending updates at a lower rate (imperceptible
     // at >80m). On Far->Near the interval drops to 0 and animation resumes immediately.
-    if (get_stalker_update_lod(*this) != EStalkerUpdateLod::Far)
+    if (get_stalker_update_lod(*this, true) != EStalkerUpdateLod::Far)
         return true;
     if (now_ms < m_next_animation_update_time)
         return false;

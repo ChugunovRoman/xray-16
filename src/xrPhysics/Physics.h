@@ -56,9 +56,12 @@ private:
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
 namespace ph_initial
 {
+void finishShadow(dGeomID geom, const Fvector& start, const Fvector& target, const Fvector& end, bool blocked, bool ok);
 struct Scope
 {
     explicit Scope(dGeomID owner);
+    void beginSteps();
+    bool previousStep{};
     ~Scope();
     Scope(const Scope&) = delete;
     Scope& operator=(const Scope&) = delete;

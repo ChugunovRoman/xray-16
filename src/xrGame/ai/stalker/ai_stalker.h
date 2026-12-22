@@ -8,6 +8,7 @@
 
 #pragma once
 #include "CustomMonster.h"
+namespace world_commands { class AnimationFrame; }
 #include "object_handler.h"
 #include "AI_PhraseDialogManager.h"
 #include "step_manager.h"
@@ -134,6 +135,7 @@ private:
     bool m_is_trader{false};
     u32 m_next_think_update_time{0};
     u32 m_think_update_interval{0};
+    friend class world_commands::AnimationFrame;
     u32 m_next_animation_update_time{0}; // animation LOD throttle for far, non-combat NPCs
     u32 m_next_visibility_update_time{0};
     u32 m_visibility_update_interval{0};

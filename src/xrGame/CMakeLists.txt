@@ -440,6 +440,7 @@ target_sources(xrGame PRIVATE
     CustomDetector.h
     CustomMonster.cpp
     CustomMonster.h
+    WorldCommandBuffer.h
     CustomMonster_inline.h
     CustomMonster_VCPU.cpp
     CustomOutfit_script.cpp

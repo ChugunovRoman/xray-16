@@ -125,12 +125,24 @@ public:
     }
 };
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+namespace npc_motion
+{
+void recordQuery(const Fvector&, float, u16, bool, bool, const xr_vector<IGameObject*>&);
+}
+#endif
+
 void moving_objects::fill_nearest_list(const Fvector& position, const float& radius, moving_object* object)
 {
     {
         UCL_PROFILE_SCOPE(Game, StaticNearby);
         Level().ObjectSpace.GetNearestImpl(m_nearest_static, position, radius,
             const_cast<CEntityAlive*>(&object->object()), false, &m_spatial_objects, CObjectSpace::NearestSource::Obstacles);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+        static const bool shadow = strstr(Core.Params, "-move_shadow") != nullptr;
+        if (shadow)
+            npc_motion::recordQuery(position, radius, object->object().ID(), true, false, m_nearest_static);
+#endif
     }
 
     {

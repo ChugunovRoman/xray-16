@@ -50,6 +50,8 @@ void dGeomMoved (dxGeom *geom)
   // from the bottom of the space heirarchy up, process all clean geoms
   // turning them into dirty geoms.
   dxSpace *parent = geom->parent_space;
+  markSpaceRevision (geom);
+  markSpaceRevision (parent);
 
   while (parent && (geom->gflags & GEOM_DIRTY)==0) {
     CHECK_NOT_LOCKED (parent);
@@ -302,6 +304,7 @@ struct dxSimpleSpace : public dxSpace {
 dxSimpleSpace::dxSimpleSpace (dSpaceID _space) : dxSpace (_space)
 {
   type = dSimpleSpaceClass;
+  gflags |= GEOM_REV_CAPABLE;
 }
 
 

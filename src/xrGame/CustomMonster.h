@@ -221,6 +221,8 @@ public:
     virtual const MonsterSpace::SBoneRotation& head_orientation() const;
 
     virtual void UpdatePositionAnimation();
+    void applyClientMovement();
+    void applyClientAnimation();
     // Animation LOD: return false to skip SelectAnimation this frame (CAI_Stalker throttles far, non-combat NPCs).
     virtual bool should_update_animation(u32 /*now_ms*/) { return true; }
     virtual void set_ready_to_save();
@@ -361,5 +363,10 @@ public:
     xr_vector<Fvector> m_jump_collide_tris;
 #endif // #ifdef DEBUG
 };
+
+namespace npc_motion
+{
+bool animationDistance(const CCustomMonster& npc, const Fvector& actor, float& distance);
+}
 
 #include "CustomMonster_inline.h"

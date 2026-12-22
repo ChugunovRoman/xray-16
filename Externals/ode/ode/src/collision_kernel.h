@@ -190,5 +190,19 @@ struct dxSpace : public dxGeom {
   virtual void collide2 (void *data, dxGeom *geom, dNearCallback *callback)=0;
 };
 
+// Internal diagnostic bits. Only a registered simple space is tracked.
+// The physics owner consumes pending writes between immutable snapshots.
+enum {
+  GEOM_REV_CAPABLE = 0x10,
+  GEOM_REV_TRACKED = 0x20,
+  GEOM_REV_PENDING = 0x40,
+  GEOM_REV_LOCAL = 0x80
+};
+
+inline void markSpaceRevision(dxGeom *g)
+{
+  if (g && (g->gflags & GEOM_REV_TRACKED))
+    g->gflags |= GEOM_REV_PENDING;
+}
 
 #endif

@@ -16,6 +16,7 @@
 
 class CScriptGameObject;
 
+struct StalkerSolveGraph;
 template <typename _object_type>
 class CActionBase : public GraphEngineSpace::CWorldOperator
 {
@@ -44,6 +45,7 @@ protected:
     u32 m_start_level_time;
     u32 m_start_game_time;
     u32 m_inertia_time;
+    friend struct StalkerSolveGraph;
     mutable edge_value_type m_weight;
     bool m_first_time;
 

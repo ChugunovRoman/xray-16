@@ -13,6 +13,7 @@ extern ENGINE_API BOOL debug_destroy;
 class IGameObject;
 class NET_Packet;
 struct RelcaseBatch;
+namespace world_commands { struct StalkerUpdateJob; }
 
 class ENGINE_API CObjectList
 {
@@ -141,6 +142,8 @@ public:
     void Destroy(IGameObject* O);
 
 private:
+    friend struct world_commands::StalkerUpdateJob;
+    static void submit_snapshot_jobs(u32 count, void (*compute)(u32, u32));
     void SingleUpdate(IGameObject* O);
     void dispatch_singleupdate_workload(IGameObject** b, IGameObject** e);
 

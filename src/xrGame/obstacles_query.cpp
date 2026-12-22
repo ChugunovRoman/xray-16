@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "xrCore/Threading/ParallelFor.hpp"
 #include "obstacles_query.h"
 #include "GameObject.h"
 #include "ai_obstacle.h"
@@ -129,7 +130,56 @@ bool obstacles_query::remove_objects(const Fvector& position, const float& radiu
 {
     update_objects(position, radius);
 
-    const auto iterator = std::remove_if(m_obstacles.begin(), m_obstacles.end(), too_far_predicate(position, radius));
+    static const bool parallel = strstr(Core.Params, "-wcb_pairs") != nullptr;
+    auto iterator = m_obstacles.begin();
+    if (parallel && m_obstacles.size() >= 32 && TaskScheduler && TaskScheduler->GetPoolWorkersCount())
+    {
+        // Materialize graph data on the owner. Workers never touch the graph or obstacle caches.
+        xr_vector<Fvector> vertices;
+        xr_vector<u32> offsets;
+        offsets.push_back(0);
+        for (const auto& entry : m_obstacles)
+        {
+            for (const auto vertex : entry.first->obstacle().area())
+                vertices.push_back(ai().level_graph().vertex_position(vertex));
+            offsets.push_back(u32(vertices.size()));
+        }
+        const u32 size = u32(m_obstacles.size());
+        xr_vector<u8> keep(size, 0);
+        const float limit = _sqr(radius);
+        xr_parallel_for(TaskRange<u32>(0, size, 16), true, [&, position, limit](const TaskRange<u32>& range)
+        {
+            ZoneScopedN("movement/obstacle_distances");
+            for (u32 i = range.begin(); i < range.end(); ++i)
+                for (u32 v = offsets[i]; v < offsets[i + 1]; ++v)
+                    if (vertices[v].distance_to_sqr(position) < limit)
+                    {
+                        keep[i] = 1;
+                        break;
+                    }
+        });
+        static const bool verify = strstr(Core.Params, "-wcb_pairs_verify") != nullptr;
+        if (verify)
+        {
+            static thread_local bool reported = false;
+            if (!reported)
+                Msg("* [wcb_pairs] obstacle batch=%u", size);
+            reported = true;
+        }
+        for (u32 i = 0; i < size; ++i)
+        {
+            if (verify && bool(keep[i]) == too_far_predicate(position, radius)(*(m_obstacles.begin() + i)))
+                Msg("! [wcb_pairs] mismatch obstacle");
+            if (keep[i])
+            {
+                if (iterator != m_obstacles.begin() + i)
+                    *iterator = *(m_obstacles.begin() + i);
+                ++iterator;
+            }
+        }
+    }
+    else
+        iterator = std::remove_if(m_obstacles.begin(), m_obstacles.end(), too_far_predicate(position, radius));
 
     if (iterator == m_obstacles.end())
         return false;

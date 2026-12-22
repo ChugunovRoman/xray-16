@@ -154,6 +154,21 @@ void dispatch_preupdate_cl(IGameObject** b, IGameObject** e)
         return;
     if (TaskScheduler)
     {
+        static const bool compute = strstr(Core.Params, "-ucl_compute") != nullptr ||
+            strstr(Core.Params, "-wcb_anim") != nullptr;
+        if (compute)
+        {
+            ZoneScopedN("ol_UpdateCL/Prepare");
+            const auto count = u32(e - b);
+            xr_parallel_for(TaskRange<u32>(0, count, 128), [b](const TaskRange<u32>& range)
+            {
+                ZoneScopedN("ol_UpdateCL/Compute");
+                ZoneValue(range.end() - range.begin());
+                for (u32 i = range.begin(); i != range.end(); ++i)
+                    b[i]->PreUpdateCL();
+            });
+            return;
+        }
         xr_parallel_for(TaskRange(b, e), [&](const TaskRange<IGameObject**>& range)
         {
             for (IGameObject** i = range.begin(); i != range.end(); ++i)
@@ -540,6 +555,64 @@ void CObjectList::SingleUpdate(IGameObject* O)
 #endif // #ifdef DEBUG
 }
 
+namespace
+{
+// Stack lifetime includes the ordered walk. The game module registers only
+// immutable work during begin(). Reentrant walks have their own fence.
+struct ObjectUpdateGraph
+{
+    std::atomic<u32> pending{0}, remote{0};
+    size_t owner{};
+    u32 batches{};
+    void join()
+    {
+        if (!batches)
+            return;
+        ZoneScopedN("ol_Graph/Join");
+        TaskScheduler->HelpUntil([this] { return pending.load(std::memory_order_acquire) == 0; });
+        static u32 frames, submitted, offThread;
+        submitted += batches;
+        offThread += remote.load(std::memory_order_relaxed);
+        if (++frames == 32)
+        {
+            Msg("* [ol_graph] batches=%u remote=%u", submitted, offThread);
+            frames = submitted = offThread = 0;
+        }
+        batches = 0;
+    }
+    ~ObjectUpdateGraph() { join(); }
+};
+thread_local ObjectUpdateGraph* registeringGraph{};
+}
+
+void CObjectList::submit_snapshot_jobs(u32 count, void (*compute)(u32, u32))
+{
+    auto* graph = registeringGraph;
+    if (!graph || !TaskScheduler || !TaskScheduler->GetPoolWorkersCount() || count < 64)
+    {
+        compute(0, count);
+        return;
+    }
+    ZoneScopedN("ol_Graph/Submit");
+    graph->owner = TaskManager::GetCurrentWorkerID();
+    constexpr u32 grain = 32;
+    for (u32 first = 0; first < count; first += grain)
+    {
+        const u32 last = std::min(first + grain, count);
+        ++graph->batches;
+        ++graph->pending;
+        TaskScheduler->AddTask([graph, first, last, compute]
+        {
+            ZoneScopedN("ol_Graph/Compute");
+            ZoneValue(last - first);
+            compute(first, last);
+            if (TaskManager::GetCurrentWorkerID() != graph->owner)
+                ++graph->remote;
+            graph->pending.fetch_sub(1, std::memory_order_acq_rel);
+        });
+    }
+}
+
 void CObjectList::dispatch_singleupdate_workload(IGameObject** b, IGameObject** e)
 {
     const u32 n = u32(e - b);
@@ -572,19 +645,21 @@ void CObjectList::dispatch_singleupdate_workload(IGameObject** b, IGameObject** 
     const u64 startTicks = now();
     u64 batchesTicks = 0;
 #endif
+    ObjectUpdateGraph graph;
+    auto* previous = registeringGraph;
+    registeringGraph = &graph;
     const UpdateBatchHooks hooks = update_batch_hooks;
     const bool pipeline = hooks.begin && hooks.batch_done && hooks.end && n > pipeline_chunk &&
         hooks.begin(b, e, pipeline_chunk);
+    registeringGraph = previous;
 #if XR_PERF_METRICS
     const u64 beginTicks = now();
 #endif
     u32 chunk_index = 0;
-    for (IGameObject** batch_b = b; batch_b < e; batch_b += object_profile_batch)
+    for (IGameObject** batch_b = b; batch_b < e; batch_b += std::min(object_profile_batch, u32(e - batch_b)))
     {
         ZoneScopedN("ol_Batch256");
-        IGameObject** batch_e = batch_b + object_profile_batch;
-        if (batch_e > e)
-            batch_e = e;
+        IGameObject** batch_e = batch_b + std::min(object_profile_batch, u32(e - batch_b));
         ZoneTextF("[%u,%u) / %u", u32(batch_b - b), u32(batch_e - b), n);
 #if XR_PERF_METRICS
         UclStallBatch ucl_stall(u32(batch_b - b), u32(batch_e - b), n); // [ucl-stall], objects/update/offcpu
@@ -620,6 +695,7 @@ void CObjectList::dispatch_singleupdate_workload(IGameObject** b, IGameObject** 
 #if XR_PERF_METRICS
     const u64 endTicks = now();
 #endif
+    graph.join();
     if (pipeline)
         hooks.end();
 #if XR_PERF_METRICS

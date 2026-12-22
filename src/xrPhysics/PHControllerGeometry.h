@@ -3,6 +3,8 @@
 #include "dcylinder/dCylinder.h"
 #include "ode/ode/src/collision_transform.h"
 #include <ode/odemath.h>
+#include <atomic>
+#include <memory>
 
 // Shared value representation and contact order for the initial position
 // probe and the world step. Only the owner calls readShape and matches.
@@ -125,6 +127,30 @@ inline bool readShape(dGeomID geom, Shape& shape, Live& live)
 {
     return visitShape<false>(geom, shape, live, nullptr);
 }
+
+// Only physics owners may access Live. Workers receive a value copy of Shape.
+struct Registration
+{
+    std::atomic<bool> alive{true};
+    u64 revision{}; // Only the physics owner observes writes.
+};
+
+struct Stamp
+{
+    std::shared_ptr<Registration> registration;
+    u64 revision{};
+    Live live{};
+};
+
+struct StepShape
+{
+    Stamp stamp;
+    dGeomID space{};
+};
+enum class Reader : u32 { Probe, Step };
+bool useGeometryCache();
+bool captureStep(dGeomID geom, Shape& shape, StepShape& saved);
+bool validateStep(dGeomID geom, const Shape& shape, const StepShape& saved, Live& live);
 
 inline bool matchesShape(dGeomID geom, const Shape& expected, Live& live)
 {

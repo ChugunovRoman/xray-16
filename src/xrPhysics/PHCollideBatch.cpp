@@ -107,6 +107,8 @@ struct Owner
 {
     std::unordered_map<uintptr_t, Hint> indices;
     xr_vector<Location> locations;
+    // Keep ODE handles on the owner, outside the immutable worker batch.
+    xr_vector<StepShape> saved;
     const ISpatial_NODE* root{};
     u64 revision{}, bounds{};
     qResultVec reference;
@@ -304,10 +306,15 @@ u32 PHCollideBatch::captureQuery(CPHObject* body)
     {
         Shape shape{};
         Live live;
-        if (readShape(body->dSpacedGeom(), shape, live))
+        StepShape saved;
+        const bool cache = useGeometryCache();
+        if (cache ? captureStep(body->dSpacedGeom(), shape, saved) :
+                    readShape(body->dSpacedGeom(), shape, live))
         {
             query.shape = u32(batch->shapes.size());
             batch->shapes.push_back(shape);
+            if (cache)
+                owner->saved.push_back(std::move(saved));
         }
     }
     batch->queries.push_back(query);
@@ -351,6 +358,7 @@ PHCollideBatch::PHCollideBatch(bool frameStep, PH_OBJECT_STORAGE& objects, u64 s
     batch->nodes.clear();
     batch->queries.clear();
     batch->shapes.clear();
+    state.saved.clear();
 
     auto& db = g_pGamePersistent->SpatialSpacePhysic;
     auto lock = SpatialLockShared(db.query_rw_mutex());
@@ -535,12 +543,16 @@ int PHCollideBatch::tryContacts(dGeomID a, dGeomID b, dContact* out, int limit)
         ++stats.absent;
         return -1;
     }
-    Shape one{}, two{};
+    const auto valid = [&](dGeomID geom, u32 index, Live& live)
+    {
+        if (useGeometryCache())
+            return validateStep(geom, batch.shapes[index], owner->saved[index], live);
+        Shape current{};
+        return readShape(geom, current, live) && !std::memcmp(&current, &batch.shapes[index], sizeof(Shape));
+    };
     Live left, right;
     if ((_mm_getcsr() & 0xffc0u) != batch.fp || it->end - it->begin >= u32(limit) ||
-        !readShape(a, one, left) || !readShape(b, two, right) || left.body == right.body ||
-        std::memcmp(&one, &batch.shapes[first], sizeof(Shape)) ||
-        std::memcmp(&two, &batch.shapes[second], sizeof(Shape)))
+        !valid(a, first, left) || !valid(b, second, right) || left.body == right.body)
     {
         ++stats.stale;
         return -1;

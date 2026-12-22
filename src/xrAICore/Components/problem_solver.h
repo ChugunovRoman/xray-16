@@ -168,6 +168,8 @@ protected:
     template <class Expansion>
     void solve_with(Expansion* expansion);
     template <class Expansion>
+    void solve_native(Expansion* expansion);
+    template <class Expansion>
     bool search_with(const CState& from, const CState& dest, xr_vector<_operator_id_type>& path,
         GraphEngineSpace::_solver_dist_type range, u32 iterations, u32 nodes, Expansion* expansion) const;
 #endif

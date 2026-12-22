@@ -13,6 +13,7 @@
 template <typename _object_type>
 class CPropertyEvaluatorConst : public CPropertyEvaluator<_object_type>
 {
+    friend struct HandlerInputVersion;
 protected:
     using inherited = CPropertyEvaluator<_object_type>;
 

@@ -3120,6 +3120,9 @@
     <ClInclude Include="alife_squad_task_native.h">
       <Filter>AI\ALife\server_entities\online_offline_group\brain</Filter>
     </ClInclude>
+    <ClInclude Include="WorldCommandBuffer.h">
+      <Filter>AI\AMonsters\common\custom</Filter>
+    </ClInclude>
     <ClInclude Include="CustomMonster.h">
       <Filter>AI\AMonsters\common\custom</Filter>
     </ClInclude>

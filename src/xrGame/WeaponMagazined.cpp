@@ -1,4 +1,5 @@
 #include "pch_script.h"
+#include "WorldCommandBuffer.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #include "addon_object_events.h"
 #include <tracy/Tracy.hpp>
@@ -589,7 +590,23 @@ void CWeaponMagazined::UpdateCL()
 
     //когда происходит апдейт состояния оружия
     //ничего другого не делать
-    if (GetNextState() == GetState())
+    static const bool buffered = strstr(Core.Params, "-job_transitions") != nullptr;
+    world_commands::MagazineTransition command;
+    if (buffered && world_commands::StalkerUpdateJob::takeMagazine(*this, command))
+    {
+        ZoneScopedN("StalkerUpdateJob/ApplyMagazine");
+        PERF_SCOPE(wpn_ucl_state);
+        WEAPON_XFORM_SOURCE(xfsFire);
+        switch (command.op)
+        {
+        case world_commands::MagazineOp::Decay: fShotTimeCounter = command.after; break;
+        case world_commands::MagazineOp::Fire: state_Fire(dt); break;
+        case world_commands::MagazineOp::Misfire: state_Misfire(dt); break;
+        case world_commands::MagazineOp::Empty: state_MagEmpty(dt); break;
+        case world_commands::MagazineOp::None: break;
+        }
+    }
+    else if (GetNextState() == GetState())
     {
         ZoneNamedN(___wpn_ucl_state, "ucl_CWeaponMagazined/state", true);
         PERF_SCOPE(wpn_ucl_state); // 24-critical-path.md, M4
@@ -773,7 +790,11 @@ void CWeaponMagazined::state_Fire(float dt)
         UpdateSounds();
     }
 
-    if (fShotTimeCounter < 0)
+    // A shot or an owner callback can invalidate the proposed transition.
+    static const bool bufferedFire = strstr(Core.Params, "-job_transitions") != nullptr;
+    world_commands::FireTransition command;
+    const bool prepared = bufferedFire && world_commands::StalkerUpdateJob::takeFire(*this, dt, command);
+    if (prepared ? command.expired : fShotTimeCounter < 0)
     {
         /*
                 if(bDebug && H_Parent() && (H_Parent()->ID() != Actor()->ID()))
@@ -786,7 +807,7 @@ void CWeaponMagazined::state_Fire(float dt)
                             m_iShotNum);
                 }
         */
-        if (iAmmoElapsed == 0)
+        if (prepared ? command.notifyEmpty : iAmmoElapsed == 0)
             OnMagazineEmpty();
 
         if (m_dwMotionCurrTm >= m_dwMotionEndTm)
@@ -794,7 +815,7 @@ void CWeaponMagazined::state_Fire(float dt)
     }
     else
     {
-        fShotTimeCounter -= dt;
+        fShotTimeCounter = prepared ? command.after : fShotTimeCounter - dt;
     }
 }
 

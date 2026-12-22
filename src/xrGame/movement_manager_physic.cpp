@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "WorldCommandBuffer.h"
 #include "xrCore/Profiling/StalkerUpdateProfile.hpp"
 #include "movement_manager.h"
 #include "npc_cpp_profile.h"
@@ -16,6 +17,7 @@
 #include "detail_path_manager.h"
 #include "Level.h"
 #include "CustomMonster.h"
+#include "xrCore/Threading/ParallelFor.hpp"
 #include "Actor.h"
 #include "xrPhysics/IColisiondamageInfo.h"
 #include "xrPhysics/PhysicsShell.h"
@@ -839,9 +841,20 @@ bool enabled()
     return false;
 #endif
 }
+static bool moveShadow()
+{
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    static const bool on = strstr(Core.Params, "-move_shadow") != nullptr;
+    return on;
+#else
+    return false;
+#endif
+}
+
 bool verify()
 {
-    static const bool check = strstr(Core.Params, "-npc_motion_batch_verify") ||
+    static const bool check = moveShadow() || strstr(Core.Params, "-wcb_move_verify") || strstr(Core.Params, "-ucl_position_verify") ||
+        strstr(Core.Params, "-npc_motion_batch_verify") ||
         strstr(Core.Params, "-npc_world_intents_verify");
     return check;
 }
@@ -1166,31 +1179,82 @@ void resolveWorld()
     // Query only movers, retaining all stationary actors as candidates.
     // Visit moving pairs once. Neither priority nor the half-step test
     // depends on the order in which the pairs are enumerated.
-    for (u32 i = 0; i < count; ++i)
+    struct Pair { u32 first, second; };
+    static xr_vector<xr_vector<Pair>> groups;
+    const u32 n = (count + batch - 1) / batch;
+    if (!n)
+        return;
+    if (groups.size() < n)
+        groups.resize(n);
+    auto gather = [longest](u32 group)
     {
-        auto& a = jobs[i];
-        if (!a.out.valid)
-            continue;
-        const auto& x = a.in.position;
-        const float reach = 0.8f + longest + a.out.distance;
-        auto it = std::lower_bound(byX, byX + count, x.x - reach,
-            [](u16 index, float left) { return (soa() ? columns.x[index] : jobs[index].in.position.x) < left; });
-        for (; it != byX + count; ++it)
+        ZoneScopedN("npc_motion/collision_candidates");
+        auto& pairs = groups[group];
+        pairs.clear();
+        const u32 end = std::min(count, (group + 1) * batch);
+        for (u32 i = group * batch; i < end; ++i)
         {
-            if (soa())
-            {
-                if (columns.x[*it] > x.x + reach)
-                    break;
-                if (_abs(columns.z[*it] - x.z) > reach)
-                    continue;
-            }
-            auto& b = jobs[*it];
-            const auto& y = b.in.position;
-            if (y.x > x.x + reach)
-                break;
-            if ((b.out.valid && *it <= i) || _abs(x.z - y.z) > reach ||
-                !crosses(x, a.out.end, y, b.out.end))
+            auto& a = jobs[i];
+            if (!a.out.valid)
                 continue;
+            const auto& x = a.in.position;
+            const float reach = 0.8f + longest + a.out.distance;
+            auto it = std::lower_bound(byX, byX + count, x.x - reach,
+                [](u16 index, float left) { return (soa() ? columns.x[index] : jobs[index].in.position.x) < left; });
+            for (; it != byX + count; ++it)
+            {
+                if (soa())
+                {
+                    if (columns.x[*it] > x.x + reach)
+                        break;
+                    if (_abs(columns.z[*it] - x.z) > reach)
+                        continue;
+                }
+                auto& b = jobs[*it];
+                const auto& y = b.in.position;
+                if (y.x > x.x + reach)
+                    break;
+                if ((b.out.valid && *it <= i) || _abs(x.z - y.z) > reach ||
+                    !crosses(x, a.out.end, y, b.out.end))
+                    continue;
+                pairs.push_back({i, *it});
+            }
+        }
+    };
+    static const bool parallel = strstr(Core.Params, "-wcb_pairs") != nullptr;
+    if (parallel && n > 1 && TaskScheduler && TaskScheduler->GetPoolWorkersCount())
+        xr_parallel_for(TaskRange<u32>(0, n, 1), true, [gather](const TaskRange<u32>& range)
+        {
+            for (u32 g = range.begin(); g < range.end(); ++g)
+                gather(g);
+        });
+    else
+        for (u32 g = 0; g < n; ++g)
+            gather(g);
+
+    static const bool verifyPairs = strstr(Core.Params, "-wcb_pairs_verify") != nullptr;
+    if (verifyPairs)
+    {
+        for (u32 g = 0; g < n; ++g)
+        {
+            const auto reference = groups[g];
+            gather(g);
+            const auto& result = groups[g];
+            if (reference.size() != result.size() || !std::equal(reference.begin(), reference.end(), result.begin(),
+                    [](const Pair& a, const Pair& b) { return a.first == b.first && a.second == b.second; }))
+                Msg("! [wcb_pairs] mismatch group=%u", g);
+        }
+    }
+
+    // Reduce in original actor and neighbour order after all worker reads.
+    for (u32 g = 0; g < n; ++g)
+    {
+        for (const auto& pair : groups[g])
+        {
+            auto& a = jobs[pair.first];
+            auto& b = jobs[pair.second];
+            const auto& x = a.in.position;
+            const auto& y = b.in.position;
             ++worldStats.pairs;
             a.out.blocked = b.out.blocked = true;
             if (crosses(x, x, y, y))
@@ -1251,9 +1315,349 @@ u32 begin(IGameObject* const* first, IGameObject* const* last)
     return batches;
 }
 
+static bool computeSegment(const Input& a, Output& o, u32 clockMs)
+{
+    o.delta = float(clockMs - a.time) / 1000.f;
+    if (!(o.delta >= EPS && o.delta <= 0.25f && a.speed >= 0.f))
+        return false;
+    // Leave waypoint transitions and their callbacks to path_position.
+    if (!a.last)
+    {
+        const float d = a.position.distance_to(a.from);
+        if (d > a.from.distance_to(a.to) && d > a.position.distance_to(a.to))
+            return false;
+    }
+    o.direction.sub(a.to, a.position);
+    o.length = o.direction.magnitude();
+    o.distance = a.speed * o.delta;
+    if (!(o.length >= EPS_L && o.distance <= o.length))
+        return false;
+    o.motion.mul(o.direction, o.distance / o.length);
+    o.velocity = makeVelocity(o.direction, a.speed);
+    o.valid = true;
+    o.size = o.mask = 0;
+    return true;
+}
+
+// One immutable input per root. Object pointers are kept in the owner index only.
+struct PositionPlan
+{
+    Input in{};
+    Output out{};
+    float actorDistance{};
+    bool computed{};
+};
+
+struct PlanIndex
+{
+    const CCustomMonster* owner{};
+    u32 index{};
+};
+
+static thread_local struct PositionFrame
+{
+    xr_vector<PositionPlan> plans;
+    xr_vector<PlanIndex> slots;
+    Fvector actor{};
+    bool hasActor{};
+    u32 frame{u32(-1)};
+    u32 movement{}, reused{}, animation{}, distances{}, frames{};
+} positionFrame;
+
+static bool bufferedMovement()
+{
+    static const bool on = strstr(Core.Params, "-wcb_move") != nullptr;
+    return on;
+}
+
+static thread_local world_commands::WorldCommandBuffer<u32> moveCommands;
+
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+// Replay actual query inputs against the frame-start snapshot. The serial cache
+// remains authoritative. No object pointer survives a query or enters a task.
+struct SphereRecord { Fsphere sphere; u16 id; };
+struct QueryRecord
+{
+    Fvector point;
+    float radius;
+    u16 id;
+    bool obstacle, first;
+    xr_vector<u16> expected, found;
+    u32 triangles{};
+};
+struct Replay
+{
+    xr_vector<SphereRecord> space;
+    xr_vector<QueryRecord> queries;
+    u32 frame{}, count{}, triangles{};
+    float widest{};
+    bool open{};
+};
+static thread_local Replay replay;
+static thread_local struct ReplayStats
+{
+    u32 frames{}, spheres{}, moves{}, obstacles{}, sameMoves{}, sameObstacles{}, ordered{}, staticBoxes{};
+    u64 capture{}, segments{}, compute{}, check{};
+} costs;
+
+static void snapshotSpace()
+{
+    auto& r = replay;
+    r.open = true;
+    r.frame = Device.dwFrame;
+    r.count = 0;
+    r.widest = 0.f;
+    r.space.clear();
+    auto& objects = Level().Objects;
+    const auto count = objects.o_count();
+    for (u32 i = 0; i < count; ++i)
+    {
+        auto* obj = objects.o_get_by_iterator(i);
+        const auto& data = obj->GetSpatialData();
+        if (!(data.type & STYPE_COLLIDEABLE) || !_valid(data.sphere.P) || !_valid(data.sphere.R))
+            continue;
+        r.widest = std::max(r.widest, data.sphere.R);
+        r.space.push_back({data.sphere, obj->ID()});
+    }
+    std::sort(r.space.begin(), r.space.end(), [](const SphereRecord& a, const SphereRecord& b)
+        { return a.sphere.P.x < b.sphere.P.x; });
+    r.triangles = u32(Level().ObjectSpace.GetStaticModel()->get_tris_count());
+    costs.spheres += u32(r.space.size());
+}
+
+void recordQuery(const Fvector& point, float radius, u16 id, bool obstacle, bool first,
+    const xr_vector<IGameObject*>& result)
+{
+    auto& r = replay;
+    if (!r.open || r.frame != Device.dwFrame)
+        return;
+    const auto start = xray::perf::Ticks();
+    if (r.count == r.queries.size())
+        r.queries.emplace_back();
+    auto& q = r.queries[r.count++];
+    q.point = point;
+    q.radius = radius;
+    q.id = id;
+    q.obstacle = obstacle;
+    q.first = first;
+    q.expected.clear();
+    for (auto* object : result)
+        q.expected.push_back(object->ID());
+    costs.check += xray::perf::Ticks() - start;
+}
+
+void finishShadow()
+{
+    auto& r = replay;
+    if (!r.open)
+        return;
+    r.open = false;
+    const auto* model = Level().ObjectSpace.GetStaticModel();
+    if (r.frame != Device.dwFrame || r.triangles != model->get_tris_count())
+        return;
+    const auto start = xray::perf::Ticks();
+    const auto* space = &r.space;
+    auto* queries = r.queries.data();
+    const float widest = r.widest;
+    if (r.count)
+        xr_parallel_for(TaskRange<u32>(0, r.count, 32), true, [=](const TaskRange<u32>& range)
+        {
+            ZoneScopedN("move_shadow/nearest");
+            CDB::COLLIDER collider;
+            for (u32 i = range.begin(); i < range.end(); ++i)
+            {
+                auto& q = queries[i];
+                q.found.clear();
+                Fsphere area;
+                area.set(q.point, q.radius);
+                const float extent = widest + q.radius;
+                auto it = std::lower_bound(space->begin(), space->end(), q.point.x - extent,
+                    [](const SphereRecord& item, float x) { return item.sphere.P.x < x; });
+                for (; it != space->end() && it->sphere.P.x <= q.point.x + extent; ++it)
+                    if (it->id != q.id && area.intersect(it->sphere))
+                        q.found.push_back(it->id);
+                q.triangles = 0;
+                if (q.obstacle && q.radius > 0.f)
+                {
+                    collider.box_query(0, model, q.point, Fvector().set(q.radius, q.radius, q.radius));
+                    q.triangles = u32(collider.r_count());
+                }
+            }
+        });
+    const auto check = xray::perf::Ticks();
+    costs.compute += check - start;
+    for (u32 i = 0; i < r.count; ++i)
+    {
+        auto& q = r.queries[i];
+        costs.ordered += q.first ? (q.found.empty() == q.expected.empty() &&
+            (q.found.empty() || q.found.front() == q.expected.front())) : q.found == q.expected;
+        std::sort(q.found.begin(), q.found.end());
+        std::sort(q.expected.begin(), q.expected.end());
+        const bool sameSet = q.first ? q.found.empty() == q.expected.empty() : q.found == q.expected;
+        ++(q.obstacle ? costs.obstacles : costs.moves);
+        (q.obstacle ? costs.sameObstacles : costs.sameMoves) += sameSet;
+        costs.staticBoxes += q.triangles != 0;
+    }
+    costs.check += xray::perf::Ticks() - check;
+    if (++costs.frames == 32)
+    {
+        const auto us = [](u64 value) { return xray::perf::TicksToMilliseconds(value) * 1000.; };
+        Msg("* [move_space] frames=%u spheres=%u moves=%u obstacles=%u same_moves=%u same_obstacles=%u ordered=%u "
+            "static_boxes=%u capture_us=%.2f segments_us=%.2f replay_us=%.2f check_us=%.2f", costs.frames, costs.spheres,
+            costs.moves, costs.obstacles, costs.sameMoves, costs.sameObstacles, costs.ordered, costs.staticBoxes,
+            us(costs.capture), us(costs.segments), us(costs.compute), us(costs.check));
+        costs = {};
+    }
+}
+#endif
+
+static bool positionEnabled()
+{
+    static const bool on = strstr(Core.Params, "-ucl_position") != nullptr;
+    return (on || bufferedMovement() || moveShadow()) && !enabled();
+}
+
+void preparePositionAnimation(IGameObject* const* first, IGameObject* const* last)
+{
+    if (!positionEnabled() || !TaskScheduler || !TaskScheduler->GetPoolWorkersCount())
+        return;
+    auto& frame = positionFrame;
+    ZoneScopedN("ucl_position/prepare");
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    const auto startTick = moveShadow() ? xray::perf::Ticks() : 0;
+    if (moveShadow())
+        snapshotSpace();
+#endif
+    if (frame.slots.empty())
+        frame.slots.resize(65536);
+    for (const auto& plan : frame.plans)
+        frame.slots[plan.in.id].owner = nullptr;
+    frame.plans.clear();
+    const bool buffered = bufferedMovement();
+    if (buffered)
+        moveCommands.begin();
+    frame.frame = Device.dwFrame;
+    const auto* actor = smart_cast<CActor*>(Level().CurrentEntity());
+    frame.hasActor = actor != nullptr;
+    if (actor)
+        frame.actor = actor->Position();
+    const u32 clockMs = Device.dwTimeGlobal;
+    {
+        ZoneScopedN("ucl_position/snapshot");
+        for (auto it = first; it != last; ++it)
+        {
+            auto* obj = *it;
+            if (buffered && obj->H_Parent())
+                obj = obj->H_Root();
+            if (obj->H_Parent() || !obj->cast_stalker())
+                continue;
+            auto* npc = living(obj);
+            if (!npc || !npc->Local() || npc->ID() == u16(-1))
+                continue;
+            const u16 id = npc->ID();
+            auto& slot = frame.slots[id];
+            if (slot.owner)
+                continue;
+            slot = {npc, u32(frame.plans.size())};
+            auto& plan = frame.plans.emplace_back();
+            auto& a = plan.in;
+            a.id = id;
+            a.position = npc->Position();
+            auto& m = npc->movement();
+            const auto& path = m.detail().path();
+            const u32 point = m.detail().curr_travel_point_index();
+            if (path.size() < 2 || point >= path.size() - 1 || !(m.old_desirable_speed() > 0.f))
+                continue;
+            a.point = point;
+            a.from = path[point].position;
+            a.to = path[point + 1].position;
+            a.last = point + 2 == path.size();
+            a.speed = m.old_desirable_speed();
+            const u32 cap = npc->ucl_lod_skipped_last_frame() ?
+                std::max(100u, u32(npc_perf_ucl_lod_max_delta_ms)) : 100u;
+            a.time = clockMs - std::min(cap, clockMs - npc->last_client_update_time());
+        }
+    }
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    const auto readyTick = moveShadow() ? xray::perf::Ticks() : 0;
+    costs.capture += readyTick - startTick;
+#endif
+    const u32 n = u32(frame.plans.size());
+    if (!n)
+        return;
+    const Fvector origin = frame.actor;
+    const bool hasActor = frame.hasActor;
+    auto* plans = frame.plans.data();
+    auto* commands = buffered ? &moveCommands : nullptr;
+    const auto* slots = frame.slots.data();
+#ifdef XR_ARCHITECTURE_X64
+    const u32 control = _mm_getcsr() & 0xffc0u;
+#endif
+    xr_parallel_for(TaskRange<u32>(0, n, 64), true, [=](const TaskRange<u32>& range)
+    {
+        ZoneScopedN("ucl_position/compute");
+        ZoneValue(range.end() - range.begin());
+#ifdef XR_ARCHITECTURE_X64
+        if ((_mm_getcsr() & 0xffc0u) != control)
+            return;
+#endif
+        for (u32 i = range.begin(); i < range.end(); ++i)
+        {
+            auto& plan = plans[i];
+            if (hasActor)
+                plan.actorDistance = plan.in.position.distance_to_sqr(origin);
+            if (plan.in.speed > 0.f)
+                computeSegment(plan.in, plan.out, clockMs);
+            plan.computed = true;
+            // Publish an index into the immutable frame array, not a copy of the physics output.
+            const auto id = plan.in.id;
+            if (commands && plan.out.valid && commands->reserve(id))
+                commands->publish(id, slots[id].owner, i);
+        }
+    });
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    if (moveShadow())
+        costs.segments += xray::perf::Ticks() - readyTick;
+#endif
+    if (++frame.frames == 32)
+    {
+        Msg("* [ucl_position] movement=%u reused=%u animation=%u distances=%u", frame.movement,
+            frame.reused, frame.animation, frame.distances);
+        frame.frames = frame.movement = frame.reused = frame.animation = frame.distances = 0;
+    }
+}
+
+static const PositionPlan* currentPlan(const CCustomMonster& npc)
+{
+    auto& frame = positionFrame;
+    if (frame.slots.empty())
+        return nullptr;
+    const auto& slot = frame.slots[npc.ID()];
+    if (frame.frame != Device.dwFrame || slot.owner != &npc)
+        return nullptr;
+    const auto& plan = frame.plans[slot.index];
+    return plan.computed && same(plan.in.position, npc.Position()) ? &plan : nullptr;
+}
+
+bool animationDistance(const CCustomMonster& npc, const Fvector& actor, float& distance)
+{
+    if (!positionEnabled() || moveShadow())
+        return false;
+    auto& frame = positionFrame;
+    ++frame.animation;
+    const auto* plan = currentPlan(npc);
+    if (!plan || !frame.hasActor || !same(actor, frame.actor))
+        return false;
+    ++frame.distances;
+    distance = plan->actorDistance;
+    return true;
+}
+
 void compute(u32 group)
 {
     ZoneScopedN("npc_motion/compute");
+    const bool combined = world() && world_commands::StalkerUpdateJob::enabled();
+    ZoneNamedN(stalkerBatch, "StalkerUpdateJob/Compute", combined);
 #ifdef XR_ARCHITECTURE_X64
     if ((_mm_getcsr() & 0xffc0u) != fp)
         return;
@@ -1264,27 +1668,11 @@ void compute(u32 group)
         const Input& a = jobs[i].in;
         Output& o = jobs[i].out;
         o.valid = false;
-        if (world() && !(soa() ? columns.speed[i] : a.speed))
+        const bool moving = (!world() || (soa() ? columns.speed[i] : a.speed)) && computeSegment(a, o, now);
+        if (combined)
+            world_commands::StalkerUpdateJob::publish(a.id, i, moving);
+        if (!moving)
             continue;
-        o.delta = float(now - a.time) / 1000.f;
-        if (!(o.delta >= EPS && o.delta <= 0.25f && a.speed >= 0.f))
-            continue;
-        // Leave waypoint transitions and their callbacks to path_position.
-        if (!a.last)
-        {
-            const float d = a.position.distance_to(a.from);
-            if (d > a.from.distance_to(a.to) && d > a.position.distance_to(a.to))
-                continue;
-        }
-        o.direction.sub(a.to, a.position);
-        o.length = o.direction.magnitude();
-        o.distance = a.speed * o.delta;
-        if (!(o.length >= EPS_L && o.distance <= o.length))
-            continue;
-        o.motion.mul(o.direction, o.distance / o.length);
-        o.velocity = makeVelocity(o.direction, a.speed);
-        o.valid = true;
-        o.size = o.mask = 0;
         if (!sweep || !a.maySkip)
             continue;
         o.end.add(a.position, o.motion);
@@ -1332,6 +1720,9 @@ static const Output* resolve(u16 id, const Fvector& position, float speed, float
         ++stats.changed;
     else
     {
+        if (world_commands::StalkerUpdateJob::enabled() &&
+            !world_commands::StalkerUpdateJob::acceptMovement(id, index))
+            return nullptr;
         ++stats.used;
         return &o;
     }
@@ -1556,6 +1947,32 @@ void CMovementManager::move_along_path_body(
             prepared = npc_motion::resolve(object().ID(), object().Position(), desirable_speed, time_delta,
                 i, path[i].position, path[i + 1].position, i + 2 == path.size());
     }
+    if (npc_motion::positionEnabled() && object().cast_stalker())
+    {
+        ++npc_motion::positionFrame.movement;
+        const auto* plan = npc_motion::currentPlan(object());
+        if (plan && npc_motion::bufferedMovement())
+        {
+            u32 index;
+            if (!npc_motion::moveCommands.take(object().ID(), &object(), index) ||
+                index != npc_motion::positionFrame.slots[object().ID()].index)
+                plan = nullptr;
+        }
+        if (plan && plan->out.valid)
+        {
+            const auto& a = plan->in;
+            const auto& path = detail().path();
+            const u32 i = current_travel_point;
+            if (i == a.point && i < path.size() && i + 1 < path.size() &&
+                a.last == (i + 2 == path.size()) && a.speed == desirable_speed &&
+                time_delta == plan->out.delta && npc_motion::same(a.from, path[i].position) &&
+                npc_motion::same(a.to, path[i + 1].position))
+            {
+                ++npc_motion::positionFrame.reused;
+                prepared = &plan->out;
+            }
+        }
+    }
     const bool apply = prepared && !npc_motion::verify();
     if (apply)
     {
@@ -1624,6 +2041,11 @@ void CMovementManager::move_along_path_body(
         Level().ObjectSpace.GetNearestImpl(m_nearest_objects, dest_position,
             DISTANCE_PHISICS_ENABLE_CHARACTERS + (movement_control->IsCharacterEnabled() ? 0.5f : 0.f), &object(),
             first_only, nullptr, CObjectSpace::NearestSource::Movement);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+        if (npc_motion::moveShadow())
+            npc_motion::recordQuery(dest_position, DISTANCE_PHISICS_ENABLE_CHARACTERS +
+                (movement_control->IsCharacterEnabled() ? 0.5f : 0.f), object().ID(), false, first_only, m_nearest_objects);
+#endif
     }
     else
     {

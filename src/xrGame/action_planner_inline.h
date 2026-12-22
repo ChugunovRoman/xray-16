@@ -66,8 +66,8 @@ void CPlanner::update()
 }
 
 TEMPLATE_SPECIALIZATION
-template <class Solve>
-void CPlanner::update_using(Solve&& solvePlan)
+template <class Solve, class Select>
+void CPlanner::update_using(Solve&& solvePlan, Select selectTransition)
 {
 #if XR_PERF_METRICS
     // 24-critical-path.md, M8: CStalkerCombatPlanner / CStalkerDangerPlanner::update tag the planner update they call
@@ -121,7 +121,19 @@ void CPlanner::update_using(Solve&& solvePlan)
             "! ERROR: there is no action sequence, which can transfer current world state to the target one: action[%s] object_name[%s]", current_action().m_action_name, m_object->cName().c_str());
 #endif
 
-	if (this->solution().empty() || this->solution().size() == 0)
+    // A cached transition is only eligible after solve and before any callbacks.
+    const auto transition = [&]() -> PlannerTransition
+    {
+        if constexpr (!std::is_same_v<Select, std::nullptr_t>)
+            return selectTransition();
+        if (this->solution().empty())
+            return PlannerTransition::Empty;
+        if (!initialized())
+            return PlannerTransition::Start;
+        return current_action_id() == this->solution().front() ?
+            PlannerTransition::Continue : PlannerTransition::Replace;
+    }();
+    if (transition == PlannerTransition::Empty)
     {
         ZoneScopedN("planner_update/empty_solution");
         if (initialized())
@@ -139,9 +151,9 @@ void CPlanner::update_using(Solve&& solvePlan)
         xray::perf::ScopedTime perf_transition(
             perf_role ? ai_planner_stage_perf_metric(perf_role, 1) : xray::perf::Metric::Count, perf_role != 0);
 #endif
-        if (initialized())
+        if (transition != PlannerTransition::Start)
         {
-            if (!this->solution().empty() && this->solution().size() > 0 && current_action_id() != this->solution().front())
+            if (transition == PlannerTransition::Replace)
             {
                 current_action().finalize();
                 m_current_action_id = this->solution().front();

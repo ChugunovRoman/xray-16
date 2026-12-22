@@ -6,6 +6,7 @@
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #include "xrCore/Profiling/IniLoadStats.hpp"
 #include "GameObject.h"
+#include "WorldCommandBuffer.h"
 
 #include "Include/xrRender/RenderVisual.h"
 #include "xrPhysics/PhysicsShell.h"
@@ -62,6 +63,59 @@ extern MagicBox3 MagicMinBox(int iQuantity, const Fvector* akPoint);
 #include "debug_renderer.h"
 #include "PHDebug.h"
 #endif
+
+namespace
+{
+bool computeUcl()
+{
+    static const bool on = strstr(Core.Params, "-ucl_compute") != nullptr;
+    return on;
+}
+
+bool verifyUcl()
+{
+    static const bool on = strstr(Core.Params, "-ucl_compute_verify") != nullptr;
+    return on;
+}
+
+struct PreparedUpdate
+{
+    const CGameObject* owner{};
+    u32 frame{};
+    Fvector position, camera, previous;
+    float squared{};
+    bool hadPosition{}, stationary{}, root{}, unchanged{};
+    Fmatrix matrix, lastMatrix;
+};
+
+PreparedUpdate& preparedUpdate(u16 id)
+{
+    static const auto slots = std::make_unique<PreparedUpdate[]>(65536);
+    return slots[id];
+}
+
+bool samePosition(const Fvector& a, const Fvector& b)
+{
+    return !std::memcmp(&a, &b, sizeof(Fvector));
+}
+
+// Only the ordered UpdateCL side records consumption. Never log from the compute loop.
+bool usePrepared(bool match, unsigned stage)
+{
+    if (!verifyUcl())
+        return match;
+    struct Counters { u32 calls{}, used{}; };
+    static Counters stats[3];
+    auto& s = stats[stage];
+    s.used += match;
+    if (++s.calls == 32768)
+    {
+        Msg("* [ucl_compute] stage=%u calls=%u used=%u", stage, s.calls, s.used);
+        s = {};
+    }
+    return match;
+}
+} // namespace
 
 static const float base_spu_epsP = 0.05f;
 static const float base_spu_epsR = 0.05f;
@@ -1429,7 +1483,21 @@ void CGameObject::spatial_update(float eps_P, float eps_R)
     }
     else
     {
-        if (PositionStack.back().vPosition.similar(Position(), eps_P))
+        bool prepared = false;
+        bool stationary = false;
+        if (computeUcl() && eps_P == base_spu_epsP * 5)
+        {
+            const auto& row = preparedUpdate(ID());
+            prepared = usePrepared(row.owner == this && row.frame == Device.dwFrame && row.hadPosition &&
+                samePosition(row.position, Position()) && samePosition(row.previous, PositionStack.back().vPosition), 0);
+            if (prepared)
+            {
+                stationary = row.stationary;
+                if (verifyUcl() && stationary != PositionStack.back().vPosition.similar(Position(), eps_P))
+                    Msg("! [ucl_compute_diff] position id=%u", u32(ID()));
+            }
+        }
+        if (prepared ? stationary : PositionStack.back().vPosition.similar(Position(), eps_P))
         {
             // Just update time
             PositionStack.back().dwTime = Device.dwTimeGlobal;
@@ -2135,6 +2203,37 @@ IC bool similar(const Fmatrix& _0, const Fmatrix& _1, const float& epsilon = EPS
 
 // The crow rules of UpdateCL: stay in the update list of the next frame or not. `position` - where the object is
 // for the distance rules (its own position; the root's one for a child whose XFORM was not refreshed)
+bool CGameObject::preparedCameraDistance(const Fvector& position, float& squared) const
+{
+    if (!computeUcl())
+        return false;
+    const auto& row = preparedUpdate(ID());
+    if (!usePrepared(row.owner == this && row.frame == Device.dwFrame &&
+            samePosition(position, row.position) && samePosition(row.camera, Device.vCameraPosition), 1))
+        return false;
+    squared = row.squared;
+    if (verifyUcl() && squared != Device.vCameraPosition.distance_to_sqr(position))
+        Msg("! [ucl_compute_diff] camera id=%u", u32(ID()));
+    return true;
+}
+
+bool CGameObject::updateMatrixUnchanged() const
+{
+    if (computeUcl())
+    {
+        const auto& row = preparedUpdate(ID());
+        if (usePrepared(row.owner == this && row.frame == Device.dwFrame && row.root &&
+                !std::memcmp(&row.matrix, &XFORM(), sizeof(Fmatrix)) &&
+                !std::memcmp(&row.lastMatrix, &m_previous_matrix, sizeof(Fmatrix)), 2))
+        {
+            if (verifyUcl() && row.unchanged != similar(XFORM(), m_previous_matrix, EPS))
+                Msg("! [ucl_compute_diff] matrix id=%u", u32(ID()));
+            return row.unchanged;
+        }
+    }
+    return similar(XFORM(), m_previous_matrix, EPS);
+}
+
 void CGameObject::UpdateCLCrow(const Fvector& position)
 {
     if (Parent == g_pGameLevel->CurrentViewEntity() || AlwaysTheCrow())
@@ -2144,7 +2243,9 @@ void CGameObject::UpdateCLCrow(const Fvector& position)
     }
     else
     {
-        float dist = Device.vCameraPosition.distance_to_sqr(position);
+        float dist;
+        if (!preparedCameraDistance(position, dist))
+            dist = Device.vCameraPosition.distance_to_sqr(position);
         if (dist < CROW_RADIUS * CROW_RADIUS)
         {
             PERF_CROW_SRC(xray::perf::crow::UclR30);
@@ -2187,7 +2288,7 @@ void CGameObject::UpdateCLSkippedRoot()
     // DB (what the render, the vision rays and the sound queries see) and the obstacle in step with it then
     spatial_update(base_spu_epsP * 5, base_spu_epsR * 5);
     UpdateCLCrow(Position());
-    if (similar(XFORM(), m_previous_matrix, EPS))
+    if (updateMatrixUnchanged())
         return;
     on_matrix_change(m_previous_matrix);
     m_previous_matrix = XFORM();
@@ -2282,7 +2383,7 @@ void CGameObject::UpdateCL()
     if (is_long_dead)
         return;
 
-    if (similar(XFORM(), m_previous_matrix, EPS))
+    if (updateMatrixUnchanged())
         return;
 
     {
@@ -2297,7 +2398,47 @@ void CGameObject::UpdateCL()
     m_previous_matrix = XFORM();
 }
 
-void CGameObject::PreUpdateCL() { m_client_updated = false; }
+void CGameObject::PreUpdateCL()
+{
+    m_client_updated = false;
+    static const bool buffer = strstr(Core.Params, "-wcb_anim") != nullptr;
+    if (buffer)
+    {
+        // SingleUpdate recurses into parents absent from the initial workload.
+        if (const auto* npc = H_Root()->cast_stalker())
+        {
+            world_commands::AnimationFrame::prepare(*npc);
+            static const bool equipment = strstr(Core.Params, "-job_equipment") != nullptr;
+            if (equipment && H_Parent() == npc)
+                if (auto* weapon = cast_weapon())
+                    world_commands::StalkerUpdateJob::snapshotWeapon(*npc, *weapon);
+        }
+    }
+    if (!computeUcl() || !g_pGameLevel || g_pGameLevel->Objects.net_Find(ID()) != this)
+        return;
+
+    // The pre-update barrier precedes parent recursion, Lua and world writes.
+    // Only the registered owner of an ID can publish to its slot.
+    auto& row = preparedUpdate(ID());
+    row.owner = this;
+    row.frame = Device.dwFrame;
+    row.position = Position();
+    row.camera = Device.vCameraPosition;
+    row.squared = row.camera.distance_to_sqr(row.position);
+    row.hadPosition = !PositionStack.empty();
+    if (row.hadPosition)
+    {
+        row.previous = PositionStack.back().vPosition;
+        row.stationary = row.previous.similar(row.position, base_spu_epsP * 5);
+    }
+    row.root = !H_Parent();
+    if (row.root)
+    {
+        row.matrix = XFORM();
+        row.lastMatrix = m_previous_matrix;
+        row.unchanged = similar(row.matrix, row.lastMatrix, EPS);
+    }
+}
 void CGameObject::PostUpdateCL(bool /*bUpdateCL_disabled*/) { m_client_updated = true;}
 
 void CGameObject::on_matrix_change(const Fmatrix& previous) { obstacle().on_move(); }

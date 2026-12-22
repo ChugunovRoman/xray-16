@@ -57,6 +57,7 @@ public:
 
 class CObjectPropertyEvaluatorWeaponHidden : public CObjectPropertyEvaluatorBase<CWeapon>
 {
+    friend struct HandlerInputVersion;
 protected:
     typedef CObjectPropertyEvaluatorBase<CWeapon> inherited;
 
@@ -86,6 +87,7 @@ public:
 
 class CObjectPropertyEvaluatorEmpty : public CObjectPropertyEvaluatorBase<CWeapon>
 {
+    friend struct HandlerInputVersion;
 protected:
     typedef CObjectPropertyEvaluatorBase<CWeapon> inherited;
     u32 m_ammo_type;
@@ -101,6 +103,7 @@ public:
 
 class CObjectPropertyEvaluatorFull : public CObjectPropertyEvaluatorBase<CWeapon>
 {
+    friend struct HandlerInputVersion;
 protected:
     typedef CObjectPropertyEvaluatorBase<CWeapon> inherited;
     u32 m_ammo_type;
@@ -116,6 +119,7 @@ public:
 
 class CObjectPropertyEvaluatorReady : public CObjectPropertyEvaluatorBase<CWeapon>
 {
+    friend struct HandlerInputVersion;
 protected:
     typedef CObjectPropertyEvaluatorBase<CWeapon> inherited;
     u32 m_ammo_type;
@@ -131,6 +135,7 @@ public:
 
 class CObjectPropertyEvaluatorQueue : public CObjectPropertyEvaluatorBase<CWeapon>
 {
+    friend struct HandlerInputVersion;
 protected:
     typedef CObjectPropertyEvaluatorBase<CWeapon> inherited;
 
@@ -149,6 +154,7 @@ public:
 
 class CObjectPropertyEvaluatorNoItems : public CPropertyEvaluator<CAI_Stalker>
 {
+    friend struct HandlerInputVersion;
 protected:
     typedef CPropertyEvaluator<CAI_Stalker> inherited;
 
@@ -164,6 +170,7 @@ public:
 
 class CObjectPropertyEvaluatorMissile : public CObjectPropertyEvaluatorBase<CMissile>
 {
+    friend struct HandlerInputVersion;
 protected:
     typedef CObjectPropertyEvaluatorBase<CMissile> inherited;
     u32 m_state;
@@ -180,6 +187,7 @@ public:
 
 class CObjectPropertyEvaluatorMissileStarted : public CObjectPropertyEvaluatorBase<CMissile>
 {
+    friend struct HandlerInputVersion;
 protected:
     typedef CObjectPropertyEvaluatorBase<CMissile> inherited;
     u32 m_state;
@@ -196,6 +204,7 @@ public:
 
 class CObjectPropertyEvaluatorMissileHidden : public CObjectPropertyEvaluatorBase<CMissile>
 {
+    friend struct HandlerInputVersion;
 protected:
     typedef CObjectPropertyEvaluatorBase<CMissile> inherited;
     u32 m_state;

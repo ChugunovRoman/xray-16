@@ -327,6 +327,8 @@ public:
     virtual void Load(LPCSTR section) override;
     void PostLoad(LPCSTR section) override; //--#SM+#--
     void PreUpdateCL() override;
+    bool preparedCameraDistance(const Fvector& position, float& squared) const;
+    bool updateMatrixUnchanged() const;
     virtual void UpdateCL() override; // Called each frame, so no need for dt
     // For an override of UpdateCL that has nothing to do this frame and returns without calling the inherited one:
     // what CGameObject::UpdateCL would still have done for a child object - stay in the update list by the crow

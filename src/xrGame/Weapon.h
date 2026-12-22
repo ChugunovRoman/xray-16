@@ -124,8 +124,10 @@ struct AddAddonData {
 #define WEAPON_XFORM_SOURCE(v) ((void)0)
 #endif
 
+namespace world_commands { struct StalkerUpdateJob; }
 class CWeapon : public CHudItemObject, public CShootingObject
 {
+    friend struct world_commands::StalkerUpdateJob;
     typedef CHudItemObject inherited;
 
 public:

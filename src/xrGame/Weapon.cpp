@@ -1,4 +1,5 @@
 #include "StdAfx.h"
+#include "WorldCommandBuffer.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #include "Weapon.h"
 #include "bodycam_motion.h"
@@ -1793,6 +1794,17 @@ bool CWeapon::TrySkipDeadOwnerUpdateCL()
 
 bool CWeapon::TrySkipNpcUpdateCL()
 {
+    static const bool buffered = strstr(Core.Params, "-job_equipment") != nullptr;
+    world_commands::WeaponUpdate command;
+    if (buffered && world_commands::StalkerUpdateJob::takeWeapon(*this, command))
+    {
+        // Sounds, particles, parent LOD and callbacks remain live until application.
+        if (command == world_commands::WeaponUpdate::Full)
+            return false;
+        if (command == world_commands::WeaponUpdate::Hidden && TrySkipHiddenUpdateCL())
+            return true;
+        return TrySkipOwnerLodUpdateCL() || TrySkipDeadOwnerUpdateCL();
+    }
     return TrySkipHiddenUpdateCL() || TrySkipOwnerLodUpdateCL() || TrySkipDeadOwnerUpdateCL();
 }
 

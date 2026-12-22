@@ -792,6 +792,13 @@ void CCustomMonster::UpdateCL()
 
 void CCustomMonster::UpdatePositionAnimation()
 {
+    // Path changes and animation callbacks must observe the original object order.
+    applyClientMovement();
+    applyClientAnimation();
+}
+
+void CCustomMonster::applyClientMovement()
+{
     START_PROFILE("CustomMonster/client_update/movement")
     ZoneScopedN("ucl_cm_movement_on_frame");
     {
@@ -799,7 +806,10 @@ void CCustomMonster::UpdatePositionAnimation()
         movement().on_frame(character_physics_support()->movement(), NET_Last.p_pos);
     }
     STOP_PROFILE
+}
 
+void CCustomMonster::applyClientAnimation()
+{
     START_PROFILE("CustomMonster/client_update/animation")
     ZoneScopedN("ucl_cm_select_animation");
     // Animation LOD: skip animation selection for throttled (far, non-combat) NPCs; movement stays every frame.

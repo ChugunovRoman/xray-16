@@ -1,5 +1,6 @@
 #include "pch_script.h"
 #include "addon_binders.h"
+#include "WorldCommandBuffer.h"
 #include "addon_event_bus.h"
 #include "addon_goap.h"
 #include "addon_timers.h"
@@ -104,8 +105,13 @@ ENGINE_API extern int ps_online_npc_interval;
 float g_cl_lvInterp = 0.1;
 u32 lvInterpSteps = 0;
 
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+namespace ph_initial { XRPHYSICS_API void beginMoveShadow(); }
+namespace npc_motion { void finishShadow(); }
+#endif
 namespace npc_motion
 {
+void preparePositionAnimation(IGameObject* const* first, IGameObject* const* last);
 bool enabled();
 bool world();
 void resolveWorld();
@@ -1648,6 +1654,13 @@ bool EarlyModelRoom() { return s_early_models.size() < s_early_models.capacity()
 
 bool EarlyBegin(IGameObject* const* b, IGameObject* const* e, u32 chunk)
 {
+    // This stage is independent of the optional bones pipeline.
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    static const bool shadow = strstr(Core.Params, "-move_shadow") != nullptr;
+    if (shadow)
+        ph_initial::beginMoveShadow();
+#endif
+    npc_motion::preparePositionAnimation(b, e);
     s_early_items.clear();
     s_early_cursor = 0;
     s_early_models.clear();
@@ -1734,6 +1747,7 @@ bool EarlyBegin(IGameObject* const* b, IGameObject* const* e, u32 chunk)
                         npc_motion::compute(group);
                 });
             npc_motion::resolveWorld();
+            world_commands::StalkerUpdateJob::dispatch();
         }
         else
         {
@@ -2526,7 +2540,13 @@ void CLevel::OnFrame()
         // objects UpdateCL + destroy + HUD: no spike phase (tens of ms is normal), each object UpdateCL is a spike site
         PERF_SCOPE(lvl_frame_objects);
         GW_FRAME_PHASE(LvlObjects); // 50n: the frame spike report
+        world_commands::AnimationFrame commands;
         inherited::OnFrame();
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+        static const bool shadow = strstr(Core.Params, "-move_shadow") != nullptr;
+        if (shadow)
+            npc_motion::finishShadow();
+#endif
     }
 #if XR_PERF_METRICS
     OhDepStage(0);

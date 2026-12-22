@@ -401,6 +401,14 @@ void CProblemSolverAbstract::solve_with(Expansion* expansion)
     // Per-solve evaluator cache window: bump epoch so script evaluators re-read the world once for
     // this solve (actual() + Search) and reuse cached values across A* nodes. World is frozen here.
     ++g_ai_evaluator_solve_epoch;
+    solve_native(expansion);
+}
+
+// An isolated solver with native-only evaluators must not advance the global Lua epoch.
+TEMPLATE_SPECIALIZATION
+template <class Expansion>
+void CProblemSolverAbstract::solve_native(Expansion* expansion)
+{
     m_solution_changed = false;
 
     if constexpr (std::is_void_v<Expansion>)

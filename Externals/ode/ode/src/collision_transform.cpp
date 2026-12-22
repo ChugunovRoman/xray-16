@@ -87,6 +87,7 @@ void dxGeomTransform::computeAABB()
   // compute the AABB
   obj->computeAABB();
   memcpy (aabb,obj->aabb,6*sizeof(dReal));
+  gflags &= ~GEOM_REV_LOCAL;
 
   // restore the pos and R
   obj->pos = posbak;
@@ -224,6 +225,7 @@ void dGeomTransformSetGeom (dGeomID g, dGeomID obj)
 	    "argument not a geom transform");
   dxGeomTransform *tr = (dxGeomTransform*) g;
   if (tr->obj && tr->cleanup) delete tr->obj;
+  markSpaceRevision (g->parent_space);
   tr->obj = obj;
 }
 
@@ -260,6 +262,7 @@ void dGeomTransformSetInfo (dGeomID g, int mode)
   dUASSERT (g && g->type == dGeomTransformClass,
 	    "argument not a geom transform");
   dxGeomTransform *tr = (dxGeomTransform*) g;
+  markSpaceRevision (g->parent_space);
   tr->infomode = mode;
 }
 

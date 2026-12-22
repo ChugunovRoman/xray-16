@@ -354,6 +354,7 @@ void dGeomSetBody (dxGeom *g, dxBody *b)
   dUASSERT (g->gflags & GEOM_PLACEABLE,"geom must be placeable");
   CHECK_NOT_LOCKED (g->parent_space);
 
+  markSpaceRevision (g->parent_space);
   if (b) {
     if (!g->body) dFree (g->pos,sizeof(dxPosR));
     g->pos = b->posr.pos;
@@ -504,6 +505,7 @@ void dGeomSetCategoryBits (dxGeom *g, unsigned long bits)
 {
   dAASSERT (g);
   CHECK_NOT_LOCKED (g->parent_space);
+  markSpaceRevision (g->parent_space);
   g->category_bits = bits;
 }
 
@@ -512,6 +514,7 @@ void dGeomSetCollideBits (dxGeom *g, unsigned long bits)
 {
   dAASSERT (g);
   CHECK_NOT_LOCKED (g->parent_space);
+  markSpaceRevision (g->parent_space);
   g->collide_bits = bits;
 }
 
@@ -533,12 +536,14 @@ unsigned long dGeomGetCollideBits (dxGeom *g)
 void dGeomEnable (dxGeom *g)
 {
 	dAASSERT (g);
+  markSpaceRevision (g->parent_space);
 	g->gflags |= GEOM_ENABLED;
 }
 
 void dGeomDisable (dxGeom *g)
 {
 	dAASSERT (g);
+  markSpaceRevision (g->parent_space);
 	g->gflags &= ~GEOM_ENABLED;
 }
 

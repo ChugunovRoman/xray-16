@@ -17,6 +17,7 @@
 #include "ai_debug.h"
 
 class CScriptGameObject;
+enum class PlannerTransition : u8 { Empty, Start, Continue, Replace };
 
 template <typename _object_type, bool _reverse_search = false, typename _world_operator = CActionBase<_object_type>,
     typename _condition_evaluator = CPropertyEvaluator<_object_type>, typename _world_operator_ptr = _world_operator*,
@@ -74,8 +75,8 @@ public:
     virtual void update();
 
 protected:
-    template <class Solve>
-    void update_using(Solve&& solvePlan);
+    template <class Solve, class Select = std::nullptr_t>
+    void update_using(Solve&& solvePlan, Select selectTransition = nullptr);
 
 public:
     virtual void finalize();

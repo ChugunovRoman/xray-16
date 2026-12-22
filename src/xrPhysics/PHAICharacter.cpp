@@ -14,6 +14,7 @@
 #include "IPhysicsShellHolder.h"
 
 #include <atomic>
+#include <optional>
 
 #ifdef DEBUG
 
@@ -47,13 +48,30 @@ bool CPHAICharacter::TryPosition(Fvector pos, bool exact_state)
         return false;
     if (m_forced_physics_control || JumpState())
         return false; // b_was_on_object||b_on_object||
-    {
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
-        ph_initial::Scope initial(dSpacedGeom());
+    std::optional<ph_initial::Scope> initial;
+    initial.emplace(dSpacedGeom());
+    static const bool shadow = strstr(Core.Params, "-move_shadow") != nullptr;
+    Fvector before{};
+    if (shadow)
+        GetPosition(before);
 #endif
-        if (DoCollideObj())
-            return false;
-    }
+    const bool blocked = DoCollideObj();
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    const auto execute = [&]() -> bool
+    {
+#endif
+    if (blocked)
+        return false;
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    // Keep the frame snapshot available to both collision passes of local steps.
+    // Every pair is validated again after the solver moves the body.
+    static const bool localContacts = strstr(Core.Params, "-wcb_contacts") != nullptr;
+    if (!localContacts)
+        initial.reset();
+    else
+        initial->beginSteps();
+#endif
     Fvector current_pos;
     GetPosition(current_pos);
     Fvector cur_vel;
@@ -156,6 +174,17 @@ bool CPHAICharacter::TryPosition(Fvector pos, bool exact_state)
         Disable();
     m_collision_damage_info.m_contact_velocity = 0.f;
     return ret;
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+    };
+    const bool result = execute();
+    if (shadow)
+    {
+        Fvector after;
+        GetPosition(after);
+        ph_initial::finishShadow(dSpacedGeom(), before, pos, after, blocked, result);
+    }
+    return result;
+#endif
 }
 /*
 void CPHAICharacter::		SetPosition	(const Fvector &pos)
