@@ -75,6 +75,11 @@ public:
     void SetPosition(LPCSTR alias, const Fvector& pos);
     void StopAllSounds();
 
+    // A3 of plans/world_simulation/28-s6c-weapon-fast.md: counts how often the collection was touched in a way that
+    // can start or stop a sound (PlaySound / StopSound / StopAllSounds / LoadSound / RemoveSoundItem). A sound starts
+    // playing only through PlaySound and a sound that has finished only turns "playing" into "not playing", so a
+    // "nothing in the collection plays" answer of AnyPlaying stays true until this serial moves
+    u32 m_play_serial{0};
     // K5 of plans/optimization_mt/26-framemove-game-next.md: whether any item of the collection
     // still plays (HUD_SOUND_ITEM::playing). Without one SetPosition of every alias is a no-op, so the alias lookups
     // (xr_stricmp over the whole collection per alias) can be left out

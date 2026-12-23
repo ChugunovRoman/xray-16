@@ -41,6 +41,15 @@ public:
     virtual void UpdateCL();
     virtual void OnEvent(NET_Packet& P, u16 type);
     virtual bool net_Spawn(CSE_Abstract* DC);
+    // 28-plan.md S5 (-ucl_workers 1): the worker contract of IGameObject for a plain item object held by a stalker
+    // (a grenade in the inventory) whose root runs on a worker: the own UpdateCL of the item in place on the worker,
+    // its owner-only effect (the spatial move of the child's own position stack) as a scope event. Everything the gate
+    // is not sure about (a subclass with its own UpdateCL, a physics shell, a model drawn in the main pass) stays the
+    // owner's.
+    virtual bool UclWorkerClassify() override;
+    virtual bool UclWorkerUpdate() override;
+    virtual void UclWorkerApplyEvent(const UclWorkerEvent& event) override;
+    virtual bool UclWorkerCheckState() override;
     virtual void net_Destroy();
     virtual void net_Import(NET_Packet& P); // import from server
     virtual void net_Export(NET_Packet& P); // export to server

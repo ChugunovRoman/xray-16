@@ -168,6 +168,15 @@ void stalker_movement_manager_obstacles::move_along_path_impl(
 void stalker_movement_manager_obstacles::move_along_path(
     CPHMovementControl* movement_control, Fvector& dest_position, float time_delta)
 {
+    // 28-plan.md S4 (-ucl_workers 1): a task worker must not touch the doors state (ai().doors()), the moving_objects
+    // obstacle queries or the path rebuild. The gate of CAI_Stalker::UclWorkerClassify allows only the frames whose
+    // plain movement is the worker-safe kinematic/idle body; here it runs without the doors/obstacles wrapper (a far,
+    // off-screen, unseen stalker is already the kinematic one: no collisions, see should_force_far_kinematic).
+    if (ucl_worker_active())
+    {
+        CMovementManager::move_along_path(movement_control, dest_position, time_delta);
+        return;
+    }
     // on_death() deletes the doors actor, but g_Alive() is health > 0: a stalker healed after Die() (scripts, a medkit
     // applied in the same frame as the killing hit) moves again with m_doors_actor == nullptr. Without it the doors
     // are not actualized for it - the movement itself is the plain one.
@@ -227,6 +236,14 @@ void stalker_movement_manager_obstacles::move_along_path(
     }
 
     move_along_path_impl(movement_control, dest_position, time_delta);
+}
+
+bool stalker_movement_manager_obstacles::ucl_worker_frame_safe()
+{
+    // 28-plan.md S4 (-ucl_workers 1): the plain CMovementManager gate (idle/kinematic body, no path build, no nearest
+    // query, no ODE step). The doors state and the obstacle queries of this class are skipped on a worker (see
+    // move_along_path above): only the frames whose step does not depend on them are allowed.
+    return CMovementManager::ucl_worker_frame_safe();
 }
 
 const float& stalker_movement_manager_obstacles::prediction_speed() const

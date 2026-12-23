@@ -8,6 +8,7 @@
 
 #include "pch_script.h"
 #include "xrCore/Profiling/StalkerUpdateProfile.hpp"
+#include <atomic>
 #if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
 #include <xmmintrin.h>
 #endif
@@ -1137,7 +1138,7 @@ void CAI_Stalker::destroy_anim_mov_ctrl()
 // engine interface IGameObject, the decision needs the AI state anyway (enemy, hit memory, the weapon, the physics
 // movement control), and the children are not skipped blindly: the parent is updated before its children
 // (SingleUpdate recurses into H_Parent() first), so the weapon in the hands sees ucl_lod_skipped_this_frame() of
-// its owner and skips itself only when idle (CWeapon::TrySkipOwnerLodUpdateCL); a torch or any other child item
+// its owner and skips itself only when idle (CWeapon::TrySkipNpcUpdateCL, its skip_owner_lod reason); a torch or any other child item
 // keeps its full UpdateCL.
 //
 // What a skipped frame leaves out, and why it can wait:
@@ -2341,6 +2342,211 @@ void CAI_Stalker::UpdateDeadShedLod()
     }
 }
 
+// 28-plan.md S4 (-ucl_workers 1): the worker half of the UpdateCL dispatcher for the LOD tier "full" - a root stalker
+// far from the camera, not drawn in the last frame, not in a fight: the whole CAI_Stalker::UpdateCL runs on a task worker
+// in place (its own state: LOD timers, movement, XFORM, animation pairs, own skeleton under the model lock, step timers).
+// The effects that belong to the owner (main's seqParallel list, sounds, the spatial DB, the physics body moves) are
+// events of the thread-local UclWorkerScope, applied by CAI_Stalker::UclWorkerApplyEvent in the drain at the object's
+// position. Everything the gate is not sure about stays the owner's (the serial SingleUpdate).
+namespace
+{
+bool ucl_worker_sight_safe(const CAI_Stalker& npc)
+{
+    using namespace SightManager;
+    // One action only (setup_manager::select_action uses ::Random with several) and a direction-like target: no object
+    // lookups of other objects' fields, no cover/search level graph scans
+    if (npc.sight().actions().size() != 1)
+        return false;
+    switch (npc.sight().current_action().sight_type())
+    {
+    case eSightTypeCurrentDirection:
+    case eSightTypePathDirection:
+    case eSightTypeDirection:
+    case eSightTypePosition:
+    case eSightTypeAnimationDirection: return true;
+    default: return false;
+    }
+}
+} // namespace
+
+bool CAI_Stalker::UclWorkerClassify()
+{
+    // Read-only gate, called in the parallel PreUpdateCL pass (before any UpdateCL of the frame). No writes here: the
+    // tile task repeats it right before the first write and falls back to the owner if it says no.
+    // Each refusal keeps the object the owner's (the serial SingleUpdate in the drain); nothing is written here
+    const auto reject = [](u32) -> bool { return false; };
+    if (!IsGameTypeSingle() || !g_Alive() || getDestroy() || H_Parent() || !processing_enabled())
+        return reject(1);
+    if (ID() == u16(-1) || !g_pGameLevel || g_pGameLevel->Objects.net_Find(ID()) != this)
+        return reject(2);
+    if (this == Level().CurrentEntity() || this == Level().CurrentViewEntity() || Device.m_SecondViewport.IsSVPActive())
+        return reject(3);
+    // not in the main pass of the last frame: the shadow/light passes do not exclude (they are the far crowd of
+    // 27-tiers.csv "full" rendered=0; the bones of a shadow-only object are still its own model under the model lock)
+    if (rendered_in_main_pass())
+        return reject(4);
+    if (Device.dwFrame - spawn_time() < UCL_LOD_SPAWN_FRAMES)
+        return reject(5);
+    // the plan's queues: main's seqParallel push is an event, the object handler must be ready to take the delegate
+    if (!g_mt_config.test(mtSoundPlayer) || !g_mt_config.test(mtObjectHandler) || !CObjectHandler::planner().initialized())
+        return reject(6);
+    // 28-plan.md S5: the distance tier is no longer a refusal - the near (off screen) stalkers that pass every check
+    // below run on a worker too (the movement gate keeps the ones that would need ODE or a nearest query the owner's)
+    // no fight: no enemy, no recent hit, no recoil, the weapon in the hands is not firing / switching / reloading
+    if (memory().enemy().selected())
+        return reject(8);
+    const u32 last_hit = memory().hit().last_hit_time();
+    if (last_hit && Device.dwTimeGlobal - last_hit < UCL_LOD_RECENT_HIT_MS)
+        return reject(9);
+    if (weapon_shot_effector().IsActive())
+        return reject(10);
+    if (CInventoryItem* const active_item = inventory().ActiveItem())
+    {
+        if (const CWeapon* const weapon = active_item->cast_weapon())
+        {
+            const u32 state = weapon->GetState();
+            if (state == CWeapon::eFire || state == CWeapon::eFire2 || state == CWeapon::eMisfire ||
+                state == CWeapon::eMagEmpty)
+                return reject(11);
+            if (state != CWeapon::eIdle && state != CWeapon::eHidden)
+                return reject(11);
+            if (weapon->GetNextState() != state)
+                return reject(11);
+        }
+    }
+    // the every-frame states of the UpdateCL LOD: physics control, animation movement / collision / interactions
+    if (animation_movement_controlled() || character_physics_support()->animation_collision() ||
+        character_physics_support()->is_interactive_motion() ||
+        character_physics_support()->interactive_animation_running() || CParticlesPlayer::IsPlaying())
+        return reject(12);
+    CPHMovementControl* const movement_control = character_physics_support()->movement();
+    if (!movement_control || movement_control->JumpState() || movement_control->ForcedPhysicsControl() ||
+        movement_control->bExernalImpulse || movement_control->IsLosingControl())
+        return reject(13);
+    if (PPhysicsShell())
+        return reject(14);
+    if (mutant_evolution::possessed(*this) || mutant_evolution::controlled_stalker(*this))
+        return reject(15);
+    if (GetScriptControl() || bfScriptAnimation())
+        return reject(16);
+    // animation manager: own pairs and own skeleton only; smart cover is not this pilot
+    if (movement().in_smart_cover() || !animation().ucl_worker_safe())
+        return reject(17);
+    if (!ucl_worker_sight_safe(*this))
+        return reject(18);
+    // movement: the frame stays in the idle / kinematic branches (no path build, no nearest query, no ODE step)
+    if (!movement().ucl_worker_frame_safe())
+        return reject(19);
+    return true;
+}
+
+bool CAI_Stalker::UclWorkerUpdate()
+{
+    // The gate again on the worker side, before any write (the classification saw the same pre-state; a disagreement
+    // falls back to the owner's serial path - nothing has been touched then).
+    if (!UclWorkerClassify())
+        return false;
+    // The sequence of CAI_Stalker::UpdateCL (the PERF_SCOPE / START_PROFILE macros are main-only, the counters are
+    // per-thread; the worker phase is timed by the dispatcher)
+    bool lod_skip = TrySkipUpdateCLLod(); // the skip path (UpdateCLSkippedRoot) is worker-safe under the same scope
+    if (lod_skip)
+        return true;
+#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
+    _mm_prefetch(reinterpret_cast<const char*>(m_sight_manager), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(m_movement_manager), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(m_weapon_shot_effector), _MM_HINT_T0);
+#endif
+    if (g_Alive())
+    {
+        if (TrySkipObjectHandlerLod())
+        {
+            // not this UpdateCL (npc/object_handler/skipped)
+        }
+        else
+        {
+            // g_mt_config.test(mtObjectHandler) && CObjectHandler::planner().initialized() held by the gate: the delegate
+            // goes to main's seqParallel list on the owner
+            ucl_worker_event(ucl_event_object_handler);
+        }
+        if (movement().movement_type() != eMovementTypeStand && movement().mental_state() == eMentalStateDanger &&
+            movement().speed(character_physics_support()->movement()) > EPS_L)
+        {
+            if ((eBodyStateStand == movement().body_state()) && (eMovementTypeRun == movement().movement_type()))
+                ucl_worker_event(ucl_event_danger_sound);
+        }
+    }
+    inherited::UpdateCL();
+    character_physics_support()->in_UpdateCL();
+    if (g_Alive())
+    {
+        VERIFY(!m_pPhysicsShell);
+        try
+        {
+            if (!mutant_evolution::controlled_stalker(*this))
+                sight().update();
+        }
+        catch (...)
+        {
+            sight().setup(CSightAction(SightManager::eSightTypeCurrentDirection));
+            sight().update();
+        }
+        Exec_Look(client_update_fdelta());
+        CStepManager::update(false);
+        // the gate keeps weapon_shot_effector().IsActive() false: its Update() is the owner's and nothing to do here
+    }
+    return true;
+}
+
+void CAI_Stalker::UclWorkerApplyEvent(const UclWorkerEvent& event)
+{
+    // The owner's half of one worker event, at the object's position in the drain (the order of the serial walk)
+    switch (static_cast<EUclWorkerEvent>(event.kind))
+    {
+    case ucl_event_object_handler:
+        Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(this, &CAI_Stalker::update_object_handler));
+        break;
+    case ucl_event_sound_player:
+        Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(this, &CCustomMonster::update_sound_player));
+        break;
+    case ucl_event_danger_sound: sound().play(eStalkerSoundRunningInDanger); break;
+    case ucl_event_spatial_move: spatial_move(); break;
+    case ucl_event_set_position:
+    {
+        Fvector position;
+        position.set(event.x, event.y, event.z);
+        character_physics_support()->movement()->SetPosition(position);
+        break;
+    }
+    case ucl_event_disable_character: character_physics_support()->movement()->DisableCharacter(); break;
+    case ucl_event_character_velocity:
+    {
+        Fvector velocity;
+        velocity.set(event.x, event.y, event.z);
+        character_physics_support()->movement()->SetCharacterVelocity(velocity);
+        break;
+    }
+    case ucl_event_step:
+        // 28-plan.md S5 fixes: the step effects of a worker UpdateCL (the material pick under the foot, the step sound,
+        // the collision particles, event_on_step) - the owner's, at this object's position in the drain
+        CStepManager::apply_worker_step(u32(event.x), event.y != 0.f);
+        break;
+    default: break;
+    }
+}
+
+bool CAI_Stalker::UclWorkerCheckState()
+{
+    // -ucl_workers_verify: the post-conditions of the worker UpdateCL in the drain (cheap field checks; the reference
+    // comparison of the values is the verify run itself, see the report)
+    if (GetUpdateFrame() != Device.dwFrame)
+        return false;
+    if (!_valid(Position()) || !_valid(XFORM().c))
+        return false;
+    if (!_valid(NET_Last.p_pos))
+        return false;
+    return true;
+}
+
 void CAI_Stalker::UpdateCL()
 {
     UCL_PROFILE_ROOT(Game, ID());
@@ -2442,26 +2648,33 @@ void CAI_Stalker::UpdateCL()
                 I = std::find(Device.seqParallel.begin(), Device.seqParallel.end(), f);
                 VERIFY(I == Device.seqParallel.end());
 #endif
-                Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(this, &CAI_Stalker::update_object_handler));
+                if (ucl_worker_active())
+                    ucl_worker_event(ucl_event_object_handler); // 28-plan.md S4: main's seqParallel list is the owner's
+                else
+                    Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(this, &CAI_Stalker::update_object_handler));
 #ifdef XR_PERF_METRICS
 #if XR_PERF_METRICS
-                OhDepQueue(*this, [](CAI_Stalker& npc, u32* values)
+                // The speculative aim / dependency queues are main-side experiments (-pseq/-oh_ keys): not from a worker
+                if (!ucl_worker_active())
                 {
-                    values[0] = npc.m_pick_frame_id;
-                    values[1] = npc.m_pick_time;
-                    values[2] = npc.m_ff_cache_reused;
-                    values[3] = npc.m_can_kill_member;
-                    values[4] = npc.m_can_kill_enemy;
-                });
+                    OhDepQueue(*this, [](CAI_Stalker& npc, u32* values)
+                    {
+                        values[0] = npc.m_pick_frame_id;
+                        values[1] = npc.m_pick_time;
+                        values[2] = npc.m_ff_cache_reused;
+                        values[3] = npc.m_can_kill_member;
+                        values[4] = npc.m_can_kill_enemy;
+                    });
 #endif
-                extern void QueueObjectHandlerAim(u16, const Fvector&);
-                // Only speculate for recent full picks. A cold shooter always uses the normal path.
-                if (m_pick_time && Device.dwTimeGlobal - m_pick_time <= 500u)
-                {
-                    QueueObjectHandlerAim(ID(), eye_matrix.k);
+                    extern void QueueObjectHandlerAim(u16, const Fvector&);
+                    // Only speculate for recent full picks. A cold shooter always uses the normal path.
+                    if (m_pick_time && Device.dwTimeGlobal - m_pick_time <= 500u)
+                    {
+                        QueueObjectHandlerAim(ID(), eye_matrix.k);
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
-                    queue_weapon_ray_geometry();
+                        queue_weapon_ray_geometry();
 #endif
+                    }
                 }
 #endif
             }
@@ -2483,7 +2696,10 @@ void CAI_Stalker::UpdateCL()
             PERF_SCOPE(stk_ucl_danger_sound);
             if ((eBodyStateStand == movement().body_state()) && (eMovementTypeRun == movement().movement_type()))
             {
-                sound().play(eStalkerSoundRunningInDanger);
+                if (ucl_worker_active())
+                    ucl_worker_event(ucl_event_danger_sound); // 28-plan.md S4: the sound plays on the owner in the drain
+                else
+                    sound().play(eStalkerSoundRunningInDanger);
             }
             else
             {

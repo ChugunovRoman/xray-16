@@ -30,6 +30,8 @@ public:
     stalker_movement_manager_obstacles(CAI_Stalker* object);
     virtual ~stalker_movement_manager_obstacles();
     virtual void move_along_path(CPHMovementControl* movement_control, Fvector& dest_position, float time_delta);
+    // 28-plan.md S4 (-ucl_workers 1): the worker gate of the stalker mover (the doors and the obstacle queries are skipped)
+    virtual bool ucl_worker_frame_safe() override;
     virtual void remove_links(IGameObject* object);
     // R1 (32-frame-spikes.md): remove_links for every object of the batch, in one pass
     virtual void remove_links_batch(const struct RelcaseBatch& batch);

@@ -1523,7 +1523,10 @@ void CGameObject::spatial_update(float eps_P, float eps_R)
 
     if (bUpdate)
     {
-        spatial_move();
+        if (ucl_worker_active())
+            ucl_worker_event(ucl_event_spatial_move); // 28-plan.md S4: the spatial DB / AI locations move stays the owner's
+        else
+            spatial_move();
     }
     else
     {
@@ -1531,13 +1534,23 @@ void CGameObject::spatial_update(float eps_P, float eps_R)
         {
             // Object registered!
             if (!fsimilar(Radius(), spatial.sphere.R, eps_R))
-                spatial_move();
+            {
+                if (ucl_worker_active())
+                    ucl_worker_event(ucl_event_spatial_move);
+                else
+                    spatial_move();
+            }
             else
             {
                 Fvector C;
                 Center(C);
                 if (!C.similar(spatial.sphere.P, eps_P))
-                    spatial_move();
+                {
+                    if (ucl_worker_active())
+                        ucl_worker_event(ucl_event_spatial_move);
+                    else
+                        spatial_move();
+                }
             }
             // else nothing to do :_)
         }
@@ -2260,9 +2273,9 @@ void CGameObject::UpdateCLCrow(const Fvector& position)
     }
 }
 
-void CGameObject::UpdateCLSkippedChild()
+void CGameObject::UpdateCLSkippedChild(IGameObject* root)
 {
-    VERIFY(H_Parent());
+    VERIFY(root);
 #ifdef DEBUG
     // CObjectList::SingleUpdate checks that UpdateCL reached CGameObject::UpdateCL this frame
     if (Device.dwFrame == dbg_update_cl)
@@ -2270,7 +2283,7 @@ void CGameObject::UpdateCLSkippedChild()
     dbg_update_cl = Device.dwFrame;
 #endif
     // spatial_update of CGameObject::UpdateCL: a child is not in the spatial DB, nothing to do
-    UpdateCLCrow(H_Root()->Position());
+    UpdateCLCrow(root->Position());
 }
 
 void CGameObject::UpdateCLSkippedRoot()

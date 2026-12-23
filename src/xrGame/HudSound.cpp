@@ -149,6 +149,7 @@ HUD_SOUND_ITEM* HUD_SOUND_COLLECTION::FindSoundItem(LPCSTR alias, bool b_assert)
 void HUD_SOUND_COLLECTION::PlaySound(
     LPCSTR alias, const Fvector& position, const IGameObject* parent, bool hud_mode, bool looped, u8 index)
 {
+    ++m_play_serial;
     for (auto& sound_item : m_sound_items)
         if (sound_item.m_b_exclusive)
             HUD_SOUND_ITEM::StopSound(sound_item);
@@ -159,6 +160,7 @@ void HUD_SOUND_COLLECTION::PlaySound(
 
 void HUD_SOUND_COLLECTION::StopSound(LPCSTR alias)
 {
+    ++m_play_serial;
     HUD_SOUND_ITEM* snd_item = FindSoundItem(alias, true);
     HUD_SOUND_ITEM::StopSound(*snd_item);
 }
@@ -172,6 +174,7 @@ void HUD_SOUND_COLLECTION::SetPosition(LPCSTR alias, const Fvector& pos)
 
 void HUD_SOUND_COLLECTION::StopAllSounds()
 {
+    ++m_play_serial;
     for (auto& sound_item : m_sound_items)
         HUD_SOUND_ITEM::StopSound(sound_item);
 }
@@ -204,6 +207,7 @@ bool HUD_SOUND_COLLECTION::AnyPlaying(std::initializer_list<pcstr> aliases)
 void HUD_SOUND_COLLECTION::LoadSound(LPCSTR section, LPCSTR line, LPCSTR alias, bool exclusive, int type)
 {
     ZoneScoped;
+    ++m_play_serial;
 
     R_ASSERT(NULL == FindSoundItem(alias, false));
     m_sound_items.resize(m_sound_items.size() + 1);
@@ -217,6 +221,7 @@ void HUD_SOUND_COLLECTION::RemoveSoundItem(LPCSTR alias)
 {
     if (!alias)
         return;
+    ++m_play_serial;
     for (auto it = m_sound_items.begin(); it != m_sound_items.end();)
     {
         if (it->m_alias.size() && 0 == xr_stricmp(it->m_alias.c_str(), alias))

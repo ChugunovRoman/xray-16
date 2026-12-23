@@ -32,7 +32,7 @@ class CNightVisionEffector;
 // actor: the show / hide / reload sounds are positioned only while one of them plays, state_Fire takes the fire point
 // only on the frames that may shoot, the HUD addons and laser dots are left out;
 // W1 of plans/optimization_mt/28-updatecl-main.md - the UpdateCL of an idle (or hidden) weapon in the hands of a dead
-// owner is skipped like the one of a hidden NPC weapon (CWeapon::TrySkipDeadOwnerUpdateCL).
+// owner is skipped like the one of a hidden NPC weapon (CWeapon::TrySkipNpcUpdateCL, its skip_dead_owner reason).
 
 struct addon_slot {
     shared_str slot_name;
@@ -295,23 +295,43 @@ protected:
     // CWeaponMagazined::UpdateCL makes the same check first and calls this one, not CWeapon::UpdateCL - the check is not
     // repeated (a second call right after a "no" would answer "no" again: nothing changes in between)
     void UpdateCLChecked();
-    // TrySkipHiddenUpdateCL() || TrySkipOwnerLodUpdateCL() || TrySkipDeadOwnerUpdateCL(), the check at the top of the
-    // UpdateCL of the most derived class
+    // A1 of plans/world_simulation/28-s6c-weapon-fast.md: the skip check at the top of the UpdateCL of the most
+    // derived class - which of the three NPC skips of a weapon applies this frame (skip_hidden > skip_owner_lod >
+    // skip_dead_owner: the priority the three separate checks had); false = the weapon runs its whole UpdateCL
     bool TrySkipNpcUpdateCL();
-    // W1: the same for an idle (or hidden) weapon in the hands of a dead NPC with no shot
-    // timer running (a shot fired at the death still runs its UpdateCL: eFire, then the timer)
-    bool TrySkipDeadOwnerUpdateCL();
-    // Stage 2b of plans/optimization_arch/NPC_UPDATECL_WORKERS_2026-10-08.md (always on in single player):
-    // true = this frame the UpdateCL of this hidden NPC weapon has nothing to do and was replaced with
-    // UpdateCLSkippedChild(); the caller (the UpdateCL of the most derived class first) returns at once
-    bool TrySkipHiddenUpdateCL();
-    // The UpdateCL LOD (stage 3): the same for an idle (or hidden) NPC weapon whose owner skipped its UpdateCL this
-    // frame by the distance LOD (CGameObject::ucl_lod_skipped_this_frame of the parent)
-    bool TrySkipOwnerLodUpdateCL();
+    // A1: the one predicate of the three skips: one game type test per frame, one parent lookup, one
+    // NpcUpdateCLNothingInFlight, and the crow rules of UpdateCLSkippedChild by the root of the weapon instead of a
+    // second H_Root() walk. Non-zero (ENpcSkipReason) = the weapon has nothing to do this frame
+    u32 NpcSkipReasons();
+    // A1: which of the three NPC skips a weapon has; each keeps the conditions and the bookkeeping of the check it
+    // replaces, all three share NpcUpdateCLNothingInFlight():
+    //  skip_hidden     - stage 2b of plans/optimization_arch/NPC_UPDATECL_WORKERS_2026-10-08.md (always on in single
+    //                    player): a hidden weapon in a slot of an NPC (single player game, the parent is not the
+    //                    actor, no show / hide / reload sound playing)
+    //  skip_owner_lod  - the UpdateCL LOD (stage 3): an idle (or hidden) weapon whose owner skipped its UpdateCL this
+    //                    frame by the distance LOD (CGameObject::ucl_lod_skipped_this_frame of the parent)
+    //  skip_dead_owner - W1 of plans/optimization_mt/28-updatecl-main.md: an idle (or hidden) weapon in the hands of a
+    //                    dead NPC with no shot timer running (a shot fired at the death still runs its UpdateCL:
+    //                    eFire, then the timer)
+    enum ENpcSkipReason : u32
+    {
+        skip_hidden = 1u << 0,
+        skip_owner_lod = 1u << 1,
+        skip_dead_owner = 1u << 2,
+    };
 
 private:
-    // Shared by both: no action, motion, light, particles, vision, laser dot or weapon sound in flight
+    // Shared by all three: no action, motion, light, particles, vision, laser dot or weapon sound in flight
     bool NpcUpdateCLNothingInFlight();
+    // A3 of plans/world_simulation/28-s6c-weapon-fast.md: m_sounds.AnyPlaying() and AnyPlaying({sndShow, sndHide,
+    // sndReload, sndReloadEmpty}) of the collection, remembered for the serial of the collection they were asked at
+    // (HUD_SOUND_COLLECTION::m_play_serial). A sound starts playing only by a PlaySound of the collection, which moves
+    // the serial, and a sound that has finished only turns "playing" into "not playing" - so an answer "this plays
+    // nothing" still holds while the serial stays
+    void RefreshSoundsQuiet();
+    u32 m_sounds_quiet_serial{~0u};
+    bool m_sounds_quiet_any{false};   // known: nothing of m_sounds plays (m_sounds.AnyPlaying() == false)
+    bool m_sounds_quiet_named{false}; // known: none of sndShow / sndHide / sndReload / sndReloadEmpty plays
     // K5: a laser dot of this weapon may be active (set by UpdateLaserDots, the only place that activates them; reset
     // once K5 has deactivated them out of the actor's hands)
     bool m_laser_dots_maybe_active{false};

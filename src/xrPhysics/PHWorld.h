@@ -136,6 +136,16 @@ private:
     // xray::perf::Ticks() at BeginSchedulerOverlapFrame (main, after FrameMove and the camera): physics/kick_delay.
     // Read by the Kick, i.e. after it on the same thread or on the Game thread woken after it (Event-ordered).
     u64 m_overlap_begin_ticks = 0;
+    // 28-s6d-measure Part 3a: the physics "hole" tick stamps (kick on main; wake/enter/exit/done on the physics
+    // thread; read by main after WaitPhysicsStep). Plain u64: ordered by the wake/done Events. Only the S6-D metrics
+    // read them (final fix: under XR_PERF_METRICS like the rest of the metric-only state)
+#if XR_PERF_METRICS
+    u64 m_phys_kick_ticks = 0;
+    u64 m_phys_wake_ticks = 0;
+    u64 m_phys_enter_ticks = 0;
+    u64 m_phys_exit_ticks = 0;
+    u64 m_phys_done_ticks = 0;
+#endif
     u64 m_steps_num_at_kick = 0;
     // Ф0 (plans/optimization_mt/21-physics-step.md): the largest island of this frame's step (over its substeps), for
     // physics/island/max_bodies|max_joints. Physics thread only, filled only while perf_metrics is active.

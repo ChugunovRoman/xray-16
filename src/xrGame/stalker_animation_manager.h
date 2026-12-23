@@ -158,6 +158,9 @@ private:
 public:
     MotionID assign_global_animation(bool& animation_movement_controller);
     IC bool non_script_need_update() const;
+    // 28-plan.md S4 (-ucl_workers 1): the worker gate of the manager - own state only, no scripted queue, no smart cover
+    // selector, no delayed Lua/plugin/global callback, no collision-driven interactive animation
+    bool ucl_worker_safe() const;
 
 private:
     IC bool script_callback() const;

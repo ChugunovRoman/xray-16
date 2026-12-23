@@ -8,6 +8,9 @@
 
 #include "pch_script.h"
 #include "inventory_item_object.h"
+#include "game_type.h"
+#include "xrEngine/xr_object.h"
+#include <typeinfo>
 #include "xrCore/Profiling/PerfMetrics.hpp"
 
 CInventoryItemObject::CInventoryItemObject() {}
@@ -77,6 +80,60 @@ void CInventoryItemObject::UpdateCL()
     ZoneScopedN("ucl_CInventoryItemObject");
     CPhysicItem::UpdateCL();
     CInventoryItem::UpdateCL();
+}
+
+// 28-plan.md S5 (-ucl_workers 1): the worker half of the UpdateCL dispatcher for a plain inventory item object held by a
+// stalker whose root runs on a worker (a grenade in its inventory). Its UpdateCL is the CPhysicItem / CInventoryItem
+// pair plus the tail of CGameObject::UpdateCL: a child is not in the spatial DB, so only its own PositionStack and the
+// crow re-arm remain (own state; no parent state, no ODE, no spatial DB entry). Everything else stays the owner's: a
+// subclass with its own UpdateCL (a weapon, ammo, food, an artefact), a physics shell, a model drawn in the main pass.
+bool CInventoryItemObject::UclWorkerClassify()
+{
+    // Read-only gate: the parallel PreUpdateCL pass and again in the tile right before the first write
+    if (!IsGameTypeSingle() || !processing_enabled() || getDestroy())
+        return false;
+    if (typeid(*this) != typeid(CInventoryItemObject))
+        return false; // every subclass with its own UpdateCL stays the owner's
+    IGameObject* const parent = H_Parent();
+    if (!parent || parent->getDestroy() || H_Root() != parent)
+        return false;
+    if (rendered_in_main_pass())
+        return false;
+    if (PPhysicsShell())
+        return false; // ODE body of a dropped item (the shell interpolation of CPhysicItem::UpdateCL)
+    if (ID() == u16(-1) || !g_pGameLevel || g_pGameLevel->Objects.net_Find(ID()) != this)
+        return false;
+    return true;
+}
+
+bool CInventoryItemObject::UclWorkerUpdate()
+{
+    // The gate again on the worker side, before any write (the classification saw the same pre-state)
+    if (!UclWorkerClassify())
+        return false;
+    // the exact serial body of this class (no subclass override: the gate above keeps the subclasses the owner's)
+    CInventoryItemObject::UpdateCL();
+    return true;
+}
+
+void CInventoryItemObject::UclWorkerApplyEvent(const UclWorkerEvent& event)
+{
+    // The owner's half of one worker event, at the object's position in the drain (the order of the serial walk)
+    switch (static_cast<EUclWorkerEvent>(event.kind))
+    {
+    case ucl_event_spatial_move: spatial_move(); break;
+    default: break;
+    }
+}
+
+bool CInventoryItemObject::UclWorkerCheckState()
+{
+    // -ucl_workers_verify: the post-conditions of the worker UpdateCL in the drain
+    if (GetUpdateFrame() != Device.dwFrame)
+        return false;
+    if (!_valid(Position()) || !_valid(XFORM().c))
+        return false;
+    return true;
 }
 
 void CInventoryItemObject::OnEvent(NET_Packet& P, u16 type)

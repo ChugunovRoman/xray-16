@@ -569,8 +569,9 @@ void CWeaponMagazined::OnStateSwitch(u32 S, u32 oldState)
 void CWeaponMagazined::UpdateCL()
 {
     ZoneNamedN(___wpn_ucl, "ucl_CWeaponMagazined", true);
-    // A hidden NPC weapon skips the whole chain, CWeapon::UpdateCL included (TrySkipHiddenUpdateCL);
-    // an idle NPC weapon whose owner skipped its UpdateCL by the distance LOD - the same
+    // A hidden NPC weapon skips the whole chain, CWeapon::UpdateCL included (CWeapon::TrySkipNpcUpdateCL: its reasons
+    // skip_hidden / skip_owner_lod / skip_dead_owner); an idle NPC weapon whose owner skipped its UpdateCL by the
+    // distance LOD - the same
     bool skip_ucl;
     {
         PERF_SCOPE(wpn_ucl_skip_check); // 26-framemove-game-next.md, metrics 1-A

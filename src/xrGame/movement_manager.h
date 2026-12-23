@@ -324,6 +324,13 @@ public:
         const float& prediction_speed) const;
     Fvector predict_position(const float& time_delta) const;
     Fvector target_position() const;
+
+    // 28-plan.md S4 (-ucl_workers 1): the read-only gate of the UpdateCL worker path: the frame of on_frame() stays in the
+    // idle / kinematic branches (no path build, no nearest query, no ODE step, no collision hit). Does not mutate.
+    virtual bool ucl_worker_frame_safe();
+    // the prediction of should_force_far_kinematic() for a position, without touching the latches: the margin over
+    // the latches is the whole step of the frame (old_desirable_speed() * time_delta) plus 3 m (S5 fixes)
+    bool ucl_worker_forced_kinematic(const Fvector& position, const IGameObject* current_entity) const;
 };
 
 #include "movement_manager_inline.h"

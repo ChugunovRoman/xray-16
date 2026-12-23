@@ -205,6 +205,15 @@ void CStalkerAnimationManager::play_legs()
     object().movement().setup_speed_from_animation(speed);
 }
 
+bool CStalkerAnimationManager::ucl_worker_safe() const
+{
+    // 28-plan.md S5 fixes: m_global_callback as well - CKinematicsAnimated::UpdateTracks() runs the end callbacks in the
+    // calling thread, play_delayed_callbacks() then calls m_global_callback() right here (a smart-cover callback)
+    return m_script_animations.empty() && m_global_selector.empty() && !m_call_script_callback &&
+        !m_call_global_callback && !m_global_callback && !m_start_new_script_animation && !m_global.callback_on_collision() &&
+        !m_script.callback_on_collision() && m_skeleton_animated != nullptr;
+}
+
 void CStalkerAnimationManager::update_impl()
 {
     if (!object().g_Alive())
@@ -249,7 +258,12 @@ void CStalkerAnimationManager::update()
     }
     catch (...)
     {
-        Msg("! error in stalker with visual %s and ID %u", object().cNameVisual().c_str(), object().ID());
+        // 28-plan.md S5 fixes: on a worker no shared_str by value (cNameVisual() is one and its refcount is not
+        // atomic) - the ID only
+        if (ucl_worker_active())
+            Msg("! error in stalker with ID %u (worker UpdateCL)", object().ID());
+        else
+            Msg("! error in stalker with visual %s and ID %u", object().cNameVisual().c_str(), object().ID());
         /* avo: prevent game from crashing */
         head().reset();
         torso().reset();

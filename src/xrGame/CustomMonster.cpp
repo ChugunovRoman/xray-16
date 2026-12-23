@@ -642,7 +642,10 @@ void CCustomMonster::UpdateCL()
     {
         UCL_PROFILE_SCOPE(Game, Sound);
         ZoneScopedN("ucl_cm_sound_player_defer");
-        Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(this, &CCustomMonster::update_sound_player));
+        if (ucl_worker_active())
+            ucl_worker_event(ucl_event_sound_player); // 28-plan.md S4: main's seqParallel list is the owner's
+        else
+            Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(this, &CCustomMonster::update_sound_player));
     }
     else
     {

@@ -1718,99 +1718,117 @@ bool CWeapon::AllowBore() { return true; }
 //      to the fire point, which recomputes the bones of the owner (UpdateXForm) - checked: none of them plays.
 // The XFORM of the weapon is not refreshed meanwhile; the drop (OnH_B_Independent) and the activation of the
 // physics shell call UpdateXForm themselves, and the first UpdateCL after the hidden state ends refreshes it.
-bool CWeapon::TrySkipHiddenUpdateCL()
+//
+// The UpdateCL LOD (stage 3 of plans/optimization_arch/NPC_UPDATECL_WORKERS_2026-10-08.md) and the dead owner skip
+// (W1 of plans/optimization_mt/28-updatecl-main.md) rest on the same reasoning for an idle (or hidden) weapon whose
+// shot timer is at 0: the owner stalker skipped its UpdateCL this frame by the distance LOD (CAI_Stalker::
+// TrySkipUpdateCLLod; a child is updated after its parent), or the owner is dead (until the corpse drops the weapon or
+// is removed). An idle weapon in its hands only runs down the shot timer (0 here), moves its sounds to the fire point
+// (none of them plays) and refreshes its XFORM through the bones of the owner - and the render does that one itself
+// (CWeapon::renderable_Render -> UpdateXForm, or CHudItem::render_prepare before the render), so the weapon on screen
+// stays in the hands. The owner never skips in a fight or while the weapon fires, switches or reloads, so neither does
+// the weapon; a shot at the death keeps the full UpdateCL (eFire, then the shot timer running down) and
+// weapon/ucl/dead_owner counts the dead owner skips
+//
+// A1 of plans/world_simulation/28-s6c-weapon-fast.md: the three skips are one predicate now - one game type test per
+// frame, one parent lookup, one NpcUpdateCLNothingInFlight and one UpdateCLSkippedChild per weapon and frame instead
+// of up to three of each. The conditions, the priority (hidden > owner LOD > dead owner) and the bookkeeping of each
+// skip are the ones of the three separate checks
+u32 CWeapon::NpcSkipReasons()
 {
-    if (!IsGameTypeSingle())
-        return false;
+    const u32 state = GetState();
+    const u32 next = GetNextState();
+    // hidden: the state test of the hidden skip. The shot timer is not asked - it does not run down while hidden
+    const bool hidden = state == eHidden && next == eHidden;
+    // idle: the state test of the owner LOD and dead owner skips - in eIdle the shot timer runs down, and a shot in
+    // flight or a queued one keeps the weapon on its full UpdateCL
+    const bool idle = (state == eIdle || state == eHidden) && next == state && fShotTimeCounter <= 0.f;
+    if (!hidden && !idle)
+        return 0;
 
-    if (GetState() != eHidden || GetNextState() != eHidden)
-        return false;
-    IGameObject* parent = H_Parent();
-    if (!parent || parent == Level().CurrentEntity() || parent == Level().CurrentViewEntity() || ParentIsActor())
-        return false;
-    if (!NpcUpdateCLNothingInFlight())
-        return false;
-
-    if (npc_cpp_profile::enabled())
+    // A4: the game type does not change inside a frame - one test per frame for all weapons
+    static u32 single_frame = 0;
+    static bool single = false;
+    if (single_frame != Device.dwFrame)
     {
-        npc_cpp_profile::count(ENpcCppProfileStage::WeaponUclNpcHidden);
-        npc_cpp_profile::count(ENpcCppProfileStage::WeaponUclNpcHiddenSkipped);
+        single_frame = Device.dwFrame;
+        single = IsGameTypeSingle();
     }
-    UpdateCLSkippedChild();
-    return true;
-}
 
-// The UpdateCL LOD (stage 3 of plans/optimization_arch/NPC_UPDATECL_WORKERS_2026-10-08.md): the owner stalker skipped
-// its UpdateCL this frame (CAI_Stalker::TrySkipUpdateCLLod; the parent is updated before its children). An idle
-// weapon in its hands (or a hidden one in a slot) has nothing to do meanwhile: in eIdle the UpdateCL of the weapon
-// only runs down the shot timer (required to be 0 here), moves its sounds to the fire point (none of them plays)
-// and refreshes its XFORM through the bones of the owner - and the render does that one itself
-// (CWeapon::renderable_Render -> UpdateXForm, or CHudItem::render_prepare before the
-// render), so the weapon on screen stays in the hands. The owner never skips in
-// a fight or while the weapon fires, switches or reloads, so neither does the weapon
-bool CWeapon::TrySkipOwnerLodUpdateCL()
-{
-    const CGameObject* owner = smart_cast<CGameObject*>(H_Parent());
-    if (!owner || !owner->ucl_lod_skipped_this_frame())
-        return false;
-    const u32 state = GetState();
-    if ((state != eIdle && state != eHidden) || GetNextState() != state || fShotTimeCounter > 0.f)
-        return false;
-    if (!NpcUpdateCLNothingInFlight())
-        return false;
+    IGameObject* parent = Parent;
+    // not in the actor's hands: the parent test of the hidden and dead owner skips, ParentIsActor() included (the
+    // parent is the actor exactly when its cast_actor() answers). The owner LOD skip does not ask it: the object of
+    // the actor is never LOD-skipped
+    const bool npc = parent && parent != Level().CurrentEntity() && parent != Level().CurrentViewEntity() &&
+        !parent->cast_actor();
 
-    if (npc_cpp_profile::enabled())
-        npc_cpp_profile::count(ENpcCppProfileStage::UclLodWeaponSkip);
-    UpdateCLSkippedChild();
-    return true;
-}
-
-// W1 of plans/optimization_mt/28-updatecl-main.md (always on since 2026-10-18). A weapon left in the hands of a dead NPC
-// (until the corpse drops it or is removed) runs its whole UpdateCL every frame, and UpdateSounds computes the bones of
-// the corpse exactly on main for it (weapon/xform_exact/dead). In eIdle / eHidden with the shot timer at 0 and nothing
-// in flight it has nothing to do - the same reasoning as TrySkipOwnerLodUpdateCL: the render refreshes the XFORM of a
-// drawn weapon itself (renderable_Render / render_prepare), a drop calls UpdateXForm. A shot at the death keeps the full
-// UpdateCL (eFire, then the shot timer running down). weapon/ucl/dead_owner = such skips
-bool CWeapon::TrySkipDeadOwnerUpdateCL()
-{
-    if (!IsGameTypeSingle())
-        return false;
-    const u32 state = GetState();
-    if ((state != eIdle && state != eHidden) || GetNextState() != state || fShotTimeCounter > 0.f)
-        return false;
-    IGameObject* parent = H_Parent();
-    if (!parent || parent == Level().CurrentEntity() || parent == Level().CurrentViewEntity() || ParentIsActor())
-        return false;
-    const CEntityAlive* owner = parent->cast_entity_alive();
-    if (!owner || owner->g_Alive())
-        return false;
-    if (!NpcUpdateCLNothingInFlight())
-        return false;
-
-    PERF_INC(wpn_ucl_dead_owner);
-    UpdateCLSkippedChild();
-    return true;
+    u32 reasons = 0;
+    if (hidden && single && npc)
+        reasons |= skip_hidden;
+    if (idle)
+    {
+        if (const CGameObject* owner = smart_cast<CGameObject*>(parent)) // a static downcast, the null check is all
+        {
+            if (owner->ucl_lod_skipped_this_frame())
+                reasons |= skip_owner_lod;
+        }
+        if (single && npc)
+        {
+            const CEntityAlive* owner = parent->cast_entity_alive();
+            if (owner && !owner->g_Alive())
+                reasons |= skip_dead_owner;
+        }
+    }
+    if (!reasons || !NpcUpdateCLNothingInFlight())
+        return 0;
+    return reasons;
 }
 
 bool CWeapon::TrySkipNpcUpdateCL()
 {
     static const bool buffered = strstr(Core.Params, "-job_equipment") != nullptr;
-    world_commands::WeaponUpdate command;
-    if (buffered && world_commands::StalkerUpdateJob::takeWeapon(*this, command))
+    // the skips the buffered command leaves open (-job_equipment only)
+    u32 allowed = skip_hidden | skip_owner_lod | skip_dead_owner;
+    if (buffered)
     {
-        // Sounds, particles, parent LOD and callbacks remain live until application.
-        if (command == world_commands::WeaponUpdate::Full)
-            return false;
-        if (command == world_commands::WeaponUpdate::Hidden && TrySkipHiddenUpdateCL())
-            return true;
-        return TrySkipOwnerLodUpdateCL() || TrySkipDeadOwnerUpdateCL();
+        world_commands::WeaponUpdate command;
+        if (world_commands::StalkerUpdateJob::takeWeapon(*this, command))
+        {
+            // Sounds, particles, parent LOD and callbacks remain live until application.
+            if (command == world_commands::WeaponUpdate::Full)
+                return false;
+            if (command != world_commands::WeaponUpdate::Hidden)
+                allowed = skip_owner_lod | skip_dead_owner;
+        }
     }
-    return TrySkipHiddenUpdateCL() || TrySkipOwnerLodUpdateCL() || TrySkipDeadOwnerUpdateCL();
+    const u32 reasons = NpcSkipReasons() & allowed;
+    if (!reasons)
+        return false;
+    if (reasons & skip_hidden)
+    {
+        if (npc_cpp_profile::enabled())
+        {
+            npc_cpp_profile::count(ENpcCppProfileStage::WeaponUclNpcHidden);
+            npc_cpp_profile::count(ENpcCppProfileStage::WeaponUclNpcHiddenSkipped);
+        }
+    }
+    else if (reasons & skip_owner_lod)
+    {
+        if (npc_cpp_profile::enabled())
+            npc_cpp_profile::count(ENpcCppProfileStage::UclLodWeaponSkip);
+    }
+    else
+        PERF_INC(wpn_ucl_dead_owner);
+    // A1: the crow rules by the position of the root of this weapon (its parent - every reason above needs one), not
+    // by a second H_Root() walk
+    IGameObject* parent = Parent;
+    UpdateCLSkippedChild(parent->H_Root());
+    return true;
 }
 
-// Shared by both skips above: nothing of the weapon runs on the UpdateCL now - no pending action, no motion with an
-// end stop, no shot light or flame particles, no zoom vision or night vision, no laser dot, no show / hide / reload
-// sound playing
+// Shared by all three skips of NpcSkipReasons: nothing of the weapon runs on the UpdateCL now - no pending action, no
+// motion with an end stop, no shot light or flame particles, no zoom vision or night vision, no laser dot, no show /
+// hide / reload sound playing
 bool CWeapon::NpcUpdateCLNothingInFlight()
 {
     if (IsPending() || m_bStopAtEndAnimIsRunning)
@@ -1823,24 +1841,56 @@ bool CWeapon::NpcUpdateCLNothingInFlight()
         return false;
     if (m_zoom_params.m_pVision || m_bRememberActorNVisnStatus)
         return false;
-    for (const auto& [addon_id, item] : m_addon_items)
+    // A2 of plans/world_simulation/28-s6c-weapon-fast.md: only CWeapon::UpdateLaserDots activates a dot, and it sets
+    // m_laser_dots_maybe_active before that (UpdateCLChecked clears the flag once the dots were deactivated out of the
+    // actor's hands) - while the flag is clear no addon of this weapon has an active dot and the addon map is left
+    // alone
+    if (m_laser_dots_maybe_active)
     {
-        if (item && item->laser_glow && item->laser_glow->get_active())
-            return false;
+        for (const auto& [addon_id, item] : m_addon_items)
+        {
+            if (item && item->laser_glow && item->laser_glow->get_active())
+                return false;
+        }
     }
-    // K5: without four xr_stricmp lookups over the whole collection
-    return !m_sounds.AnyPlaying({"sndShow", "sndHide", "sndReload", "sndReloadEmpty"});
+    // K5: without four xr_stricmp lookups over the whole collection; A3: and without walking the collection while it
+    // was not touched since the last "none of these four plays" (the same answer as
+    // m_sounds.AnyPlaying({"sndShow", "sndHide", "sndReload", "sndReloadEmpty"}))
+    if (!m_sounds_quiet_named || m_sounds_quiet_serial != m_sounds.m_play_serial)
+        RefreshSoundsQuiet();
+    return m_sounds_quiet_named;
 }
 
 // K5 of plans/optimization_mt/26-framemove-game-next.md. Not the actor's: GetHUDmode() is false (it needs a CActor
 // parent), LaserDotsAllowed() too, its sounds are never 2D HUD ones. The actor's weapon always takes the old path
 bool CWeapon::NpcUclLite()
 {
-    IGameObject* parent = H_Parent();
+    IGameObject* parent = Parent; // A1: what CGameObject::H_Parent() returns, without the virtual call
     return !parent || !parent->cast_actor();
 }
 
-bool CWeapon::NpcSoundsQuiet() { return NpcUclLite() && !m_sounds.AnyPlaying(); }
+// A3 of plans/world_simulation/28-s6c-weapon-fast.md: the two questions about m_sounds - does anything play
+// (AnyPlaying(), NpcSoundsQuiet) and do the four show / hide / reload sounds play (NpcUpdateCLNothingInFlight) - are
+// asked for every weapon on every frame, over a collection of 5 to 10 items. A sound starts playing only through
+// HUD_SOUND_COLLECTION::PlaySound, which moves the serial of the collection, and a sound that has finished only turns
+// "playing" into "not playing": an answer "nothing plays" stays valid until the serial moves. The answers are exactly
+// HUD_SOUND_COLLECTION::AnyPlaying() and AnyPlaying({sndShow, sndHide, sndReload, sndReloadEmpty})
+void CWeapon::RefreshSoundsQuiet()
+{
+    m_sounds_quiet_serial = m_sounds.m_play_serial;
+    m_sounds_quiet_any = !m_sounds.AnyPlaying();
+    m_sounds_quiet_named = m_sounds_quiet_any ||
+        !m_sounds.AnyPlaying({"sndShow", "sndHide", "sndReload", "sndReloadEmpty"});
+}
+
+bool CWeapon::NpcSoundsQuiet()
+{
+    if (!NpcUclLite())
+        return false;
+    if (!m_sounds_quiet_any || m_sounds_quiet_serial != m_sounds.m_play_serial)
+        RefreshSoundsQuiet();
+    return m_sounds_quiet_any;
+}
 
 void CWeapon::UpdateCL()
 {
@@ -1896,13 +1946,21 @@ void CWeapon::UpdateCLChecked()
     }
     {
         PERF_SCOPE(wpn_ucl_light_flame);
-        WEAPON_XFORM_SOURCE(xfsFlame);
-        //подсветка от выстрела
-        UpdateLight();
+        // B2 of plans/world_simulation/28-s6c-weapon-fast.md: all three calls are exact no-ops while the weapon has no
+        // shot light running and no flame particles attached - CShootingObject::UpdateLight needs light_time > 0 (and
+        // its light), CShootingObject::UpdateFlameParticles returns at m_pFlameParticles (before it reads the
+        // shared_str of the current particles) and CWeapon::UpdateFlameParticles2 at m_pFlameParticles2. The same
+        // three fields NpcUpdateCLNothingInFlight tests
+        if (light_time > 0 || m_pFlameParticles || m_pFlameParticles2)
+        {
+            WEAPON_XFORM_SOURCE(xfsFlame);
+            //подсветка от выстрела
+            UpdateLight();
 
-        //нарисовать партиклы
-        UpdateFlameParticles();
-        UpdateFlameParticles2();
+            //нарисовать партиклы
+            UpdateFlameParticles();
+            UpdateFlameParticles2();
+        }
     }
 
     if (!IsGameTypeSingle())

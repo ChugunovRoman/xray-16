@@ -146,9 +146,472 @@ public:
 };
 #endif
 
+// 28-plan.md S1/S4 (-ucl_workers 1): the UpdateCL dispatcher. Default off: the walk over the workload is exactly the
+// serial one. -ucl_workers_verify adds the order/invariant checks and logs the counters.
+// S4: the per-position worker kind is decided in the already parallel PreUpdateCL pass (IGameObject::UclWorkerClassify,
+// read-only). A tile task of pipeline_chunk positions runs the worker half - the whole UpdateCL of the object in place
+// (IGameObject::UclWorkerUpdate) with a thread-local UclWorkerScope that turns the owner-only effects into events in the
+// per-position slots. The drain walks the positions in order: a worker position applies its events at its own position
+// (the order of the serial walk), every other position is the serial SingleUpdate.
+enum UclKind : u8
+{
+    ucl_owner = 0, // the whole UpdateCL is the owner's (SingleUpdate in the drain)
+    ucl_worker = 1, // the whole UpdateCL ran on a task worker in the phase; its events are applied in the drain
+};
+
+// The experimental keys of the 13-28 experiments that own the same stalker state (job/equipment, animation frames, world
+// intents, compute/gate/due LOD, pseq/oh/ff batches): the worker path stays off then, every position is the owner's.
+bool ucl_worker_path_blocked()
+{
+    static const bool blocked = []()
+    {
+        pcstr p = Core.Params;
+        if (!p)
+            return false;
+        for (pcstr k : { "-stalker_job", "-wcb_anim", "-npc_world_intents", "-ucl_compute", "-ucl_gate", "-ucl_due",
+                 "-pseq", "-oh_", "-ff_", "-skeleton_ray_batch" })
+        {
+            if (strstr(p, k))
+                return true;
+        }
+        return false;
+    }();
+    return blocked;
+}
+
+struct UclWorkersFlags
+{
+    bool enabled{}; // -ucl_workers 1
+    bool verify{}; // -ucl_workers_verify
+    bool worker_path{}; // enabled, no blocking experimental key: the worker half of the tiles is on
+};
+
+const UclWorkersFlags& ucl_workers_flags()
+{
+    static const UclWorkersFlags flags = []() -> UclWorkersFlags
+    {
+        UclWorkersFlags f;
+        pcstr params = Core.Params;
+        if (!params)
+            return f;
+        for (pcstr p = strstr(params, "-ucl_workers"); p; p = strstr(p + 1, "-ucl_workers"))
+        {
+            pcstr after = p + xr_strlen("-ucl_workers");
+            if (*after == ' ' || *after == '\t')
+            {
+                while (*after == ' ' || *after == '\t')
+                    ++after;
+                f.enabled = *after == '1';
+            }
+            else if (0 == strncmp(after, "_verify", 7))
+            {
+                pcstr v = after + 7;
+                while (*v == ' ' || *v == '\t')
+                    ++v;
+                f.verify = *v != '0';
+            }
+        }
+        f.worker_path = f.enabled && !ucl_worker_path_blocked();
+        return f;
+    }();
+    return flags;
+}
+
+
+} // namespace
+// The thread-local worker scope of the tile task (28-plan.md S4): set around IGameObject::UclWorkerUpdate of one object.
+namespace
+{
+thread_local UclWorkerScope* tl_ucl_worker_scope = nullptr;
+}
+
+// 28-plan.md S5 fixes: the scope is restored by the destructor, so an exception thrown out of UclWorkerUpdate (a
+// xrDebug::Fatal, a script callback) can not leave the freed scope of a tile object installed on the thread
+struct UclScopeGuard
+{
+    UclWorkerScope* prev;
+    explicit UclScopeGuard(UclWorkerScope* s) noexcept : prev(tl_ucl_worker_scope) { tl_ucl_worker_scope = s; }
+    ~UclScopeGuard() { tl_ucl_worker_scope = prev; }
+    UclScopeGuard(const UclScopeGuard&) = delete;
+    UclScopeGuard& operator=(const UclScopeGuard&) = delete;
+};
+
+// 28-plan.md final fix (S5): the worker half of UpdateCL must not enter TaskManager::Wait - a nested Wait would run the
+// other tiles of the phase reentrantly on main (the own queue) or steal foreign work on a worker. TaskManager::Wait and
+// WaitOwnQueue check the thread mark of the guard and fail loudly.
+struct UclWorkerHalfGuard
+{
+    UclWorkerHalfGuard() noexcept { TaskManager::EnterUclWorkerHalf(); }
+    ~UclWorkerHalfGuard() { TaskManager::LeaveUclWorkerHalf(); }
+    UclWorkerHalfGuard(const UclWorkerHalfGuard&) = delete;
+    UclWorkerHalfGuard& operator=(const UclWorkerHalfGuard&) = delete;
+};
+
+ENGINE_API UclWorkerScope* ucl_worker_scope() { return tl_ucl_worker_scope; }
+
+ENGINE_API bool ucl_worker_event(u8 kind, float x, float y, float z, float f)
+{
+    UclWorkerScope* const s = tl_ucl_worker_scope;
+    if (!s)
+        return false;
+    if (s->count >= s->max_count)
+    {
+        // S5 fixes: a lost event is never silent - the scope counts it, the tile moves the count into the dispatcher
+        // state, main reports the object in the log after the join and verify counts it as an error
+        ++s->overflow;
+        return false;
+    }
+    UclWorkerEvent& e = s->events[s->count++];
+    e.kind = kind;
+    e.x = x;
+    e.y = y;
+    e.z = z;
+    e.f = f;
+    return true;
+}
+
+ENGINE_API CRandom& ucl_worker_random()
+{
+    UclWorkerScope* const s = tl_ucl_worker_scope;
+    return s ? s->rng : ::Random;
+}
+
+namespace
+{
+// 28-plan.md S5 fixes: the worker safety net of the movement gate (CMovementManager::ucl_worker_forced_kinematic /
+// move_along_path_body). A running count, reported by the dispatcher on main and by verify; 0 on the normal path
+std::atomic<u32> s_ucl_kick{0};
+u32 s_ucl_kick_reported = 0;
+} // namespace
+
+ENGINE_API void ucl_worker_note_kick()
+{
+    s_ucl_kick.fetch_add(1, std::memory_order_relaxed);
+}
+
+namespace
+{
+
+// One workload position of the phase plan: its position, the kind of the root and the flag of the child, order
+// independent (XOR) so the tile tasks may add it in any order. The drain counts the same records in the position
+// order - -ucl_workers_verify compares the two. The child flag is the one after the tile (a child whose own gate said
+// no in the tile clears it there, before this record is taken: see UclTileTask).
+IC u64 ucl_record(u32 pos, u8 kind, u8 child) noexcept
+{
+    return (u64(pos + 1) * 0x9E3779B97F4A7C15ull) ^ (u64(kind) << 56) ^ (u64(child) << 48);
+}
+
+constexpr u32 ucl_event_fallback = 0x80000000u; // event_counts[pos]: the tile gate said no before any write -> serial path
+
+struct UclPhaseState
+{
+    std::atomic<u64> planned{0}; // verify: XOR of the records of all positions, by the tile tasks
+    std::atomic<u32> tiles_done{0}; // verify: tiles the tasks ran
+    std::atomic<u32> updated{0}; // worker objects that ran (added to stats.Updated after the join)
+    std::atomic<u32> fallback{0}; // tile candidates whose gate said no (owner in the drain)
+    std::atomic<u32> events{0}; // events recorded by the worker tasks
+    std::atomic<u32> overflow{0}; // event slot overflows (verify: an error)
+    u32 tiles{};
+    bool verify{};
+};
+
+// One tile of the phase: the positions [tile * chunk, min(n, + chunk)). A ucl_worker position runs the whole UpdateCL of
+// its object in place on this worker with its own scope (the event slots of the position) and marks it updated
+// The root object of a workload position (the position's object when it has no parent).
+IC IGameObject* ucl_root_of(IGameObject* O) noexcept
+{
+    return O->H_Parent() ? O->H_Root() : O;
+}
+
+// (SetUpdateFrame) so a child's SingleUpdate recursion in the drain never runs the parent a second time.
+struct UclTileTask
+{
+    IGameObject** b;
+    const u8* kind;
+    u8* child_kind; // S5: the position's own object is a child of a worker root and runs its own UpdateCL here
+    UclPhaseState* state;
+    UclWorkerEvent* events;
+    u32* event_counts;
+    u32* child_counts;
+    u32* overflow_counts; // S5 fixes: per position and slot set, the events lost to a full slot set (0 normally)
+    u32* scope_frames; // verify: UclWorkerScope::frame of the slot set of a position
+    u16* scope_ids; // verify: UclWorkerScope::id of the slot set of a position (the object of the drain check)
+    u32 n;
+    u32 tile;
+    u32 chunk;
+
+    void operator()() const
+    {
+        ZoneScopedN("ol_UclTile");
+        const u32 first = tile * chunk;
+        const u32 last = std::min(first + chunk, n);
+        u64 planned = 0;
+        u32 updated = 0;
+        for (u32 pos = first; pos < last; ++pos)
+        {
+            const u8 k = kind[pos];
+            const bool child_w = child_kind && child_kind[pos];
+            if (k == ucl_worker || child_w)
+            {
+                // the two scopes of a position: the root's events first, then the child's (its own slot set)
+                UclWorkerEvent* const slot_events = events + size_t(pos) * ucl_worker_event_slots * 2;
+                if (k == ucl_worker)
+                {
+                    IGameObject* const O = b[pos];
+                    IGameObject* const root = ucl_root_of(O); // the root's UpdateCL runs here, at the earliest position of its subtree
+                    UclWorkerScope scope;
+                    scope.events = slot_events;
+                    scope.count = 0;
+                    scope.max_count = ucl_worker_event_slots;
+                    scope.frame = Device.dwFrame;
+                    scope.id = root->ID();
+                    scope.overflow = 0;
+                    // The object's own generator for the frame (the shared ::Random stays main's)
+                    scope.rng.seed(s32((Device.dwFrame * 2654435761u) ^ (u32(root->ID()) * 40503u)));
+                    bool done;
+                    {
+                        const UclScopeGuard guard(&scope); // RAII: the thread scope is restored even on an exception
+                        const UclWorkerHalfGuard half; // final fix: TaskManager::Wait from the worker half is caught
+                        done = root->UclWorkerUpdate();
+                    }
+                    if (done)
+                    {
+                        root->SetUpdateFrame(Device.dwFrame);
+                        event_counts[pos] = scope.count;
+                        overflow_counts[pos * 2] = scope.overflow;
+                        state->events.fetch_add(scope.count, std::memory_order_relaxed);
+                        state->overflow.fetch_add(scope.overflow, std::memory_order_relaxed);
+                        if (state->verify)
+                        {
+                            scope_frames[pos * 2] = scope.frame;
+                            scope_ids[pos * 2] = scope.id;
+                        }
+                        ++updated;
+                    }
+                    else
+                    {
+                        // the gate said no before any write: the drain runs the serial SingleUpdate for this position
+                        event_counts[pos] = ucl_event_fallback;
+                        state->fallback.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+                if (child_w)
+                {
+                    // 28-plan.md S5: the child object of the worker root at this position runs its own UpdateCL here, in its
+                    // own position order, with its own scope (the second event slot set)
+                    IGameObject* const C = b[pos];
+                    UclWorkerScope scope;
+                    scope.events = slot_events + ucl_worker_event_slots;
+                    scope.count = 0;
+                    scope.max_count = ucl_worker_event_slots;
+                    scope.frame = Device.dwFrame;
+                    scope.id = C->ID();
+                    scope.overflow = 0;
+                    scope.rng.seed(s32((Device.dwFrame * 2654435761u) ^ (u32(C->ID()) * 40503u)));
+                    bool done;
+                    {
+                        const UclScopeGuard guard(&scope);
+                        const UclWorkerHalfGuard half; // final fix: TaskManager::Wait from the worker half is caught
+                        done = C->UclWorkerUpdate();
+                    }
+                    if (done)
+                    {
+                        C->SetUpdateFrame(Device.dwFrame);
+                        child_counts[pos] = scope.count;
+                        overflow_counts[pos * 2 + 1] = scope.overflow;
+                        state->events.fetch_add(scope.count, std::memory_order_relaxed);
+                        state->overflow.fetch_add(scope.overflow, std::memory_order_relaxed);
+                        if (state->verify)
+                        {
+                            scope_frames[pos * 2 + 1] = scope.frame;
+                            scope_ids[pos * 2 + 1] = scope.id;
+                        }
+                        ++updated;
+                    }
+                    else
+                    {
+                        // the tile gate said no before any write (the child ran earlier in another tile): the drain runs
+                        // the serial SingleUpdate for this position, the flag is cleared for the drain and the plan hash
+                        child_counts[pos] = ucl_event_fallback;
+                        child_kind[pos] = 0;
+                        state->fallback.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+            }
+            // S5 fixes: the record after the position (the child flag a failed child gate cleared in this tile is in
+            // the hash the drain will count)
+            if (state->verify)
+                planned ^= ucl_record(pos, k, child_kind ? child_kind[pos] : 0);
+        }
+        state->updated.fetch_add(updated, std::memory_order_relaxed);
+        if (state->verify)
+        {
+            state->planned.fetch_xor(planned, std::memory_order_relaxed);
+            state->tiles_done.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+};
+
+// 28-plan.md S1/S4/S5 fixes (-ucl_workers_verify): the order and worker checks of the phase against the drain, printed
+// every 128 frames: the plan hash (positions, kinds and child flags of the tile tasks against the drained positions),
+// the tile count, the hook batches, the worker objects/fallbacks, the events by kind, the failed post-checks of the
+// worker objects (every worker position, also the ones with no event at all), the bad events, the slot overflows, the
+// stats.Updated accounting and the movement safety net (kick). Every mismatch is a failure: besides the accumulated
+// counters it prints a "! [ucl_verify] FAIL" line (the first 8 of a session). The stats.Updated accounting is a
+// consistency check only (final fix): `updated` is the delta of stats.Updated over the walk, `updated_accounted` is
+// the workers the tiles counted plus the increments of the serial drain measured on the same counter - both sides
+// come from the same increments, so it does not catch a lost or a doubled UpdateCL by itself (the plan hash and the
+// per-position check_worker: UclWorkerCheckState, GetUpdateFrame, scope frame/id cover those); it catches a change of
+// stats.Updated outside the drain's serial_update
+struct UclVerifyStat
+{
+    u32 frames{};
+    u64 tiles{};
+    u64 positions{};
+    u32 bad_tiles{};
+    u32 bad_hash{};
+    u32 bad_hooks{};
+    u32 bad_state{};
+    u32 bad_event{};
+    u32 bad_overflow{};
+    u32 bad_updated{};
+    u32 bad_kick{};
+    u32 fail_lines{};
+    u64 worker{};
+    u64 fallback{};
+    u64 events{};
+    u64 event_overflow{};
+    u64 event_bad{};
+    u64 state_bad{};
+    u64 kick{};
+    u64 updated{};
+    u64 event_kind[ucl_event_count]{};
+};
+UclVerifyStat s_ucl_verify;
+
+void ucl_verify_report(u64 planned, u64 drained, u32 objects, u32 tiles, u32 tiles_done, u32 positions, u32 batches,
+    u32 batches_expected, u32 worker, u32 fallback, u32 events, u32 overflow, u32 state_bad, u32 event_bad, u32 kick,
+    u32 updated, u32 updated_accounted) noexcept
+{
+    UclVerifyStat& v = s_ucl_verify;
+    ++v.frames;
+    v.tiles += tiles;
+    v.positions += positions;
+    v.worker += worker;
+    v.fallback += fallback;
+    v.events += events;
+    v.event_overflow += overflow;
+    v.state_bad += state_bad;
+    v.event_bad += event_bad;
+    v.kick += kick;
+    v.updated += updated;
+    const bool tiles_bad = tiles_done != tiles || !tiles;
+    const bool hash_bad = planned != drained || positions != objects;
+    const bool hooks_bad = batches != batches_expected;
+    const bool updated_bad = updated != updated_accounted;
+    if (tiles_bad)
+        ++v.bad_tiles;
+    if (hash_bad)
+        ++v.bad_hash;
+    if (hooks_bad)
+        ++v.bad_hooks;
+    if (state_bad)
+        ++v.bad_state;
+    if (event_bad)
+        ++v.bad_event;
+    if (overflow)
+        ++v.bad_overflow;
+    if (kick)
+        ++v.bad_kick;
+    if (updated_bad)
+        ++v.bad_updated;
+    if ((tiles_bad || hash_bad || hooks_bad || updated_bad || state_bad || event_bad || overflow || kick) &&
+        ++v.fail_lines <= 8)
+    {
+        Msg("! [ucl_verify] FAIL frame=%u objects=%u tiles_done=%u/%u planned=%016llx drained=%016llx positions=%u "
+            "batches=%u/%u state_bad=%u event_bad=%u overflow=%u kick=%u updated=%u/%u",
+            Device.dwFrame, objects, tiles_done, tiles, static_cast<unsigned long long>(planned),
+            static_cast<unsigned long long>(drained), positions, batches, batches_expected, state_bad, event_bad,
+            overflow, kick, updated, updated_accounted);
+    }
+    if (v.frames % 128 != 0)
+        return;
+    Msg("* [ucl_verify] frames=%u objects=%u tiles=%llu positions=%llu tiles_done_mismatch=%u hash_mismatch=%u "
+        "hooks_batches_mismatch=%u state_bad_mismatch=%u event_bad_mismatch=%u overflow_mismatch=%u "
+        "updated_mismatch=%u kick_mismatch=%u worker=%llu fallback=%llu events=%llu event_overflow=%llu event_bad=%llu "
+        "state_bad=%llu kick=%llu ev_handler=%llu ev_sound=%llu ev_danger=%llu ev_spatial=%llu ev_set_pos=%llu "
+        "ev_disable=%llu ev_char_vel=%llu ev_step=%llu planned=%016llx drained=%016llx",
+        v.frames, objects, v.tiles, v.positions, v.bad_tiles, v.bad_hash, v.bad_hooks, v.bad_state, v.bad_event,
+        v.bad_overflow, v.bad_updated, v.bad_kick, v.worker, v.fallback, v.events, v.event_overflow, v.event_bad,
+        v.state_bad, v.kick, v.event_kind[ucl_event_object_handler], v.event_kind[ucl_event_sound_player],
+        v.event_kind[ucl_event_danger_sound], v.event_kind[ucl_event_spatial_move], v.event_kind[ucl_event_set_position],
+        v.event_kind[ucl_event_disable_character], v.event_kind[ucl_event_character_velocity], v.event_kind[ucl_event_step],
+        static_cast<unsigned long long>(planned), static_cast<unsigned long long>(drained));
+}
+
+// 28-plan.md S4 (-ucl_workers 1): the classification of one workload position, inside the already parallel PreUpdateCL
+// pass (no extra pass, nothing on main for the gate itself). The root of the position (the position itself when it has
+// no parent - a stalker; its H_Root() for a weapon/item child) is the object whose UpdateCL runs in the serial walk:
+// SingleUpdate(child) recurses into the parent chain. The root's UpdateCL runs at the earliest position of its subtree
+// (root_min, an epoch-packed min over the positions of the parallel pass): the gate candidate is written in kind[pos]
+// and the dispatcher resolves the anchors after the pass.
+std::atomic<u64> s_ucl_root_min[65536];
+
+IC void ucl_classify(u32 pos, IGameObject* O, u8* kind, u8* child_kind) noexcept
+{
+    if (child_kind)
+        child_kind[pos] = 0;
+    if (!ucl_workers_flags().worker_path)
+    {
+        kind[pos] = ucl_owner;
+        return;
+    }
+    IGameObject* const root = O->H_Parent() ? O->H_Root() : O;
+    const bool ok = root->UclWorkerClassify();
+    kind[pos] = ok ? 1 : 0;
+    // 28-plan.md S5: a direct child of a root that runs on the worker (a held item object) runs its own UpdateCL on a
+    // worker too, in its own tile position: the item's UpdateCL is the tail of CGameObject::UpdateCL (own PositionStack
+    // and the crow re-arm, no parent state and no spatial DB entry), so it does not depend on the order of the root's
+    // UpdateCL. The child's own gate is read-only, called here in the parallel pass; the tile repeats it before a write.
+    if (ok && child_kind && O != root && O->H_Parent() == root && O->UclWorkerClassify())
+        child_kind[pos] = 1;
+    if (!ok)
+        return;
+    const u64 epoch = u64(Device.dwFrame + 1) << 32;
+    std::atomic<u64>& slot = s_ucl_root_min[root->ID() & 0xffff];
+    u64 cur = slot.load(std::memory_order_relaxed);
+    for (;;)
+    {
+        if ((cur >> 32) == (epoch >> 32) && (cur & 0xffffffffull) <= pos)
+            break;
+        if (slot.compare_exchange_weak(cur, epoch | pos, std::memory_order_relaxed))
+            break;
+    }
+}
+
+// After PreUpdateCL (main, before the phase): kind[pos] = the anchor position of a worker root. A position is the anchor
+// when it is the earliest position of its root's subtree; the root's whole UpdateCL runs there, as its SingleUpdate
+// recursion would run it in the serial walk.
+void ucl_resolve_anchors(IGameObject** b, IGameObject** e, u8* kind)
+{
+    const u64 epoch = u64(Device.dwFrame + 1) << 32;
+    for (IGameObject** i = b; i != e; ++i)
+    {
+        const u32 pos = u32(i - b);
+        if (!kind[pos])
+            continue;
+        IGameObject* const O = *i;
+        IGameObject* const root = O->H_Parent() ? O->H_Root() : O;
+        const u64 slot = s_ucl_root_min[root->ID() & 0xffff].load(std::memory_order_relaxed);
+        kind[pos] = ((slot >> 32) == (epoch >> 32) && (slot & 0xffffffffull) == pos) ? ucl_worker : ucl_owner;
+    }
+}
+
 // PreUpdateCL / PostUpdateCL of all objects are spread over the task workers (formerly obj_preupdate_mt /
 // obj_postupdate_mt, on in every developer test; now permanent). Serial without a task scheduler.
-void dispatch_preupdate_cl(IGameObject** b, IGameObject** e)
+// kind / child_kind (only with -ucl_workers 1, else nullptr): the classification of the positions is filled here, in
+// this already parallel pass, so it costs nothing on the main thread.
+void dispatch_preupdate_cl(IGameObject** b, IGameObject** e, u8* kind, u8* child_kind)
 {
     if (b == e)
         return;
@@ -160,25 +623,37 @@ void dispatch_preupdate_cl(IGameObject** b, IGameObject** e)
         {
             ZoneScopedN("ol_UpdateCL/Prepare");
             const auto count = u32(e - b);
-            xr_parallel_for(TaskRange<u32>(0, count, 128), [b](const TaskRange<u32>& range)
+            xr_parallel_for(TaskRange<u32>(0, count, 128), [b, kind, child_kind](const TaskRange<u32>& range)
             {
                 ZoneScopedN("ol_UpdateCL/Compute");
                 ZoneValue(range.end() - range.begin());
                 for (u32 i = range.begin(); i != range.end(); ++i)
+                {
                     b[i]->PreUpdateCL();
+                    if (kind)
+                        ucl_classify(i, b[i], kind, child_kind);
+                }
             });
             return;
         }
         xr_parallel_for(TaskRange(b, e), [&](const TaskRange<IGameObject**>& range)
         {
             for (IGameObject** i = range.begin(); i != range.end(); ++i)
+            {
                 (*i)->PreUpdateCL();
+                if (kind)
+                    ucl_classify(u32(i - b), *i, kind, child_kind);
+            }
         });
     }
     else
     {
         for (IGameObject** i = b; i != e; ++i)
+        {
             (*i)->PreUpdateCL();
+            if (kind)
+                ucl_classify(u32(i - b), *i, kind, child_kind);
+        }
     }
 }
 
@@ -613,7 +1088,7 @@ void CObjectList::submit_snapshot_jobs(u32 count, void (*compute)(u32, u32))
     }
 }
 
-void CObjectList::dispatch_singleupdate_workload(IGameObject** b, IGameObject** e)
+void CObjectList::dispatch_singleupdate_workload(IGameObject** b, IGameObject** e, const u8* kind_in, u8* child_kind_in)
 {
     const u32 n = u32(e - b);
     if (!n)
@@ -622,15 +1097,204 @@ void CObjectList::dispatch_singleupdate_workload(IGameObject** b, IGameObject** 
     // SingleUpdate -> UpdateCL must stay on the main thread: game/AI/scripts/physics are not MT-safe.
     // Warm the cache line with the vtable pointer before SingleUpdate's first
     // virtual call. Do not follow parents or move callbacks across chunk boundaries.
-    const auto update_range = [this](IGameObject** first, IGameObject** last)
+    // 28-plan.md S4/S5 (-ucl_workers 1): the per-position event slots of the worker objects (scratch reused across
+    // frames on main; a reentrant walk falls back to the serial path for this call). Two slot sets per position: the
+    // root's events, then the child's own (S5). Every other position is the old walk.
+    static xr_vector<UclWorkerEvent> s_events;
+    static xr_vector<u32> s_event_counts;
+    static xr_vector<u32> s_child_counts;
+    static xr_vector<u32> s_overflow_counts; // S5 fixes: per position and slot set, the events a full slot set lost
+    static xr_vector<u32> s_scope_frames; // verify: UclWorkerScope::frame of the slot set of a position
+    static xr_vector<u16> s_scope_ids; // verify: UclWorkerScope::id of the slot set of a position
+    static bool s_scratch_busy = false;
+    // S5 fixes: the scratch flag is released by the destructor, so an exception in the drain (a Lua callback of an
+    // owner's UpdateCL, xrDebug::Fatal) can not leave the worker path off for the rest of the session
+    // Final fix: the destructor restores the previous value, so a reentrant call that saw the flag set (it runs the
+    // serial path) does not clear the busy state of the outer call - a third nested call would otherwise take the
+    // scratch path over the outer call's live s_events
+    struct ScratchBusyGuard
     {
+        bool& busy;
+        bool prev;
+        explicit ScratchBusyGuard(bool& b) noexcept : busy(b), prev(b) { busy = true; }
+        ~ScratchBusyGuard() { busy = prev; }
+        ScratchBusyGuard(const ScratchBusyGuard&) = delete;
+        ScratchBusyGuard& operator=(const ScratchBusyGuard&) = delete;
+    };
+    const bool use_kind = kind_in != nullptr && !s_scratch_busy;
+    const u8* const kind = use_kind ? kind_in : nullptr;
+    u8* const child_kind = use_kind ? child_kind_in : nullptr; // the tile clears the flag when its gate says no
+    UclWorkerEvent* events = nullptr;
+    u32* event_counts = nullptr;
+    u32* child_counts = nullptr;
+    u32* overflow_counts = nullptr;
+    u32* scope_frames = nullptr;
+    u16* scope_ids = nullptr;
+    if (use_kind)
+    {
+        const size_t want_events = size_t(n) * ucl_worker_event_slots * 2;
+        if (s_events.size() < want_events)
+            s_events.resize(want_events);
+        if (s_event_counts.size() < n)
+            s_event_counts.resize(n);
+        if (s_child_counts.size() < n)
+            s_child_counts.resize(n);
+        if (s_overflow_counts.size() < size_t(n) * 2)
+            s_overflow_counts.resize(size_t(n) * 2);
+        if (s_scope_frames.size() < size_t(n) * 2)
+            s_scope_frames.resize(size_t(n) * 2);
+        if (s_scope_ids.size() < size_t(n) * 2)
+            s_scope_ids.resize(size_t(n) * 2);
+        events = s_events.data();
+        event_counts = s_event_counts.data();
+        child_counts = s_child_counts.data();
+        overflow_counts = s_overflow_counts.data();
+        scope_frames = s_scope_frames.data();
+        scope_ids = s_scope_ids.data();
+        memset(event_counts, 0, size_t(n) * sizeof(u32));
+        memset(child_counts, 0, size_t(n) * sizeof(u32));
+        memset(overflow_counts, 0, size_t(n) * 2 * sizeof(u32));
+    }
+    // S5 fixes: the scratch flag is held from here to the end of the function by the guard (every exit path, exceptions
+    // included) - after the reentrancy check above
+    ScratchBusyGuard scratch_guard(s_scratch_busy);
+    const bool verify = kind != nullptr && ucl_workers_flags().verify;
+    u64 drain_hash = 0; // -ucl_workers_verify: the drain side of the phase plan hash
+    u32 drain_positions = 0;
+    u32 drain_state_bad = 0; // -ucl_workers_verify: failed post-checks of the worker objects
+    u32 drain_event_bad = 0; // -ucl_workers_verify: bad events (kind, payload, the scope of another frame or object)
+    u32 drain_serial_updated = 0; // -ucl_workers_verify: the increments of stats.Updated the serial SingleUpdate of the drain made
+    const auto check_worker = [verify, &drain_state_bad, scope_frames, scope_ids](IGameObject* O, u32 pos, u32 slot)
+    {
+        if (!verify)
+            return;
+        // S5 fixes: every worker position, one that recorded no event at all included. The post-check of the object,
+        // its update mark of this frame and the slot set it was filled from: the frame and the object of the tile's
+        // scope (UclWorkerScope::frame/id) must be this frame and this very object
+        bool ok = O->UclWorkerCheckState() && O->GetUpdateFrame() == Device.dwFrame;
+        if (ok && (scope_frames[pos * 2 + slot] != Device.dwFrame || scope_ids[pos * 2 + slot] != O->ID()))
+            ok = false;
+        if (ok)
+            return;
+        ++drain_state_bad;
+        if (drain_state_bad <= 4)
+            Msg("! [ucl_verify] worker state bad frame=%u id=%u pos=%u slot=%u", Device.dwFrame, u32(O->ID()), pos, slot);
+    };
+    const auto drain_worker = [verify, &drain_event_bad](IGameObject* O, const UclWorkerEvent* ev, u32 count, u32 pos)
+    {
+        const u16 id = O->ID();
+        for (u32 i = 0; i < count; ++i)
+        {
+            const UclWorkerEvent& e = ev[i];
+            if (e.kind >= ucl_event_count)
+            {
+                ++drain_event_bad;
+                if (drain_event_bad <= 4)
+                    Msg("! [ucl_verify] worker event bad kind frame=%u id=%u pos=%u kind=%u", Device.dwFrame, u32(id),
+                        pos, u32(e.kind));
+                continue;
+            }
+            if (verify)
+            {
+                s_ucl_verify.event_kind[e.kind]++;
+                if (!(e.x == e.x) || !(e.y == e.y) || !(e.z == e.z) || !(e.f == e.f))
+                {
+                    ++drain_event_bad;
+                    if (drain_event_bad <= 4)
+                        Msg("! [ucl_verify] worker event bad payload frame=%u id=%u pos=%u kind=%u", Device.dwFrame,
+                            u32(id), pos, u32(e.kind));
+                    continue;
+                }
+            }
+            O->UclWorkerApplyEvent(e);
+        }
+    };
+    // -ucl_workers_verify: the drain side of the stats.Updated accounting (consistency only: the same increments are
+    // compared on both sides, see ucl_verify_report - not an independent count of the UpdateCL runs)
+    const auto serial_update = [this, verify, &drain_serial_updated](IGameObject* O)
+    {
+        if (!verify)
+        {
+            SingleUpdate(O);
+            return;
+        }
+        const u32 before = stats.Updated;
+        SingleUpdate(O);
+        drain_serial_updated += stats.Updated - before;
+    };
+    const auto drain_range = [this, b, kind, child_kind, events, event_counts, child_counts, &drain_hash, &drain_positions,
+                                 &drain_worker, &check_worker, &serial_update](IGameObject** first, IGameObject** last)
+    {
+        if (!kind)
+        {
+            for (auto** it = first; it != last; ++it)
+            {
+#if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
+                if (last - it > 2)
+                    _mm_prefetch(reinterpret_cast<const char*>(it[2]), _MM_HINT_T0);
+#endif
+                SingleUpdate(*it);
+            }
+            return;
+        }
         for (auto** it = first; it != last; ++it)
         {
 #if defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_X86)
             if (last - it > 2)
                 _mm_prefetch(reinterpret_cast<const char*>(it[2]), _MM_HINT_T0);
 #endif
-            SingleUpdate(*it);
+            const u32 pos = u32(it - b);
+            const bool cw = child_kind && child_kind[pos];
+            drain_hash ^= ucl_record(pos, kind[pos], cw ? 1 : 0);
+            ++drain_positions;
+            const UclWorkerEvent* const ev = events + size_t(pos) * ucl_worker_event_slots * 2;
+            bool serial_done = false;
+            if (kind[pos] == ucl_worker)
+            {
+                // the root's UpdateCL already ran on a worker in the phase: the owner applies its events at this position
+                const u32 count = event_counts[pos];
+                if (!(count & ucl_event_fallback))
+                {
+                    IGameObject* const root = ucl_root_of(*it);
+                    check_worker(root, pos, 0); // also for the positions with no events
+                    if (count)
+                        drain_worker(root, ev, count, pos);
+                    if (root != *it && !cw)
+                    {
+                        serial_update(*it); // a child at the root's anchor position: its own UpdateCL after the root's
+                        serial_done = true;
+                    }
+                }
+                else
+                {
+                    // the tile gate said no before any write: the serial path; a child at this position that ran on a
+                    // worker on its own (cw) leaves only the root to the owner, its events follow below
+                    IGameObject* const root = ucl_root_of(*it);
+                    if (root != *it && cw)
+                        serial_update(root);
+                    else
+                    {
+                        serial_update(*it);
+                        serial_done = true;
+                    }
+                }
+            }
+            if (serial_done)
+                continue;
+            if (cw)
+            {
+                // 28-plan.md S5: the child's own UpdateCL ran on a worker in the phase: apply its events at its position
+                const u32 ccount = child_counts[pos];
+                if (!(ccount & ucl_event_fallback))
+                {
+                    check_worker(*it, pos, 1);
+                    if (ccount)
+                        drain_worker(*it, ev + ucl_worker_event_slots, ccount, pos);
+                    continue;
+                }
+            }
+            if (kind[pos] != ucl_worker)
+                serial_update(*it);
         }
     };
     constexpr u32 object_profile_batch = 256;
@@ -655,49 +1319,163 @@ void CObjectList::dispatch_singleupdate_workload(IGameObject** b, IGameObject** 
 #if XR_PERF_METRICS
     const u64 beginTicks = now();
 #endif
-    u32 chunk_index = 0;
-    for (IGameObject** batch_b = b; batch_b < e; batch_b += std::min(object_profile_batch, u32(e - batch_b)))
-    {
-        ZoneScopedN("ol_Batch256");
-        IGameObject** batch_e = batch_b + std::min(object_profile_batch, u32(e - batch_b));
-        ZoneTextF("[%u,%u) / %u", u32(batch_b - b), u32(batch_e - b), n);
-#if XR_PERF_METRICS
-        UclStallBatch ucl_stall(u32(batch_b - b), u32(batch_e - b), n); // [ucl-stall], objects/update/offcpu
-#endif
 
-        if (!pipeline)
+    // 28-plan.md S1/S4 (-ucl_workers 1): the dispatcher phase. One task per tile of pipeline_chunk objects - the same
+    // chunks the walk and the update_batch_hooks use - as the children of one root task, joined by
+    // TaskScheduler->WaitOwnQueue: the own queue (the tiles still there are executed on main, inside the join, so the
+    // phase is partly main's work - see objects/update/ucl_phase) and pieces of the root task, never another thread's
+    // work (S5 fixes: the fallback steal is gone), and no barrier of the render's PreRender task (it is submitted
+    // before FrameMove and awaited by the render, not here).
+    // S4: the tile task runs the whole UpdateCL of the ucl_worker objects of its positions in place (the per-position
+    // scope turns the owner-only effects into events); the owner objects are only walked for the verify plan hash.
+    const bool phase_on = kind != nullptr;
+    u32 phase_tiles = 0;
+    u32 phase_tiles_done = 0;
+    u32 phase_batches = 0;
+    u64 phase_planned = 0;
+    u32 phase_updated = 0;
+    u32 phase_fallback = 0;
+    u32 phase_events = 0;
+    u32 phase_overflow = 0;
+    u32 phase_kick = 0;
+    const u32 updated_before = stats.Updated; // -ucl_workers_verify: the stats.Updated accounting of the whole walk
+    const u32 kick_before = s_ucl_kick.load(std::memory_order_relaxed);
+    if (phase_on)
+    {
+        ZoneScopedN("ol_UclPhase");
+        PERF_SCOPE(ol_ucl_phase);
+        UclPhaseState state;
+        state.verify = verify;
+        phase_tiles = (n + pipeline_chunk - 1) / pipeline_chunk;
+        state.tiles = phase_tiles;
+        UclTileTask task{};
+        task.b = b;
+        task.kind = kind;
+        task.child_kind = child_kind;
+        task.state = &state;
+        task.events = events;
+        task.event_counts = event_counts;
+        task.child_counts = child_counts;
+        task.overflow_counts = overflow_counts;
+        task.scope_frames = scope_frames;
+        task.scope_ids = scope_ids;
+        task.n = n;
+        task.chunk = pipeline_chunk;
+        Task& root = TaskManager::CreateTask([]() noexcept {});
+        for (u32 tile = 0; tile < phase_tiles; ++tile)
         {
-            ZoneScopedN("ol_SingleUpdate");
-            update_range(batch_b, batch_e);
-            continue;
+            task.tile = tile;
+            TaskManager::PushTask(TaskManager::CreateTask(root, task));
         }
-        for (IGameObject** chunk_b = batch_b; chunk_b < batch_e; chunk_b += pipeline_chunk, ++chunk_index)
+        TaskManager::PushTask(root);
+        TaskScheduler->WaitOwnQueue(root);
+        phase_updated = state.updated.load(std::memory_order_relaxed);
+        phase_fallback = state.fallback.load(std::memory_order_relaxed);
+        phase_events = state.events.load(std::memory_order_relaxed);
+        phase_overflow = state.overflow.load(std::memory_order_relaxed);
+        stats.Updated += phase_updated; // the worker objects are updated: one visit each, as SingleUpdate counted them
+        if (verify)
         {
-            IGameObject** chunk_e = chunk_b + pipeline_chunk;
-            if (chunk_e > batch_e)
-                chunk_e = batch_e;
+            phase_tiles_done = state.tiles_done.load(std::memory_order_relaxed);
+            phase_planned = state.planned.load(std::memory_order_relaxed);
+        }
+    }
+    phase_kick = s_ucl_kick.load(std::memory_order_relaxed) - kick_before;
+    if (phase_kick && s_ucl_kick.load(std::memory_order_relaxed) != s_ucl_kick_reported)
+    {
+        // S5 fixes: the worker movement safety net fired - visible in every run, not only under verify
+        s_ucl_kick_reported = s_ucl_kick.load(std::memory_order_relaxed);
+        Msg("! [ucl_kick] worker movement safety net fired: frame=%u total=%u (the kinematic branch was taken instead of "
+            "the nearest query / ODE)", Device.dwFrame, s_ucl_kick_reported);
+    }
+    if (phase_overflow && overflow_counts)
+    {
+        // S5 fixes: a lost event is reported here on main (never from a worker thread), with the object whose slot set
+        // was full
+        u32 lines = 0;
+        for (u32 pos = 0; pos < n && lines < 8; ++pos)
+        {
+            for (u32 slot = 0; slot < 2 && lines < 8; ++slot)
             {
-                ZoneScopedN("ol_SingleUpdate");
-                update_range(chunk_b, chunk_e);
-            }
-            if (chunk_e != e)
-            {
-#if XR_PERF_METRICS
-                const u64 before = now();
-#endif
-                hooks.batch_done(chunk_index);
-#if XR_PERF_METRICS
-                batchesTicks += now() - before;
-#endif
+                const u32 lost = overflow_counts[pos * 2 + slot];
+                if (!lost)
+                    continue;
+                ++lines;
+                IGameObject* const O = slot ? b[pos] : ucl_root_of(b[pos]);
+                Msg("! [ucl_overflow] event slots full frame=%u id=%u pos=%u slot=%u lost=%u slots=%u", Device.dwFrame,
+                    u32(O->ID()), pos, slot, lost, ucl_worker_event_slots);
             }
         }
     }
+
+    const auto drain = [&]()
+    {
+        u32 chunk_index = 0;
+        for (IGameObject** batch_b = b; batch_b < e; batch_b += std::min(object_profile_batch, u32(e - batch_b)))
+        {
+            ZoneScopedN("ol_Batch256");
+            IGameObject** batch_e = batch_b + std::min(object_profile_batch, u32(e - batch_b));
+            ZoneTextF("[%u,%u) / %u", u32(batch_b - b), u32(batch_e - b), n);
+#if XR_PERF_METRICS
+            UclStallBatch ucl_stall(u32(batch_b - b), u32(batch_e - b), n); // [ucl-stall], objects/update/offcpu
+#endif
+
+            if (!pipeline)
+            {
+                ZoneScopedN("ol_SingleUpdate");
+                drain_range(batch_b, batch_e);
+                continue;
+            }
+            for (IGameObject** chunk_b = batch_b; chunk_b < batch_e; chunk_b += pipeline_chunk, ++chunk_index)
+            {
+                IGameObject** chunk_e = chunk_b + pipeline_chunk;
+                if (chunk_e > batch_e)
+                    chunk_e = batch_e;
+                {
+                    ZoneScopedN("ol_SingleUpdate");
+                    drain_range(chunk_b, chunk_e);
+                }
+                if (chunk_e != e)
+                {
+#if XR_PERF_METRICS
+                    const u64 before = now();
+#endif
+                    hooks.batch_done(chunk_index);
+                    if (verify)
+                        ++phase_batches;
+#if XR_PERF_METRICS
+                    batchesTicks += now() - before;
+#endif
+                }
+            }
+        }
+    };
+    if (phase_on)
+    {
+        ZoneScopedN("ol_UclDrain");
+        PERF_SCOPE(ol_ucl_drain);
+        drain();
+    }
+    else
+        drain();
 #if XR_PERF_METRICS
     const u64 endTicks = now();
 #endif
     graph.join();
     if (pipeline)
         hooks.end();
+    if (verify)
+    {
+        const u32 chunks = (n + pipeline_chunk - 1) / pipeline_chunk;
+        // S5 fixes: the strengthen checks - state_bad and event_bad as failures, the slot overflow, the movement safety
+        // net, and the stats.Updated accounting: the delta of the whole walk against the workers the tiles counted plus
+        // the increments the serial drain made (a consistency check of the counter, not an independent count - see
+        // ucl_verify_report)
+        ucl_verify_report(phase_planned, drain_hash, n, phase_tiles, phase_tiles_done, drain_positions, phase_batches,
+            pipeline && chunks ? chunks - 1 : 0, phase_updated, phase_fallback, phase_events, phase_overflow,
+            drain_state_bad, drain_event_bad, phase_kick, stats.Updated - updated_before,
+            phase_updated + drain_serial_updated);
+    }
 #if XR_PERF_METRICS
     if (detail)
     {
@@ -792,6 +1570,26 @@ void CObjectList::Update(bool bForce)
 
             IGameObject** b = objects;
             IGameObject** e = objects + objects_count;
+            // -ucl_workers 1 (28-plan.md S1): the dispatcher state of the frame. The per-position worker kind is filled in
+            // the already parallel PreUpdateCL (no extra pass, nothing on main). With the key off (or no task workers)
+            // kind stays nullptr and both calls are the serial ones, bit for bit the old path.
+            u8* ucl_kind = nullptr;
+            // 28-plan.md S5: the per-position flag of the child objects of a worker root (their own UpdateCL on a worker)
+            u8* ucl_child_kind = nullptr;
+            if (ucl_workers_flags().worker_path && TaskScheduler && TaskScheduler->GetWorkersCount() > 1)
+            {
+                static const bool logged = []()
+                {
+                    Msg("* [ucl_workers] UpdateCL dispatcher phase on: verify=%u", u32(ucl_workers_flags().verify));
+                    return true;
+                }();
+                (void)logged;
+                if (objects_count)
+                {
+                    ucl_kind = (u8*)xr_alloca(objects_count);
+                    ucl_child_kind = (u8*)xr_alloca(objects_count);
+                }
+            }
             {
                 ZoneScopedN("ol_ResetCrowFlags");
                 PERF_SCOPE(ol_upd_prepare);
@@ -805,13 +1603,15 @@ void CObjectList::Update(bool bForce)
             {
                 ZoneScopedN("ol_PreUpdateCL");
                 PERF_SCOPE(ol_upd_pre);
-                dispatch_preupdate_cl(b, e);
+                dispatch_preupdate_cl(b, e, ucl_kind, ucl_child_kind);
+                if (ucl_kind && ucl_workers_flags().worker_path)
+                    ucl_resolve_anchors(b, e, ucl_kind);
             }
             {
                 ZoneScopedN("ol_SingleUpdate");
                 PERF_SCOPE(ol_upd_single);
                 ZoneValue(objects_count);
-                dispatch_singleupdate_workload(b, e);
+                dispatch_singleupdate_workload(b, e, ucl_kind, ucl_child_kind);
             }
 
             //--#SM+#-- PostUpdateCL для всех клиентских объектов [for crowed and non-crowed]

@@ -245,6 +245,15 @@ public:
 
     virtual void UpdateCL();
 
+    // 28-plan.md S4 (-ucl_workers 1): the whole UpdateCL of the LOD tier "full" (off screen, no fight, far) runs on a
+    // task worker in place. UclWorkerClassify is the read-only gate (parallel PreUpdateCL pass, no writes); UclWorkerUpdate
+    // is the worker half (the gate again, then the serial sequence with the owner-only effects as scope events);
+    // UclWorkerApplyEvent executes one event on the owner in the drain; UclWorkerCheckState is the verify post-check.
+    virtual bool UclWorkerClassify() override;
+    virtual bool UclWorkerUpdate() override;
+    virtual void UclWorkerApplyEvent(const UclWorkerEvent& event) override;
+    virtual bool UclWorkerCheckState() override;
+
 private:
     // The UpdateCL LOD (stage 3 of plans/optimization_arch/NPC_UPDATECL_WORKERS_2026-10-08.md): true = this frame
     // the UpdateCL of this stalker is skipped by the distance LOD and was replaced with UpdateCLSkippedRoot(); the

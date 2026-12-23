@@ -715,9 +715,33 @@ namespace
 thread_local u32 s_tl_wait_depth = 0;
 }
 
+namespace
+{
+// 28-plan.md final fix (S5): the thread is inside the worker half of IGameObject::UpdateCL (-ucl_workers 1, the
+// xrEngine UclWorkerHalfGuard). A Wait / WaitOwnQueue from that half is forbidden - the 28-plan.md WaitOwnQueue
+// invariant: on main the own queue would run the other tiles of the phase reentrantly (inside the current object's
+// UpdateCL), on a worker it would steal foreign work. Debug/verify fail loudly (R_ASSERT); any build logs it once;
+// the Release call itself still proceeds (behaviour of a legitimate call is unchanged).
+thread_local u32 s_tl_ucl_worker_half = 0;
+void ucl_worker_wait_guard(pcstr what)
+{
+    if (!s_tl_ucl_worker_half)
+        return;
+    R_ASSERT2(!s_tl_ucl_worker_half, "TaskManager::Wait from the worker half of UpdateCL (-ucl_workers 1)");
+    static std::atomic<bool> reported{false};
+    if (!reported.exchange(true, std::memory_order_relaxed))
+        Msg("! [ucl_verify] nested %s from the worker half of UpdateCL: the own queue would run the other tiles of the "
+            "phase reentrantly on main, a worker would steal foreign work (the call still proceeds)",
+            what);
+}
+} // namespace
+void TaskManager::EnterUclWorkerHalf() noexcept { ++s_tl_ucl_worker_half; }
+void TaskManager::LeaveUclWorkerHalf() noexcept { --s_tl_ucl_worker_half; }
+
 void TaskManager::Wait(const Task& task, bool updateSystemEvents /*= false*/) const
 {
     ZoneScoped;
+    ucl_worker_wait_guard("Wait");
 
     ++s_tl_wait_depth;
     // 29-game-thread-next.md, A4: the dedicated Game thread of a game/render overlap frame (phase 0 and the body; not the
@@ -882,6 +906,55 @@ void TaskManager::WaitGameThread(const Task& task) const
         xray::perf::AddTimeSlow(xray::perf::Metric::task_wait_game_total, xray::perf::Ticks() - wait_t0);
         xray::perf::AddTimeSlow(xray::perf::Metric::task_wait_game_exec_own, own_ticks);
         xray::perf::AddTimeSlow(xray::perf::Metric::task_wait_game_exec_foreign, foreign_ticks);
+    }
+}
+
+// 28-plan.md S1 (-ucl_workers): the join of the UpdateCL dispatcher phase. The own-only loop of WaitGameThread: the
+// calling thread's own queue, then pieces of the awaited task (IsPieceOf) taken from the other queues - the tiles are
+// children of the root task pushed on this thread, so every piece of it is this phase's own work. There is no fallback
+// steal of another task: nothing foreign (the render's PreRender, a job of another thread) runs here, in the middle of
+// the UpdateCL phase (S5 fixes, after the review). The tiles that are still in the own queue when this loop runs are
+// executed here, on main, inside the same join - the phase is therefore partly main's work too (see objects/update/
+// ucl_phase). No game-thread wait metrics: the caller (CObjectList) times the whole submit + join itself.
+void TaskManager::WaitOwnQueue(const Task& task) const
+{
+    ucl_worker_wait_guard("WaitOwnQueue");
+    const bool short_spin = ShortSpin();
+    bool idle = false;
+    u32 misses = 0;
+
+    while (!task.IsFinished())
+    {
+        Task* t = s_tl_worker.pop();
+        if (!t)
+        {
+            for (TaskWorker* other : workers)
+            {
+                if (other == &s_tl_worker)
+                    continue;
+                t = other->steal_piece_of(&task);
+                if (t)
+                    break;
+            }
+        }
+        if (t)
+        {
+            ExecuteTask(*t);
+            misses = 0;
+            idle = false;
+            continue;
+        }
+        // Nothing free: the pieces of the task are executing on the workers (or just being handed over), and the
+        // workers take the own queue too. Wake a sleeping worker once at the start of an idle stretch, then wait
+        if (!idle)
+        {
+            idle = true;
+            newWorkArrived.Set();
+        }
+        if (short_spin)
+            ShortSpinStep(misses++, [&task] { return task.IsFinished(); });
+        else
+            std::this_thread::yield(); // the long spin class: no own work to run, let a worker have the core
     }
 }
 

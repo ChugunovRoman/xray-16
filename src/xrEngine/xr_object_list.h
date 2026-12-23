@@ -145,7 +145,10 @@ private:
     friend struct world_commands::StalkerUpdateJob;
     static void submit_snapshot_jobs(u32 count, void (*compute)(u32, u32));
     void SingleUpdate(IGameObject* O);
-    void dispatch_singleupdate_workload(IGameObject** b, IGameObject** e);
+    // 28-plan.md S1 (-ucl_workers 1): kind is the per-position UclKind of the frame (nullptr: the serial path, bit for
+    // bit the old one). S5: child_kind marks the positions whose own object is a child of a worker root and runs its own
+    // UpdateCL on a worker in the phase (nullptr with no worker path); the tile clears the flag when its gate says no.
+    void dispatch_singleupdate_workload(IGameObject** b, IGameObject** e, const u8* kind, u8* child_kind);
 
 public:
     void Update(bool bForce);

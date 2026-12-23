@@ -1076,6 +1076,12 @@ void CPHMovementControl::SetPosition(const Fvector& P)
 #endif
     vPosition.set(P);
     VERIFY(m_character);
+    if (ucl_worker_active())
+    {
+        // 28-plan.md S4: the ODE body of the character stays the owner's; the drain moves it in the object's position order
+        ucl_worker_event(ucl_event_set_position, P.x, P.y, P.z);
+        return;
+    }
     m_character->SetPosition(vPosition);
 }
 bool CPHMovementControl::TryPosition(Fvector& pos)
@@ -1760,6 +1766,12 @@ void CPHMovementControl::DisableCharacter()
     // ODE read a null geom (crash 2026-10-20, plans/optimization_mt/50u-disable-destroyed-character.md)
     if (!CharacterExist())
         return;
+    if (ucl_worker_active())
+    {
+        // 28-plan.md S4: the character leaves the physics active set on the owner, in the drain (same frame, same order)
+        ucl_worker_event(ucl_event_disable_character);
+        return;
+    }
     m_character->Disable();
 }
 
@@ -1799,7 +1811,14 @@ void CPHMovementControl::CollisionEnable(BOOL enable)
 void CPHMovementControl::SetCharacterVelocity(const Fvector& v)
 {
     if (m_character)
+    {
+        if (ucl_worker_active())
+        {
+            ucl_worker_event(ucl_event_character_velocity, v.x, v.y, v.z);
+            return;
+        }
         m_character->SetVelocity(v);
+    }
 }
 
 void CPHMovementControl::SetPhysicsRefObject(CPhysicsShellHolder* ref_object)

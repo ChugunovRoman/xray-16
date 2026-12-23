@@ -10,6 +10,7 @@
 #include "IRenderable.h"
 #include "ICollidable.h"
 #include "EngineAPI.h"
+#include "xrCore/_random.h"
 
 #include "xrGame/game_object_space.h"
 #include "xrServerEntities/alife_space.h"
@@ -63,6 +64,62 @@ class CCameraBase; //--#SM+#--
 
 template <typename TResult>
 class CScriptCallbackEx;
+// 28-plan.md S4 (-ucl_workers 1): the worker scope of the UpdateCL dispatcher. A task worker that runs the whole UpdateCL
+// of an object in place (the LOD tier "full", see CAI_Stalker::UclWorkerClassify) sets a thread-local scope for that
+// object. The effects that must stay on the owner - main's seqParallel list, sounds, the spatial DB / AI locations and the
+// physics body moves - are recorded as POD events in the scope and applied by the owner in the drain, at the object's
+// position in the workload (the order of the serial walk). With no scope (main, -ucl_workers 0) every helper is the old
+// call, bit for bit.
+enum EUclWorkerEvent : u8
+{
+    ucl_event_object_handler = 0, // Device.seqParallel: CAI_Stalker::update_object_handler
+    ucl_event_sound_player = 1, // Device.seqParallel: CCustomMonster::update_sound_player
+    ucl_event_danger_sound = 2, // CAI_Stalker::sound().play(eStalkerSoundRunningInDanger)
+    ucl_event_spatial_move = 3, // CGameObject::spatial_move()
+    ucl_event_set_position = 4, // CPHMovementControl::SetPosition, payload x/y/z
+    ucl_event_disable_character = 5, // CPHMovementControl::DisableCharacter
+    ucl_event_character_velocity = 6, // CPHMovementControl::SetCharacterVelocity (SetVelocity goes through it), x/y/z
+    ucl_event_step = 7, // CStepManager::update: the step effects of the owner, payload x = leg mask, y = hud view
+    ucl_event_count
+};
+
+// Per workload position, one slot set for the root object and one for its child. The most events one object emits in
+// its UpdateCL: object_handler 1, danger_sound 1, sound_player 1, spatial_move 1, step 1, and - per frame - set_position
+// 1, disable_character 1, character_velocity 2 (move_along_path_body: SetCharacterVelocity and the zero velocity of the
+// reached destination) = 9. The 16 slots leave room; an overflow is an error and is reported (see ucl_worker_event).
+constexpr u32 ucl_worker_event_slots = 16;
+
+struct UclWorkerEvent
+{
+    u8 kind;
+    u8 pad[3];
+    float x, y, z, f;
+};
+
+struct UclWorkerScope
+{
+    UclWorkerEvent* events;
+    u32 count;
+    u32 max_count;
+    u32 frame;
+    u16 id;
+    u16 overflow;
+    CRandom rng; // the object's own generator for the frame (stalker animation arrays): never the shared ::Random
+};
+
+ENGINE_API UclWorkerScope* ucl_worker_scope(); // the scope of this thread, nullptr on main / outside the phase
+// Records an event for the owner (true), or false when there is no scope / the slots are full (counted in overflow;
+// the dispatcher reports it on main after the join and -ucl_workers_verify counts it as an error).
+ENGINE_API bool ucl_worker_event(u8 kind, float x = 0.f, float y = 0.f, float z = 0.f, float f = 0.f);
+// The generator of the calling thread: the scope's own one on a worker, the shared ::Random on main.
+ENGINE_API CRandom& ucl_worker_random();
+// 28-plan.md S5 fixes: the safety net of the worker movement gate fired - the frame that the gate (ucl_worker_frame_safe)
+// predicted as the kinematic one came to the serial decision with the opposite answer, so the kinematic branch was taken
+// instead of ODE / the nearest query. A running count (the dispatcher reports it on main, verify prints it); never
+// called on the normal path. The idle and the moving branch share the one count.
+ENGINE_API void ucl_worker_note_kick();
+inline bool ucl_worker_active() { return ucl_worker_scope() != nullptr; }
+
 
 class IGameObject;
 
@@ -300,6 +357,15 @@ public:
     virtual void PreUpdateCL() = 0;
     virtual void UpdateCL() = 0; // Called each frame, so no need for dt
     virtual void PostUpdateCL(bool bUpdateCL_disabled) = 0; //--#SM+#-- Вызывается всегда, в отличии от UpdateCL [called always for object regardless of it being active\sleep]
+    // 28-plan.md S4 (-ucl_workers 1): the UpdateCL worker contract of IGameObject (default: the object stays the owner).
+    // UclWorkerClassify is the read-only gate, called in the parallel PreUpdateCL pass before any UpdateCL of the frame;
+    // UclWorkerUpdate runs the whole UpdateCL in place on a task worker (the scope is set) and returns false if the gate
+    // of the tile disagrees before any write (the drain then runs the serial path). UclWorkerCheckState is the verify
+    // post-check of the object's fields in the drain.
+    virtual bool UclWorkerClassify() { return false; }
+    virtual bool UclWorkerUpdate() { return false; }
+    virtual void UclWorkerApplyEvent(const UclWorkerEvent&) {}
+    virtual bool UclWorkerCheckState() { return true; }
     // Position stack
     virtual u32 ps_Size() const = 0;
     virtual GameObjectSavedPosition ps_Element(u32 id) const = 0;

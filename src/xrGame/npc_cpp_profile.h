@@ -179,7 +179,7 @@ enum class ENpcCppProfileStage : u32
     // Weapon UpdateCL of NPC weapons: the one in the hands and the hidden ones in the slots
     WeaponUclNpcActive,
     WeaponUclNpcHidden,
-    // Stage 2b: of those hidden ones, the UpdateCL calls skipped (CWeapon::TrySkipHiddenUpdateCL)
+    // Stage 2b: of those hidden ones, the UpdateCL calls skipped (CWeapon::NpcSkipReasons, reason skip_hidden)
     WeaponUclNpcHiddenSkipped,
     // Stage 4 (move_along_path, npc_perf_move_try_skip_*): TryPosition calls skipped by the near K (on screen,
     // close to the camera) and by the far K (off screen / far); checks the "never skip" rules took from the skip

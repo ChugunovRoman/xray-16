@@ -101,6 +101,19 @@ public:
 
 public:
     void Wait(const Task& task, bool updateSystemEvents = false) const;
+
+    // 28-plan.md S1 (xrEngine/xr_object_list.cpp, -ucl_workers): join a task the calling thread submitted itself: the
+    // calling thread's own queue and pieces of `task` taken from the other queues (IsPieceOf) - the tiles of the phase
+    // are children of the root task pushed here, so no other thread's work is ever executed on main (S5 fixes: the
+    // fallback steal of WaitGameThread is gone). The own queue is executed on main, in this loop. Keeps no game-thread
+    // wait metrics: the caller times the join itself.
+    void WaitOwnQueue(const Task& task) const;
+    // 28-plan.md final fix (S5): the thread is inside the worker half of UpdateCL (-ucl_workers 1, the xrEngine
+    // UclWorkerHalfGuard). A Wait / WaitOwnQueue from that half is forbidden: the own queue would run the other tiles of
+    // the phase reentrantly on main, a worker would steal foreign work. Enter/Leave are the RAII pair the guard uses;
+    // Wait/WaitOwnQueue check the mark, fail loudly (R_ASSERT) and log once, the Release call still proceeds.
+    static void EnterUclWorkerHalf() noexcept;
+    static void LeaveUclWorkerHalf() noexcept;
     bool ExecuteOneTask() const;
 
     // plans/optimization_mt/50g-stage3-threads-power.md, R11: the waits use the bounded spin - the Short spin class

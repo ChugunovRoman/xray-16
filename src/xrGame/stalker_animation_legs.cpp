@@ -70,7 +70,7 @@ bool CStalkerAnimationManager::need_look_back() const
     if ((m_change_direction_time + need_look_back_time_delay) > Device.dwTimeGlobal)
         return (false);
 
-    m_looking_back = ::Random.randI(2) + 1;
+    m_looking_back = ucl_worker_random().randI(2) + 1;
     return (true);
 }
 
@@ -220,7 +220,7 @@ MotionID CStalkerAnimationManager::legs_no_move_animation()
     {
         m_no_move_actual = true;
         if (m_crouch_state_config == -1)
-            m_crouch_state = ::Random.randI(2);
+            m_crouch_state = ucl_worker_random().randI(2);
         else
             m_crouch_state = m_crouch_state_config;
     }

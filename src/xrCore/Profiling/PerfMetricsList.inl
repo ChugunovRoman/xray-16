@@ -860,6 +860,10 @@ PERF_TIMER(lvl_frame_hud, "frame/level/hud")                   // IGame_Level::O
 PERF_TIMER(ol_upd_prepare, "objects/update/prepare")           // merge crows, copy the workload, reset crow flags (calls = 3)
 PERF_TIMER(ol_upd_pre, "objects/update/pre")                   // PreUpdateCL of the workload
 PERF_TIMER(ol_upd_single, "objects/update/single")             // SingleUpdate of the workload = all UpdateCL (sum of ucl/*)
+// 28-plan.md S1, only with -ucl_workers 1 (the UpdateCL dispatcher phase, xrEngine/xr_object_list.cpp): submit + own-only
+// join of the tile tasks, and the drain that runs the tiles in place of the plain walk (both include the objects' work)
+PERF_TIMER(ol_ucl_phase, "objects/update/ucl_phase")
+PERF_TIMER(ol_ucl_drain, "objects/update/ucl_drain")
 PERF_TIMER(ol_upd_post, "objects/update/post")                 // PostUpdateCL of active and sleeping objects (calls = 2)
 // UpdateCL of the actor's own items (the weapon in hands, detector, hidden slots...), not counted in ucl/weapon, ucl/item...
 PERF_TIMER(ucl_actor_item, "ucl/actor_item")
@@ -1660,9 +1664,9 @@ PERF_TIMER(stk_ucl_lod_skip_path, "stalker/ucl/lod_skip_path")
 PERF_TIMER(stk_ucl_dead, "stalker/ucl/dead")
 PERF_TIMER(stk_ucl_danger_sound, "stalker/ucl/danger_sound")
 PERF_TIMER(stk_ucl_shot_effector, "stalker/ucl/shot_effector")
-// The rest of ucl/weapon (declared for the weapon files, K5): skip_check = TrySkipHiddenUpdateCL() ||
-// TrySkipOwnerLodUpdateCL() at the top of CWeapon / CWeaponMagazined::UpdateCL (the check and the work of a skipped
-// frame), skipped = the UpdateCL calls it ended.
+// The rest of ucl/weapon (declared for the weapon files, K5): skip_check = TrySkipNpcUpdateCL() at the top of
+// CWeapon / CWeaponMagazined::UpdateCL (the check and the work of a skipped frame), skipped = the UpdateCL calls it
+// ended.
 PERF_TIMER(wpn_ucl_skip_check, "weapon/ucl/skip_check")
 PERF_COUNTER(wpn_ucl_skipped, "weapon/ucl/skipped")
 // CObjectList::SingleUpdate (inside objects/update/single): classify = choosing the ucl/* bucket (the cast chain, only
@@ -2701,3 +2705,11 @@ PERF_COUNTER(stk_first_samples, "stalker/first/samples")
 PERF_COUNTER(stk_first_pending, "stalker/first/pending")
 PERF_GAUGE(stk_first_oldest_ms, "stalker/first/oldest_ms")
 PERF_COUNTER(stk_first_after_update, "stalker/first/awaiting_decision")
+
+// 28-s6d-measure Part 3a: the physics "hole" (time outside PERF_SCOPE(ph_step_wall)), by wall ticks.
+PERF_TIMER(ph_wake_latency, "physics/wake_latency")
+PERF_TIMER(ph_step_lead, "physics/step_lead")
+PERF_TIMER(ph_step_tail, "physics/step_tail")
+PERF_TIMER(ph_kick_to_done, "physics/kick_to_done")
+PERF_TIMER(ph_done_to_main, "physics/done_to_main")
+PERF_TIMER(ph_hole, "physics/hole")

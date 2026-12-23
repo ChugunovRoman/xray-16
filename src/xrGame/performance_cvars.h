@@ -136,7 +136,7 @@ extern int npc_perf_ik_offscreen_interval_ms;
     sounds), up to npc_perf_ucl_lod_max_delta_ms. Never skipped: fight (enemy, recent hit, weapon firing), jump /
     lost control / impulse, the current (view) entity, a second viewport, the first frames after the spawn,
     animation-driven movement, active bone particles, the dead. The weapon in the hands skips with its owner when
-    idle (CWeapon::TrySkipOwnerLodUpdateCL). */
+    idle (CWeapon::TrySkipNpcUpdateCL, its skip_owner_lod reason). */
 /** Distance to the camera in m beyond which the UpdateCL LOD runs a stalker every 2nd frame (5..500, default 30).
     A zoomed camera (smaller FOV) shrinks the distance accordingly. */
 extern int npc_perf_ucl_lod_dist;

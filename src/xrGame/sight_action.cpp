@@ -259,7 +259,7 @@ void CSightAction::execute_cover_look_over()
             m_start_state_time = Device.dwTimeGlobal;
             m_stop_state_time = 3500;
             m_internal_state = 1;
-            object().movement().m_head.target.yaw = m_cover_yaw + ::Random.randF(-PI_DIV_8, PI_DIV_8);
+            object().movement().m_head.target.yaw = m_cover_yaw + ucl_worker_random().randF(-PI_DIV_8, PI_DIV_8);
         }
         break;
     }

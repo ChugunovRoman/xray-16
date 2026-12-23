@@ -662,6 +662,10 @@ void CPHWorld::PhysicsWorkerLoop()
     for (;;)
     {
         m_physics_wake.Wait();
+#if XR_PERF_METRICS
+        if (m_phys_kick_ticks)
+            m_phys_wake_ticks = xray::perf::Ticks(); // 28-s6d-measure Part 3a: wake latency
+#endif
         if (m_physics_thread_exit.load(std::memory_order_acquire))
         {
             // B8: like the Game thread (EngineThreading.cpp, GameLogicThreadLoop) - run what is still queued here
@@ -688,6 +692,10 @@ void CPHWorld::PhysicsWorkerLoop()
             s_tl_physics_task_worker = true;
         }
         {
+#if XR_PERF_METRICS
+            if (m_phys_kick_ticks)
+                m_phys_enter_ticks = xray::perf::Ticks(); // 28-s6d-measure Part 3a: step_lead end
+#endif
             PERF_SCOPE(ph_step_wall);
 #if PH_COLLIDE_PROFILING
             if (ph_collide_profile::mode())
@@ -705,6 +713,13 @@ void CPHWorld::PhysicsWorkerLoop()
             }
 #endif
         }
+#if XR_PERF_METRICS
+        if (m_phys_kick_ticks)
+        {
+            m_phys_exit_ticks = xray::perf::Ticks(); // 28-s6d-measure Part 3a: out of step_wall
+            m_phys_done_ticks = xray::perf::Ticks(); // before m_physics_done.Set
+        }
+#endif
         m_physics_done.Set();
     }
 }
@@ -748,6 +763,10 @@ void CPHWorld::KickPhysicsOverlap()
         sample.kick = xray::perf::Ticks();
     }
 #endif
+#if XR_PERF_METRICS
+    // 28-s6d-measure Part 3a: the kick stamp goes right before the wake; the physics thread fills the rest.
+    m_phys_kick_ticks = xray::perf::g_perf_metrics_active ? xray::perf::Ticks() : 0;
+#endif
     m_physics_wake.Set();
 }
 
@@ -761,6 +780,37 @@ void CPHWorld::WaitPhysicsStep()
     const u64 waitStart = ph_collide_profile::mode() ? xray::perf::Ticks() : 0;
 #endif
     m_physics_done.Wait();
+#if XR_PERF_METRICS
+    // 28-s6d-measure Part 3a: the "hole" decomposition, read on main after the step is complete.
+    if (xray::perf::g_perf_metrics_active && m_phys_kick_ticks && m_phys_done_ticks)
+    {
+        using namespace xray::perf;
+        // S6-D final fix: kick is stamped on main, wake/enter/exit/done on the physics thread, so the differences
+        // assume an invariant (synchronised) TSC. On an unsynchronised TSC (part of the VMs and old CPUs) a stamp of
+        // the other core can be far ahead: a negative or absurdly large delta is clamped to 0 instead of wrapping to
+        // ~2^64 and poisoning the six metrics for the rest of the session.
+        constexpr u64 kMaxDelta = u64(1) << 62;
+        const auto diff = [kMaxDelta](u64 lo, u64 hi) -> u64
+        {
+            return hi >= lo && hi - lo < kMaxDelta ? hi - lo : 0;
+        };
+        const u64 now = Ticks();
+        const u64 kick = m_phys_kick_ticks;
+        const u64 wake = m_phys_wake_ticks;
+        const u64 enter = m_phys_enter_ticks;
+        const u64 exit = m_phys_exit_ticks;
+        const u64 done = m_phys_done_ticks;
+        const u64 kick_to_done = diff(kick, done);
+        const u64 step = diff(enter, exit);
+        AddTimeSlow(Metric::ph_wake_latency, diff(kick, wake));
+        AddTimeSlow(Metric::ph_step_lead, diff(wake, enter));
+        AddTimeSlow(Metric::ph_step_tail, diff(exit, done));
+        AddTimeSlow(Metric::ph_kick_to_done, kick_to_done);
+        AddTimeSlow(Metric::ph_done_to_main, diff(done, now));
+        AddTimeSlow(Metric::ph_hole, kick_to_done > step ? kick_to_done - step : 0);
+    }
+    m_phys_kick_ticks = 0;
+#endif
 #if PH_COLLIDE_PROFILING
     if (waitStart)
     {

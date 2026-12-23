@@ -30,6 +30,7 @@
 #include "xrPhysics/IElevatorState.h"
 
 #include "xrEngine/profiler.h"
+#include "xrEngine/xr_object.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
 
 #include <atomic>
@@ -674,7 +675,8 @@ void CMovementManager::ground_diag(CPHMovementControl* movement_control, const F
             updates = 0;
     }
 
-    if (height > ground_high)
+    // 28-plan.md S4: the lift diagnostics below query the spatial DB (GetNearest); a worker UpdateCL skips them
+    if (height > ground_high && !ucl_worker_active())
     {
         PERF_INC(ai_npc_ground_high);
 #if XR_PERF_METRICS
@@ -1885,7 +1887,19 @@ void CMovementManager::move_along_path_body(
             // Only for an existing character: a destroyed one (a wounded stalker) still reads as enabled through
             // bNonInteractiveMode / bExernalImpulse - it takes the vanilla Calculate(), which handles that itself
             // (plans/optimization_mt/50u-disable-destroyed-character.md).
-            if (movement_control->CharacterExist() && should_force_far_kinematic(movement_control, dest_position))
+            bool force_kinematic =
+                movement_control->CharacterExist() && should_force_far_kinematic(movement_control, dest_position);
+            if (ucl_worker_active() && !force_kinematic)
+            {
+                // 28-plan.md S5 fixes (-ucl_workers 1): the safety net. ucl_worker_frame_safe() let this object on a
+                // worker as the kinematic frame, but the serial decision here says otherwise (the character was woken
+                // by a contact or an impulse after the gate, or the render stamp of the unseen rule flipped between
+                // the parallel PreUpdateCL pass and the tile). ODE (Calculate) must not run on a worker: take the
+                // kinematic branch and count it, verify reports the count
+                ucl_worker_note_kick();
+                force_kinematic = true;
+            }
+            if (force_kinematic)
             {
                 movement_control->DisableCharacter();
                 count_forced_kinematic();
@@ -2029,7 +2043,18 @@ void CMovementManager::move_along_path_body(
     // Физика устанавливает новую позицию
     // получить физ. объекты в радиусе
     m_nearest_objects.clear();
-    const bool forced_kinematic = should_force_far_kinematic(movement_control, dest_position);
+    const bool forced_serial = should_force_far_kinematic(movement_control, dest_position);
+    bool forced_kinematic = forced_serial;
+    if (ucl_worker_active() && !forced_kinematic)
+    {
+        // 28-plan.md S5 fixes (-ucl_workers 1): the safety net of the worker movement gate. The gate
+        // (ucl_worker_frame_safe) let this object on a worker as the kinematic frame, but the serial decision at the
+        // moved destination says otherwise (the character was woken by a contact or an impulse after the gate, the
+        // render stamp of the unseen rule flipped, the frame outran the margin). The nearest query and TryPosition
+        // are main's: take the kinematic branch and count it, verify reports the count
+        ucl_worker_note_kick();
+        forced_kinematic = true;
+    }
     if (!forced_kinematic)
     {
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementNearestQuery);
@@ -2221,4 +2246,71 @@ void CMovementManager::move_along_path_body(
         }
     }
     STOP_PROFILE
+}
+
+// 28-plan.md S4 (-ucl_workers 1): the read-only gate of the UpdateCL worker path. Every branch that would touch ODE
+// (Calculate, TryPosition), the spatial DB (GetNearest) or game events (Hit) is refused: the object stays the owner's.
+bool CMovementManager::ucl_worker_frame_safe()
+{
+    if (npc_motion::active || npc_motion::positionEnabled())
+        return false;
+    // update_path() runs unless the path is verified / completed. An idle stalker without a path (ePathTypeNoPath) sits
+    // in ePathStateDummy: its update_path() only resets its own path managers and returns (no search, no builder).
+    const bool no_path_build = m_path_state == ePathStatePathVerification || m_path_state == ePathStatePathCompleted ||
+        (m_path_state == ePathStateDummy && m_path_type == MovementManager::ePathTypeNoPath);
+    if (enabled() && !no_path_build)
+        return false; // update_path() would run: path builders, level graph searches, seqParallel
+    CPHMovementControl* const movement_control = object().character_physics_support()->movement();
+    if (!movement_control || !movement_control->CharacterExist())
+        return false;
+    if (!fsimilar(0.f, movement_control->gcontact_HealthLost))
+        return false; // apply_collision_hit() would call Hit() on the worker
+    const bool forced = ucl_worker_forced_kinematic(object().Position(), Level().CurrentEntity());
+    if (!move_along_path())
+    {
+        // the idle branch: with an enabled character and without the far/unseen rule move_along_path_body runs Calculate()
+        return !movement_control->IsCharacterEnabled() || forced;
+    }
+    // the moving branch: only the kinematic one (should_force_far_kinematic() true): no nearest query, no TryPosition
+    return forced;
+}
+
+bool CMovementManager::ucl_worker_forced_kinematic(const Fvector& position, const IGameObject* current_entity) const
+{
+    const CActor* const actor = smart_cast<const CActor*>(current_entity);
+    if (!actor)
+        return false;
+    // 28-plan.md S5 fixes: the gate must be conservative against the serial decision at the destination, not at the
+    // object's current position. move_along_path_body() calls should_force_far_kinematic() with the destination that
+    // path_position() has already moved along the path by up to old_desirable_speed() * time_delta - on a long frame
+    // that is metres, not the fixed 3 m of the first version. The margin is therefore the whole step of this frame plus
+    // the old 3 m; the delta is the one the body will use (client_update_fdelta(); Device.fTimeDelta as well in case
+    // the frame is longer than the clamp). The other inputs of should_force_far_kinematic() - the latches, the safety
+    // exclusions, the render stamp of the unseen rule - cannot be predicted here; the body has a safety net for them
+    // (ucl_worker_note_kick), which verify reports.
+    const float step = old_desirable_speed() * _max(Device.fTimeDelta, object().client_update_fdelta());
+    const float margin = 3.f + _max(0.f, step);
+    const float dist_sq = position.distance_to_sqr(actor->Position());
+    if (ph_npc_kinematic_far_dist > 0.f)
+    {
+        const float engage = ph_npc_kinematic_far_dist;
+        const float release = _max(0.f, engage - ph_npc_kinematic_far_hyst);
+        const float threshold = (m_kinematic_far_forced ? release : engage) + margin;
+        if (dist_sq > threshold * threshold)
+            return true;
+    }
+    const float engage = ph_npc_kinematic_unseen_dist;
+    if (engage > 0.f)
+    {
+        const float release = _max(0.f, engage - 5.f);
+        const float threshold = (m_kinematic_unseen_band ? release : engage) + margin;
+        if (dist_sq > threshold * threshold && !Device.m_SecondViewport.IsSVPActive() &&
+            !object().rendered_in_main_pass(10))
+        {
+            const CEntityAlive* const enemy = object().memory().enemy().selected();
+            if (!enemy || static_cast<const IGameObject*>(enemy) != actor)
+                return true;
+        }
+    }
+    return false;
 }

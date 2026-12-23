@@ -333,15 +333,18 @@ public:
     // For an override of UpdateCL that has nothing to do this frame and returns without calling the inherited one:
     // what CGameObject::UpdateCL would still have done for a child object - stay in the update list by the crow
     // rules (by the position of the root: the own XFORM of a skipped child is not refreshed). A child only
-    // (H_Parent() != nullptr): a root object also needs its spatial and physics part
-    void UpdateCLSkippedChild();
+    // (H_Parent() != nullptr): a root object also needs its spatial and physics part.
+    // A1 of plans/world_simulation/28-s6c-weapon-fast.md: the root is given by the caller (it already has the parent,
+    // H_Root() of the child is a walk up the parents more) - root != nullptr, its Position() is what the rules use
+    void UpdateCLSkippedChild(IGameObject* root);
     // The same for a root object (no parent) whose UpdateCL is skipped by the update-rate LOD (CAI_Stalker,
     // stage 3 of plans/optimization_arch/NPC_UPDATECL_WORKERS_2026-10-08.md): what CGameObject::UpdateCL would still
     // have done - the spatial DB, the crow rules (by the own position), the obstacle on a moved XFORM - and the mark
     // ucl_lod_skipped_this_frame() for the children, updated right after their root (CObjectList::SingleUpdate)
     void UpdateCLSkippedRoot();
     // UpdateCLSkippedRoot() ran this frame: the UpdateCL of this root object was skipped by the LOD. A child (the
-    // weapon in the hands) may then skip its own one if it has nothing to do (CWeapon::TrySkipOwnerLodUpdateCL)
+    // weapon in the hands) may then skip its own one if it has nothing to do (CWeapon::TrySkipNpcUpdateCL, the
+    // skip_owner_lod reason of CWeapon::NpcSkipReasons)
     bool ucl_lod_skipped_this_frame() const;
     // UpdateCLSkippedRoot() ran in the previous frame: this full UpdateCL ends a run of LOD skips, its time delta
     // covers several frames (CCustomMonster::UpdateCL lifts its 100 ms clamp for it)

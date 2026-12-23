@@ -37,6 +37,9 @@ public:
     void on_animation_start(MotionID motion_id, CBlend* blend);
     // call on updateCL
     void update(bool b_hud_view);
+    // 28-plan.md S5 fixes (-ucl_workers 1): the owner's half of the step effects of a worker UpdateCL, applied in the
+    // drain at the object's position (ucl_event_step). legs_mask: the legs whose step time came in that frame.
+    void apply_worker_step(u32 legs_mask, bool b_hud_view);
 
     // process event
     virtual void event_on_step() {}

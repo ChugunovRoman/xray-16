@@ -171,6 +171,14 @@ void CStepManager::update(bool b_hud_view)
 
     float dist_sqr = m_object->Position().distance_to_sqr(Device.vCameraPosition);
     bool b_play = dist_sqr < 400.0f; // 20m
+    // 28-plan.md S5 fixes (-ucl_workers 1): the step effects are the owner's. The material pick under the foot is a
+    // physics ray (ODE), the step sound and the collision particles go to the main-only sound and particle queues and
+    // event_on_step() is the object's own event. A worker UpdateCL keeps only the bookkeeping (the leg timers, the
+    // cycle, the handled marks) and hands the mask of the legs whose step came to the owner as one event: the owner
+    // plays them in the drain at this object's position in the workload order (CStepManager::apply_worker_step), the
+    // same place and order as the serial walk. With no scope (main, -ucl_workers 0) the loop below is the old one.
+    const bool worker = ucl_worker_active();
+    u32 worker_legs = 0;
 
     // получить параметры шага
     SStepParam& step = m_step_info.params;
@@ -194,54 +202,64 @@ void CStepManager::update(bool b_hud_view)
             u32(1000 * (cycle_anim_time * (m_step_info.cur_cycle - 1) + cycle_anim_time * step.step[i].time));
         if (offset_time <= cur_time)
         {
-            // Beyond 20 m (b_play false) the step plays neither its sound nor its particles, the only users of the
-            // material pair; event_on_step (the earthquake of the pseudogiant) does not read it. The pick is a ray
-            // under the foot (os_RayPick), skipped there
-            if (b_play && !material_picked)
+            if (worker)
             {
-                NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StepMaterialPick);
-                mtl_pair = m_object->material().get_current_pair();
-
-                material_picked = true;
+                // the owner plays the step effects (inside 20 m, as here); the leg is marked handled below
+                if (b_play)
+                    worker_legs |= 1u << i;
             }
-
-            if (b_play && !mtl_pair)
-                break;
-
-            // Играть звук
-            if (b_play && is_on_ground())
+            else
             {
-                NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StepSound);
-                m_step_sound.play_next(mtl_pair, m_object, m_step_info.params.step[i].power, b_hud_view);
-            }
+                // Beyond 20 m (b_play false) the step plays neither its sound nor its particles, the only users of the
+                // material pair; event_on_step (the earthquake of the pseudogiant) does not read it. The pick is a ray
+                // under the foot (os_RayPick), skipped there
+                if (b_play && !material_picked)
+                {
+                    NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StepMaterialPick);
+                    mtl_pair = m_object->material().get_current_pair();
 
-            // Играть партиклы
-            if (b_play && !mtl_pair->CollideParticles.empty())
-            {
-                NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StepParticles);
-                LPCSTR ps_name = mtl_pair->CollideParticles[::Random.randI(0, mtl_pair->CollideParticles.size())].c_str();
+                    material_picked = true;
+                }
 
-                //отыграть партиклы столкновения материалов
-                CParticlesObject* ps = CParticlesObject::Create(ps_name, TRUE);
+                if (b_play && !mtl_pair)
+                    break;
 
-                // вычислить позицию и направленность партикла
-                Fmatrix pos;
+                // Играть звук
+                if (b_play && is_on_ground())
+                {
+                    NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StepSound);
+                    m_step_sound.play_next(mtl_pair, m_object, m_step_info.params.step[i].power, b_hud_view);
+                }
 
-                // установить направление
-                pos.k.set(Fvector().set(0.0f, 1.0f, 0.0f));
-                Fvector::generate_orthonormal_basis(pos.k, pos.j, pos.i);
+                // Играть партиклы
+                if (b_play && !mtl_pair->CollideParticles.empty())
+                {
+                    NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StepParticles);
+                    LPCSTR ps_name =
+                        mtl_pair->CollideParticles[ucl_worker_random().randI(0, mtl_pair->CollideParticles.size())].c_str();
 
-                // установить позицию
-                pos.c.set(get_foot_position(ELegType(i)));
+                    //отыграть партиклы столкновения материалов
+                    CParticlesObject* ps = CParticlesObject::Create(ps_name, TRUE);
 
-                ps->UpdateParent(pos, Fvector().set(0.f, 0.f, 0.f));
-                GamePersistent().ps_needtoplay.push_back(ps);
-            }
+                    // вычислить позицию и направленность партикла
+                    Fmatrix pos;
 
-            // Play Camera FXs
-            {
-                NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StepEvent);
-                event_on_step();
+                    // установить направление
+                    pos.k.set(Fvector().set(0.0f, 1.0f, 0.0f));
+                    Fvector::generate_orthonormal_basis(pos.k, pos.j, pos.i);
+
+                    // установить позицию
+                    pos.c.set(get_foot_position(ELegType(i)));
+
+                    ps->UpdateParent(pos, Fvector().set(0.f, 0.f, 0.f));
+                    GamePersistent().ps_needtoplay.push_back(ps);
+                }
+
+                // Play Camera FXs
+                {
+                    NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StepEvent);
+                    event_on_step();
+                }
             }
 
             // обновить поле handle
@@ -249,6 +267,9 @@ void CStepManager::update(bool b_hud_view)
             m_step_info.activity[i].cycle = m_step_info.cur_cycle;
         }
     }
+
+    if (worker && worker_legs)
+        ucl_worker_event(ucl_event_step, float(worker_legs), b_hud_view ? 1.f : 0.f);
 
     // определить текущий цикл
     if (m_step_info.cur_cycle < step.cycles)
@@ -268,6 +289,51 @@ void CStepManager::update(bool b_hud_view)
         }
     }
     STOP_PROFILE
+}
+
+void CStepManager::apply_worker_step(u32 legs_mask, bool b_hud_view)
+{
+    // 28-plan.md S5 fixes (-ucl_workers 1): the owner's half of ucl_event_step, in the drain at the object's position -
+    // the effects the serial branch of update() does (the material pair under the foot via the physics ray, the step
+    // sound, the collision particles, event_on_step()) for the legs whose step came in that frame. These are the same
+    // conditions the worker saw (disable / blend / the 20 m rule of the camera), so an object that left the rule
+    // between the phase and the drain plays nothing, as the serial path would not have
+    if (!legs_mask || m_step_info.disable || !m_blend)
+        return;
+    if (!(m_object->Position().distance_to_sqr(Device.vCameraPosition) < 400.0f))
+        return;
+    SGameMtlPair* mtl_pair = m_object->material().get_current_pair();
+    if (!mtl_pair)
+    {
+        // the serial branch breaks out of the leg loop on an empty pair, leaving the legs unhandled: they are tried
+        // again next frame
+        for (u32 i = 0; i < m_legs_count; i++)
+        {
+            if (legs_mask & (1u << i))
+                m_step_info.activity[i].handled = false;
+        }
+        return;
+    }
+    SStepParam& step = m_step_info.params;
+    for (u32 i = 0; i < m_legs_count; i++)
+    {
+        if (!(legs_mask & (1u << i)))
+            continue;
+        if (is_on_ground())
+            m_step_sound.play_next(mtl_pair, m_object, step.step[i].power, b_hud_view);
+        if (!mtl_pair->CollideParticles.empty())
+        {
+            LPCSTR ps_name = mtl_pair->CollideParticles[ucl_worker_random().randI(0, mtl_pair->CollideParticles.size())].c_str();
+            CParticlesObject* ps = CParticlesObject::Create(ps_name, TRUE);
+            Fmatrix pos;
+            pos.k.set(Fvector().set(0.0f, 1.0f, 0.0f));
+            Fvector::generate_orthonormal_basis(pos.k, pos.j, pos.i);
+            pos.c.set(get_foot_position(ELegType(i)));
+            ps->UpdateParent(pos, Fvector().set(0.f, 0.f, 0.f));
+            GamePersistent().ps_needtoplay.push_back(ps);
+        }
+        event_on_step();
+    }
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -341,12 +407,12 @@ void CStepManager::material_sound::play_next(
 
     if (last_mtl_pair != mtl_pair || m_last_step_sound_played == u8(-1))
     {
-        m_last_step_sound_played = u8(Random.randI(mtl_pair->StepSounds.size()));
+        m_last_step_sound_played = u8(ucl_worker_random().randI(mtl_pair->StepSounds.size()));
         last_mtl_pair = mtl_pair;
     }
     else
     {
-        u8 new_played = u8((m_last_step_sound_played + 1 + Random.randI(mtl_pair->StepSounds.size() - 1)) %
+        u8 new_played = u8((m_last_step_sound_played + 1 + ucl_worker_random().randI(mtl_pair->StepSounds.size() - 1)) %
             mtl_pair->StepSounds.size());
 
         m_last_step_sound_played = new_played;

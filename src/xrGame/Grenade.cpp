@@ -298,6 +298,69 @@ void CGrenade::UpdateCL()
         make_Interpolation();
 }
 
+// 28-plan.md S5 (-ucl_workers 1): the worker half of the UpdateCL dispatcher for a grenade held by an NPC (the item
+// object of its inventory, always in the workload: CMissile::AlwaysTheCrow). With nothing in flight and the grenade
+// hidden or idle in the hands of an NPC, its UpdateCL is the CInventoryItemObject chain (a child's tail of
+// CGameObject::UpdateCL: own PositionStack and the crow re-arm), the state time of CMissile and - with the explosion
+// off - nothing of CExplosive. Everything else stays the owner's: a physics shell (thrown or dropped), a model drawn in
+// the main pass, a pending state, a throw, a switch, the explosion, the actor's own grenade, particles, sounds.
+bool CGrenade::UclWorkerClassify()
+{
+    // Read-only gate: the parallel PreUpdateCL pass and again in the tile right before the first write
+    if (!IsGameTypeSingle() || !processing_enabled() || getDestroy())
+        return false;
+    IGameObject* const parent = H_Parent();
+    if (!parent || parent->getDestroy() || H_Root() != parent)
+        return false;
+    if (parent->cast_actor() || parent == Level().CurrentEntity() || parent == Level().CurrentViewEntity())
+        return false; // the actor's own grenade (HUD, throw)
+    if (rendered_in_main_pass() || PPhysicsShell())
+        return false; // drawn or an ODE body: the owner's
+    const u32 state = GetState();
+    if ((state != eHidden && state != eIdle) || GetNextState() != state || IsPending())
+        return false;
+    if (m_throw || m_bStopAtEndAnimIsRunning)
+        return false;
+    if (IsExploding() || CParticlesPlayer::IsPlaying() || m_sounds.AnyPlaying())
+        return false;
+    if (m_pInventory && m_pInventory->ActiveItem() == this)
+        return false; // in the hands, ready to be thrown
+    if (ID() == u16(-1) || !g_pGameLevel || g_pGameLevel->Objects.net_Find(ID()) != this)
+        return false;
+    return true;
+}
+
+bool CGrenade::UclWorkerUpdate()
+{
+    // The gate again on the worker side, before any write (the classification saw the same pre-state)
+    if (!UclWorkerClassify())
+        return false;
+    // The sequence of CGrenade::UpdateCL (the same body: the inherited item chain and CExplosive, which returns at once
+    // while the explosion flags are clear)
+    CGrenade::UpdateCL();
+    return true;
+}
+
+void CGrenade::UclWorkerApplyEvent(const UclWorkerEvent& event)
+{
+    // The owner's half of one worker event, at the object's position in the drain (the order of the serial walk)
+    switch (static_cast<EUclWorkerEvent>(event.kind))
+    {
+    case ucl_event_spatial_move: spatial_move(); break;
+    default: break;
+    }
+}
+
+bool CGrenade::UclWorkerCheckState()
+{
+    // -ucl_workers_verify: the post-conditions of the worker UpdateCL in the drain
+    if (GetUpdateFrame() != Device.dwFrame)
+        return false;
+    if (!_valid(Position()) || !_valid(XFORM().c))
+        return false;
+    return true;
+}
+
 bool CGrenade::Action(u16 cmd, u32 flags)
 {
     if (inherited::Action(cmd, flags))

@@ -28,6 +28,15 @@ public:
     virtual void OnAnimationEnd(u32 state);
     virtual void UpdateCL();
 
+    // 28-plan.md S5 (-ucl_workers 1): the worker contract of IGameObject for a grenade held by an NPC whose root stalker
+    // runs on a worker (see CGrenade::UclWorkerClassify): the own UpdateCL of the grenade in place on the worker, the
+    // spatial move of the child's own position stack as a scope event. Everything the gate is not sure about stays the
+    // owner's.
+    virtual bool UclWorkerClassify() override;
+    virtual bool UclWorkerUpdate() override;
+    virtual void UclWorkerApplyEvent(const UclWorkerEvent& event) override;
+    virtual bool UclWorkerCheckState() override;
+
     virtual void Throw();
     virtual void Destroy();
 
