@@ -146,8 +146,9 @@ public:
 };
 #endif
 
-// 28-plan.md S1/S4 (-ucl_workers 1): the UpdateCL dispatcher. Default off: the walk over the workload is exactly the
-// serial one. -ucl_workers_verify adds the order/invariant checks and logs the counters.
+// 28-plan.md S1/S4 (-ucl_workers): the UpdateCL dispatcher. On by default since the final review: the walk over the workload
+// is the serial one unless the worker half passes its gates; -ucl_workers 0 restores the old serial path exactly,
+// -ucl_workers_verify adds the order/invariant checks and logs the counters.
 // S4: the per-position worker kind is decided in the already parallel PreUpdateCL pass (IGameObject::UclWorkerClassify,
 // read-only). A tile task of pipeline_chunk positions runs the worker half - the whole UpdateCL of the object in place
 // (IGameObject::UclWorkerUpdate) with a thread-local UclWorkerScope that turns the owner-only effects into events in the
@@ -181,7 +182,7 @@ bool ucl_worker_path_blocked()
 
 struct UclWorkersFlags
 {
-    bool enabled{}; // -ucl_workers 1
+    bool enabled{true}; // on by default; -ucl_workers 0 restores the old serial path
     bool verify{}; // -ucl_workers_verify
     bool worker_path{}; // enabled, no blocking experimental key: the worker half of the tiles is on
 };
