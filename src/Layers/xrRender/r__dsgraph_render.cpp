@@ -1489,6 +1489,121 @@ using sorted_node = mapSorted_T::value_type;
 // mapSorted in the order traverse_right_left visits it (back to front). Main thread only.
 xr_vector<sorted_node*> s_sorted_order;
 
+#if XR_PERF_METRICS
+// K1 (plans/gpu_optimization/pilots-g1.md): what the strict-sorted NON-particle draws of the main combine are.
+// render/combine/sorted_draws is hundreds of draws a frame and the existing metrics only give the total; this buckets
+// every drawn non-particle sorted item by its pixel shader, vertex shader and visual type and prints the buckets
+// every 100 frames as "* [sorted-draws]" lines while perf_metrics is on (main pass only, g_perf_combine_main).
+struct sorted_draw_bucket
+{
+    const SPS* ps_src{};
+    const SVS* vs_src{};
+    shared_str ps;
+    shared_str vs;
+    u32 type{};
+    u32 items{};     // sum over the reporting window
+    u32 max_items{}; // in one frame
+    u32 cur{};       // in the frame being accumulated
+};
+xr_vector<sorted_draw_bucket> s_sorted_buckets;
+u32 s_sorted_bucket_frames{};
+u32 s_sorted_bucket_items{};
+u32 s_sorted_bucket_items_max{};
+u32 s_sorted_bucket_cur{};
+
+pcstr sorted_visual_type_name(u32 type)
+{
+    switch (type)
+    {
+    case MT_NORMAL: return "normal";
+    case MT_HIERRARHY: return "hier";
+    case MT_PROGRESSIVE: return "progressive";
+    case MT_SKELETON_ANIM: return "skel_anim";
+    case MT_SKELETON_GEOMDEF_PM: return "skel_pm";
+    case MT_SKELETON_GEOMDEF_ST: return "skel_st";
+    case MT_LOD: return "lod";
+    case MT_TREE_ST: return "tree_st";
+    case MT_PARTICLE_EFFECT: return "particle";
+    case MT_PARTICLE_GROUP: return "particle_group";
+    case MT_SKELETON_RIGID: return "skel_rigid";
+    case MT_TREE_PM: return "tree_pm";
+    case MT_3DFLUIDVOLUME: return "fluid";
+    default: return "?";
+    }
+}
+
+// One drawn non-particle sorted item (render_item_sorted_main): main pass, main thread, perf_metrics on only.
+void sorted_draw_bucket_add(const _MatrixItemS& item)
+{
+    const ShaderElement* se = item.se;
+    const SPass* pass = (se && !se->passes.empty()) ? se->passes[0]._get() : nullptr;
+    const SPS* ps = pass ? pass->ps._get() : nullptr;
+    const SVS* vs = pass ? pass->vs._get() : nullptr;
+    const u32 type = item.pVisual ? item.pVisual->Type : 0xffffffffu;
+    ++s_sorted_bucket_cur;
+    for (sorted_draw_bucket& b : s_sorted_buckets)
+    {
+        if (b.ps_src == ps && b.vs_src == vs && b.type == type)
+        {
+            ++b.cur;
+            return;
+        }
+    }
+    sorted_draw_bucket& b = s_sorted_buckets.emplace_back();
+    b.ps_src = ps;
+    b.vs_src = vs;
+    if (ps && ps->cName.c_str())
+        b.ps = ps->cName.c_str();
+    if (vs && vs->cName.c_str())
+        b.vs = vs->cName.c_str();
+    b.type = type;
+    b.cur = 1;
+}
+
+// Once a frame (render_sorted, main combine only): accumulate and print every 100 frames.
+void sorted_draw_buckets_tick()
+{
+    ++s_sorted_bucket_frames;
+    s_sorted_bucket_items += s_sorted_bucket_cur;
+    s_sorted_bucket_items_max = std::max(s_sorted_bucket_items_max, s_sorted_bucket_cur);
+    for (sorted_draw_bucket& b : s_sorted_buckets)
+    {
+        b.items += b.cur;
+        b.max_items = std::max(b.max_items, b.cur);
+        b.cur = 0;
+    }
+    s_sorted_bucket_cur = 0;
+    if (s_sorted_bucket_frames < 100)
+        return;
+
+    const u32 frames = s_sorted_bucket_frames;
+    xr_vector<sorted_draw_bucket*> order;
+    order.reserve(s_sorted_buckets.size());
+    for (sorted_draw_bucket& b : s_sorted_buckets)
+        order.push_back(&b);
+    std::sort(order.begin(), order.end(), [](const sorted_draw_bucket* a, const sorted_draw_bucket* b)
+    {
+        return a->items > b->items;
+    });
+    string1024 line{};
+    xr_sprintf(line, sizeof(line),
+        "* [sorted-draws] frames=%u non_particle/frame=%.1f max=%u buckets=%u", frames,
+        double(s_sorted_bucket_items) / double(frames), s_sorted_bucket_items_max, u32(order.size()));
+    Msg("%s", line);
+    for (const sorted_draw_bucket* b : order)
+    {
+        xr_sprintf(line, sizeof(line), "* [sorted-draws]   ps=%s vs=%s type=%s per_frame=%.2f max=%u",
+            b->ps.c_str() ? b->ps.c_str() : "-", b->vs.c_str() ? b->vs.c_str() : "-",
+            sorted_visual_type_name(b->type), double(b->items) / double(frames), b->max_items);
+        Msg("%s", line);
+    }
+    s_sorted_buckets.clear();
+    s_sorted_bucket_frames = 0;
+    s_sorted_bucket_items = 0;
+    s_sorted_bucket_items_max = 0;
+}
+#endif
+
 // render_item with render/combine/sorted_other around the non-particle items (particles time themselves:
 // render/combine/ps_effect).
 template <class T>
@@ -1499,6 +1614,11 @@ void __fastcall render_item_sorted_main(u32 context_id, const T& item)
         render_item(context_id, item);
         return;
     }
+#if XR_PERF_METRICS
+    // K1: the non-particle draw goes into its (ps/vs/type) bucket; "* [sorted-draws]" lines (plans/gpu_optimization)
+    if (g_perf_combine_main)
+        sorted_draw_bucket_add(item.second);
+#endif
     PERF_SCOPE_IF(g_perf_combine_main != 0, rcomb_sorted_other);
     render_item(context_id, item);
 }
@@ -1820,6 +1940,12 @@ void R_dsgraph_structure::render_sorted(bool main_combine)
         hud_transform_helper helper{ cmd_list };
         sort_back_to_front_render_and_clean(context_id, mapHUDSorted);
     }
+
+#if XR_PERF_METRICS
+    // K1: the per-frame count of the sorted-draw buckets (main combine only)
+    if (main_combine && g_perf_combine_main)
+        sorted_draw_buckets_tick();
+#endif
 }
 
 //////////////////////////////////////////////////////////////////////////

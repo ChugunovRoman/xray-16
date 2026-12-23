@@ -66,6 +66,7 @@ void CRenderTarget::phase_combine()
             }
         }
     }
+    if (perf_main) HW.GpuMarkPass(CHW::GpuMark::CombSsao);
 
     // low/hi RTs
     {
@@ -74,6 +75,7 @@ void CRenderTarget::phase_combine()
         RCache.ClearRT(rt_Generic_1_r, {});
         u_setrt(RCache, rt_Generic_0_r, rt_Generic_1_r, nullptr, rt_MSAADepth);
     }
+    if (perf_main) HW.GpuMarkPass(CHW::GpuMark::CombClear);
     RCache.set_CullMode(CULL_NONE);
     RCache.set_Stencil(FALSE);
 
@@ -97,6 +99,7 @@ void CRenderTarget::phase_combine()
         //	Moved to shader!
         // RCache.set_Z(TRUE);
     }
+    if (perf_main) HW.GpuMarkPass(CHW::GpuMark::CombSky);
 
     // if (RImplementation.o.bug)	{
     RCache.set_Stencil(TRUE, D3DCMP_LESSEQUAL, 0x01, 0xff, 0x00); // stencil should be >= 1
@@ -243,6 +246,7 @@ void CRenderTarget::phase_combine()
             RCache.set_Stencil(FALSE, D3DCMP_EQUAL, 0x01, 0xff, 0);
         }
     }
+    if (perf_main) HW.GpuMarkPass(CHW::GpuMark::Comb1);
 
     // Forward rendering
     {
@@ -260,6 +264,7 @@ void CRenderTarget::phase_combine()
             g_pGamePersistent->OnRenderPPUI_main(); // PP-UI
         }
     }
+    if (perf_main) HW.GpuMarkPass(CHW::GpuMark::CombForward);
 
     //	Igor: for volumetric lights
     //	combine light volume here
@@ -268,6 +273,7 @@ void CRenderTarget::phase_combine()
         PERF_SCOPE_IF(perf_main, rcomb_volumetric);
         phase_combine_volumetric();
     }
+    if (perf_main) HW.GpuMarkPass(CHW::GpuMark::CombVolumetric);
 
     // Perform blooming filter and distortion if needed
     RCache.set_Stencil(FALSE);
@@ -285,6 +291,7 @@ void CRenderTarget::phase_combine()
         PERF_SCOPE_IF(perf_main, rcomb_bloom);
         phase_bloom(); // HDR RT invalidated here
     }
+    if (perf_main) HW.GpuMarkPass(CHW::GpuMark::CombBloom);
 
     // RImplementation.rmNormal();
     // u_setrt(rt_Generic_1,0,0,get_base_zb());
@@ -311,6 +318,7 @@ void CRenderTarget::phase_combine()
             RImplementation.SubmitSVPDeferred(dsgraph);
         }
     }
+    if (perf_main) HW.GpuMarkPass(CHW::GpuMark::CombDistort);
 
     RCache.set_Stencil(FALSE);
 
@@ -447,6 +455,7 @@ void CRenderTarget::phase_combine()
         RCache.set_Geometry(g_aa_AA);
         RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
     }
+    if (perf_main) HW.GpuMarkPass(CHW::GpuMark::Comb2);
     RCache.set_Stencil(FALSE);
 
     //	if FP16-BLEND !not! supported - draw flares here, overwise they are already in the bloom target
@@ -457,6 +466,7 @@ void CRenderTarget::phase_combine()
         PERF_SCOPE_IF(perf_main, rcomb_glows);
         RImplementation.Glows->Render();
     }
+    if (perf_main) HW.GpuMarkPass(CHW::GpuMark::CombGlows);
 
     PIX_EVENT(LENS_FLARES);
     {
@@ -464,6 +474,7 @@ void CRenderTarget::phase_combine()
         PERF_SCOPE_IF(perf_main, rcomb_flares);
         g_pGamePersistent->Environment().RenderFlares(); // lens-flares
     }
+    if (perf_main) HW.GpuMarkPass(CHW::GpuMark::CombFlares);
 
     //	PP-if required
     if (PP_Complex)
@@ -473,6 +484,7 @@ void CRenderTarget::phase_combine()
         PERF_SCOPE_IF(perf_main, rcomb_pp);
         phase_pp();
     }
+    if (perf_main) HW.GpuMarkPass(CHW::GpuMark::CombPp);
 
     //	Re-adapt luminance
     RCache.set_Stencil(FALSE);

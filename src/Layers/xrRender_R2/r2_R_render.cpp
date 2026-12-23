@@ -694,16 +694,19 @@ void CRender::Render()
             cmd.o_hemi = saved.hemi;
             cmd.o_sun = saved.sun;
             CopyMemory(cmd.o_hemi_cube, saved.hemi_cube, sizeof(saved.hemi_cube));
+            if (!svp_pass) HW.GpuMarkPass(CHW::GpuMark::GbufEarlyStatic);
         }
         {
             PERF_SCOPE(rpart0_lods);
             dsgraph.render_lods(true, true);
+            if (!svp_pass) HW.GpuMarkPass(CHW::GpuMark::GbufEarlyLods);
         }
         if (Details)
         {
             PERF_SCOPE(rpart0_details);
             Details->Render(dsgraph.cmd_list);
         }
+        if (!svp_pass) HW.GpuMarkPass(CHW::GpuMark::GbufEarlyDetails);
     }
 
     {
@@ -715,6 +718,7 @@ void CRender::Render()
         PERF_WAIT_SITE(xray::perf::wait_site::RMain);
         r_main.sync();
     }
+    if (!svp_pass) HW.GpuMarkPass(CHW::GpuMark::GbufWait);
 
     // R16 stage 2d: order the GPU behind the worker's recording BEFORE anything decides about the clear, and only then
     // trust it. A frame whose fence came from a marker-only job (first scope frame after the switch, or the geometry
@@ -749,6 +753,7 @@ void CRender::Render()
         // "skybox only" lens: the sky is drawn later by the combine phase, the world geometry was gone.
         Target->phase_scene_prepare(!svp_worker_gbuffer);
     }
+    if (!svp_pass) HW.GpuMarkPass(CHW::GpuMark::GbufPrepare);
 
     BOOL split_the_scene_to_minimize_wait = FALSE;
     if (ps_r2_ls_flags.test(R2FLAG_EXP_SPLIT_SCENE))
@@ -814,25 +819,30 @@ void CRender::Render()
                 part0_hud_ambient.sun = cmd.o_sun;
                 CopyMemory(part0_hud_ambient.hemi_cube, cmd.o_hemi_cube, sizeof(part0_hud_ambient.hemi_cube));
             }
+            if (!svp_pass) HW.GpuMarkPass(CHW::GpuMark::GbufHud);
 
             // P19 (d): recorded in parallel on deferred contexts (D3D11). R2: the static maps are empty by now - the
             // dynamic half only.
             if (!dsgraph.render_graph_main_parallel())
                 dsgraph.render_graph(0);
+            if (!svp_pass) HW.GpuMarkPass(CHW::GpuMark::GbufGraph);
             if (!part0_static_early)
             {
                 {
                     PERF_SCOPE(rpart0_lods); // 27-render-main.md (M)
                     dsgraph.render_lods(true, true);
+                    if (!svp_pass) HW.GpuMarkPass(CHW::GpuMark::GbufLods);
                 }
                 if (Details && !(svp_pass && ps_r__svp_skip_details))
                 {
                     PERF_SCOPE(rpart0_details); // 27-render-main.md (M)
                     Details->Render(dsgraph.cmd_list);
                 }
+                if (!svp_pass) HW.GpuMarkPass(CHW::GpuMark::GbufDetails);
             }
         }
         Target->phase_scene_end();
+        if (!svp_pass) HW.GpuMarkPass(CHW::GpuMark::GbufEnd);
     }
     else
     {
@@ -921,6 +931,7 @@ void CRender::Render()
             }
         }
     }
+        if (!svp_pass) HW.GpuMarkPass(CHW::GpuMark::GbufOccq);
     LP_normal.sort();
     LP_pending.sort();
 

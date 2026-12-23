@@ -1082,9 +1082,13 @@ void CHW::GpuTimerPoll()
                 AddGpuMs(xray::perf::Metric::rgpu_frame, frame_ms);
                 if (gap_ok)
                     AddGpuMs(xray::perf::Metric::rgpu_gap, gap_ms);
-                const auto span = [&](GpuMark from, GpuMark to, xray::perf::Metric m)
+                // skip = GpuMark::Count: no skip; otherwise the span is omitted when that mark was issued in this
+                // frame (the alternative branch of the same pass was taken, its own span describes the time).
+                const auto span = [&](GpuMark from, GpuMark to, xray::perf::Metric m, GpuMark skip = GpuMark::Count)
                 {
                     const u32 a = static_cast<u32>(from), b = static_cast<u32>(to);
+                    if (skip != GpuMark::Count && (set.marks >> static_cast<u32>(skip) & 1u))
+                        return;
                     if ((set.marks >> a & 1u) && (set.marks >> b & 1u) && t[2 + b] >= t[2 + a])
                         AddGpuMs(m, static_cast<double>(t[2 + b] - t[2 + a]) * to_ms);
                 };
@@ -1092,6 +1096,34 @@ void CHW::GpuTimerPoll()
                 span(GpuMark::Lights, GpuMark::Combine, xray::perf::Metric::rgpu_lights);
                 span(GpuMark::Combine, GpuMark::CombineEnd, xray::perf::Metric::rgpu_combine);
                 span(GpuMark::SvpBegin, GpuMark::SvpEnd, xray::perf::Metric::rgpu_svp);
+                // K1: render/gpu/gbuf/* and render/gpu/combine/* - the passes decomposed (plans/gpu_optimization)
+                span(GpuMark::MainBegin, GpuMark::GbufEarlyStatic, xray::perf::Metric::rgpu_gbuf_prelude);
+                span(GpuMark::GbufEarlyStatic, GpuMark::GbufEarlyLods, xray::perf::Metric::rgpu_gbuf_early_lods);
+                span(GpuMark::GbufEarlyLods, GpuMark::GbufEarlyDetails, xray::perf::Metric::rgpu_gbuf_early_details);
+                span(GpuMark::GbufEarlyDetails, GpuMark::GbufWait, xray::perf::Metric::rgpu_gbuf_early_wait);
+                span(GpuMark::MainBegin, GpuMark::GbufWait, xray::perf::Metric::rgpu_gbuf_wait, GpuMark::GbufEarlyDetails);
+                span(GpuMark::GbufWait, GpuMark::GbufPrepare, xray::perf::Metric::rgpu_gbuf_prepare);
+                span(GpuMark::GbufPrepare, GpuMark::GbufHud, xray::perf::Metric::rgpu_gbuf_hud);
+                span(GpuMark::GbufHud, GpuMark::GbufGraph, xray::perf::Metric::rgpu_gbuf_graph);
+                span(GpuMark::GbufGraph, GpuMark::GbufLods, xray::perf::Metric::rgpu_gbuf_lods);
+                span(GpuMark::GbufLods, GpuMark::GbufDetails, xray::perf::Metric::rgpu_gbuf_details);
+                span(GpuMark::GbufDetails, GpuMark::GbufEnd, xray::perf::Metric::rgpu_gbuf_scene_end);
+                span(GpuMark::GbufGraph, GpuMark::GbufEnd, xray::perf::Metric::rgpu_gbuf_scene_end, GpuMark::GbufDetails);
+                span(GpuMark::GbufEnd, GpuMark::GbufOccq, xray::perf::Metric::rgpu_gbuf_occq);
+                span(GpuMark::GbufOccq, GpuMark::Lights, xray::perf::Metric::rgpu_gbuf_rest);
+                span(GpuMark::Combine, GpuMark::CombSsao, xray::perf::Metric::rgpu_comb_ssao);
+                span(GpuMark::CombSsao, GpuMark::CombClear, xray::perf::Metric::rgpu_comb_clear);
+                span(GpuMark::CombClear, GpuMark::CombSky, xray::perf::Metric::rgpu_comb_sky);
+                span(GpuMark::CombSky, GpuMark::Comb1, xray::perf::Metric::rgpu_comb_combine1);
+                span(GpuMark::Comb1, GpuMark::CombForward, xray::perf::Metric::rgpu_comb_forward);
+                span(GpuMark::CombForward, GpuMark::CombVolumetric, xray::perf::Metric::rgpu_comb_volumetric);
+                span(GpuMark::CombVolumetric, GpuMark::CombBloom, xray::perf::Metric::rgpu_comb_bloom);
+                span(GpuMark::CombBloom, GpuMark::CombDistort, xray::perf::Metric::rgpu_comb_distort);
+                span(GpuMark::CombDistort, GpuMark::Comb2, xray::perf::Metric::rgpu_comb_combine2);
+                span(GpuMark::Comb2, GpuMark::CombGlows, xray::perf::Metric::rgpu_comb_glows);
+                span(GpuMark::CombGlows, GpuMark::CombFlares, xray::perf::Metric::rgpu_comb_flares);
+                span(GpuMark::CombFlares, GpuMark::CombPp, xray::perf::Metric::rgpu_comb_pp);
+                span(GpuMark::CombPp, GpuMark::CombineEnd, xray::perf::Metric::rgpu_comb_tail);
                 xray::perf::UpdateMax(xray::perf::Metric::rgpu_latency, static_cast<s64>(Device.dwFrame - set.frame));
             }
 #endif

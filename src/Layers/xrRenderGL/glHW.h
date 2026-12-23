@@ -42,6 +42,31 @@ public:
         CombineEnd, // main pass: phase_combine done
         SvpBegin,   // CRender::RenderSecondViewport: entry
         SvpEnd,     // CRender::RenderSecondViewport: done
+        // K1 (plans/gpu_optimization/pilots-g1.md): the G-buffer pass decomposed, main pass, in frame order (same as DX11).
+        GbufEarlyStatic,  // early static half: phase_scene_prepare + phase_scene_begin + render_graph_static
+        GbufEarlyLods,    // early static half: render_lods
+        GbufEarlyDetails, // early static half: Details->Render (grass/details)
+        GbufWait,         // r_main.sync(): the main-view build on its worker is joined
+        GbufPrepare,      // phase_scene_prepare (sequential path)
+        GbufHud,          // phase_scene_begin + render_hud
+        GbufGraph,        // render_graph(0) / render_graph_main_parallel: the visible geometry
+        GbufLods,         // render_lods (sequential path)
+        GbufDetails,      // Details->Render (sequential path)
+        GbufEnd,          // phase_scene_end
+        GbufOccq,         // phase_occq + light vis_prepare
+        // K1: phase_combine decomposed, main pass, in frame order
+        CombSsao,        // SSAO / downsamp
+        CombClear,       // ClearRT of the LDR targets + u_setrt
+        CombSky,         // RenderSky + RenderClouds
+        Comb1,           // combine_1 quad
+        CombForward,     // render_forward (graph(1), sorted, distort items, RenderLast) + PP-UI
+        CombVolumetric,  // phase_combine_volumetric
+        CombBloom,       // phase_bloom (build + luminance + filters)
+        CombDistort,     // distortion mask clear + render_distort
+        Comb2,           // combine_2 quad (AA/tonemap/DOF/distort)
+        CombGlows,       // Glows->Render
+        CombFlares,      // RenderFlares
+        CombPp,          // phase_pp (postprocess to the backbuffer)
         Count
     };
     // A timestamp at a pass boundary of this frame. Issues anything only in builds with XR_PERF_METRICS while

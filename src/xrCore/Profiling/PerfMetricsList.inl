@@ -2652,6 +2652,46 @@ PERF_COUNTER(rgpu_disjoint, "render/gpu/disjoint")
 PERF_COUNTER(rgpu_skipped, "render/gpu/skipped")
 PERF_GAUGE(rgpu_latency, "render/gpu/latency")
 
+// K1 (plans/gpu_optimization/pilots-g1.md): the GPU frame split by the passes inside gbuffer and phase_combine. The
+// GpuMark boundaries are in dx11HW.h / glHW.cpp; a span exists only when both boundary marks of the pair were issued in
+// that frame. gbuf/*: prelude = frame entry .. the early static half (sync point, z_prefill calc, static graph);
+// early_lods / early_details / early_wait = the rest of the early half up to r_main.sync; wait = the join (only when
+// the sequential path ran); prepare = phase_scene_prepare; hud = scene_begin + the HUD; graph = render_graph(0) /
+// the parallel static+dynamic submit; lods / details = the sequential path's LODs and grass; scene_end / occq / rest =
+// phase_scene_end, phase_occq + light vis_prepare, everything before the sun (HUD UI, wallmarks, occlusion flush,
+// rain sync). combine/*: ssao = AO step (no AO work when it is off), clear = the two ClearRT + u_setrt, sky = sky +
+// clouds, combine1 = the combine_1 quad, forward = render_forward (graph(1), sorted particles/blends, distort items,
+// rain/lightning, PP-UI), volumetric = phase_combine_volumetric, bloom = phase_bloom (build + luminance + filters),
+// distort = distort mask clear + render_distort, combine2 = the combine_2 quad (AA, tonemap, DOF, distortion), glows,
+// flares, pp = phase_pp, tail = the rest of phase_combine (stencil off, luminance pool swap).
+// The strict-sorted draw buckets are not metrics: r__dsgraph_render.cpp prints them as "* [sorted-draws]" lines.
+PERF_TIMER(rgpu_gbuf_prelude, "render/gpu/gbuf/prelude")
+PERF_TIMER(rgpu_gbuf_early_lods, "render/gpu/gbuf/early_lods")
+PERF_TIMER(rgpu_gbuf_early_details, "render/gpu/gbuf/early_details")
+PERF_TIMER(rgpu_gbuf_early_wait, "render/gpu/gbuf/early_wait")
+PERF_TIMER(rgpu_gbuf_wait, "render/gpu/gbuf/wait")
+PERF_TIMER(rgpu_gbuf_prepare, "render/gpu/gbuf/prepare")
+PERF_TIMER(rgpu_gbuf_hud, "render/gpu/gbuf/hud")
+PERF_TIMER(rgpu_gbuf_graph, "render/gpu/gbuf/graph")
+PERF_TIMER(rgpu_gbuf_lods, "render/gpu/gbuf/lods")
+PERF_TIMER(rgpu_gbuf_details, "render/gpu/gbuf/details")
+PERF_TIMER(rgpu_gbuf_scene_end, "render/gpu/gbuf/scene_end")
+PERF_TIMER(rgpu_gbuf_occq, "render/gpu/gbuf/occq")
+PERF_TIMER(rgpu_gbuf_rest, "render/gpu/gbuf/rest")
+PERF_TIMER(rgpu_comb_ssao, "render/gpu/combine/ssao")
+PERF_TIMER(rgpu_comb_clear, "render/gpu/combine/clear")
+PERF_TIMER(rgpu_comb_sky, "render/gpu/combine/sky")
+PERF_TIMER(rgpu_comb_combine1, "render/gpu/combine/combine1")
+PERF_TIMER(rgpu_comb_forward, "render/gpu/combine/forward")
+PERF_TIMER(rgpu_comb_volumetric, "render/gpu/combine/volumetric")
+PERF_TIMER(rgpu_comb_bloom, "render/gpu/combine/bloom")
+PERF_TIMER(rgpu_comb_distort, "render/gpu/combine/distort")
+PERF_TIMER(rgpu_comb_combine2, "render/gpu/combine/combine2")
+PERF_TIMER(rgpu_comb_glows, "render/gpu/combine/glows")
+PERF_TIMER(rgpu_comb_flares, "render/gpu/combine/flares")
+PERF_TIMER(rgpu_comb_pp, "render/gpu/combine/pp")
+PERF_TIMER(rgpu_comb_tail, "render/gpu/combine/tail")
+
 // 50r-slow-disk-async-textures.md (plans/optimization_mt): the async loading of textures on a slow disk (the render,
 // ResourceManager.cpp). queued = textures given to the "Texture async" thread; urgent = bound with the placeholder
 // before they were in place; read = the thread's file reads (calls = files, the warm-up names included); create = its
