@@ -333,7 +333,7 @@ public:
     void phase_wallmarks();
     void phase_smap_direct(CBackend& cmd_list, light* L, u32 sub_phase);
     void phase_smap_direct_tsh(CBackend& cmd_list, light* L, u32 sub_phase);
-    void phase_smap_spot_clear(CBackend& cmd_list, const ref_rt& smap_target = {});
+    void phase_smap_spot_clear(CBackend& cmd_list, const ref_rt& smap_target = {}, const Irect* rect = nullptr);
     void phase_smap_spot(CBackend& cmd_list, light* L, const ref_rt& smap_target = {});
     void phase_smap_spot_tsh(CBackend& cmd_list, light* L);
     void phase_accumulator(CBackend& cmd_list);

@@ -2,7 +2,7 @@
 
 namespace xray::render::RENDER_NAMESPACE
 {
-void CRenderTarget::phase_smap_spot_clear(CBackend& cmd_list, const ref_rt& smap_target)
+void CRenderTarget::phase_smap_spot_clear(CBackend& cmd_list, const ref_rt& smap_target, const Irect* rect)
 {
     // Frame driver stage 1c: an explicit target redirects the clear into the dedicated SVP
     // atlas; the default keeps the historical rt_smap_depth member.
@@ -14,19 +14,26 @@ void CRenderTarget::phase_smap_spot_clear(CBackend& cmd_list, const ref_rt& smap
         nullptr,
         depth
     );
-    cmd_list.ClearZB(depth, 1.0f);
-
+    // L2 (plans/gpu_optimization/pilots-g2.md): clear only the area of this page's lights (the union of their
+    // packed viewport rects) through ClearView (DX11.1) instead of the whole 2048x2048 atlas. The rest of the
+    // page is never sampled by these lights and each light viewport rewrites its own rect anyway. The full clear
+    // stays as the fallback (no rect, no ID3D11DeviceContext1, or a deferred context: ClearView works on the
+    // immediate context only).
+    bool cleared = false;
 #if defined(USE_DX11)
-    // Reset the immediate context ONLY when running inline on it. When called on a deferred
-    // context (frame-driver stage C records page clears on the SVP worker), poking IMM here
-    // executes immediately and wipes the main render's bound state mid-frame -> black screen.
-    if (cmd_list.context_id == CHW::IMM_CTX_ID)
-    {
-        HW.get_context(CHW::IMM_CTX_ID)->ClearState();
-        // The samplers are gone from the device: the next set_States must send them again.
-        SSManager.ResetBound(CHW::IMM_CTX_ID);
-    }
+    if (rect && rect->x2 > rect->x1 && rect->y2 > rect->y1 && cmd_list.context_id == CHW::IMM_CTX_ID)
+        cleared = cmd_list.ClearZBRect(depth, 1.0f, 1, rect);
 #endif
+    if (!cleared)
+        cmd_list.ClearZB(depth, 1.0f);
+
+    // L1 (plans/gpu_optimization/pilots-g2.md): no ClearState() on the immediate context here. It was needed
+    // before the backend state-cache invalidation existed: every pooled deferred dsgraph resets its own cache in
+    // alloc_context (ResetDeferredCache), the executed command lists carry their full state, and flush_lights
+    // calls cmd_list.Invalidate() after ExecuteCommandList(), which also resets the sampler cache
+    // (SSManager.ResetBound). Leaving the device state alone keeps the CBackend cache coherent with the device and
+    // avoids re-emitting every state after each smap page. When recorded on a deferred context (SVP worker) the
+    // old code never touched IMM anyway.
 }
 
 void CRenderTarget::phase_smap_spot(CBackend& cmd_list, light* L, const ref_rt& smap_target)

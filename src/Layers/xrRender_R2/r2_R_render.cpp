@@ -677,6 +677,7 @@ void CRender::Render()
         PERF_SCOPE(rpart0_static_early);
         PIX_EVENT(DEFER_PART0_STATIC_EARLY);
         Target->phase_scene_prepare();
+        if (!svp_pass) HW.GpuMarkPass(CHW::GpuMark::GbufClear);
         Target->phase_scene_begin();
         {
             // The static groups' apply_lmaterial takes the object ambient the backend holds: drawn after the HUD it
@@ -1192,6 +1193,7 @@ void CRender::Render()
         // accumulator. Everything recorded into dsgraph.cmd_list so far is now executed.
         SubmitSVPDeferred(dsgraph);
     }
+    if (!svp_pass) HW.GpuMarkPass(CHW::GpuMark::LightsSelfIllum);
 
     // Вариант A: for the scope pass, filter the light package by the NARROW scope frustum -
     // lights whose volume sphere (position + range, covering the shadow extent) misses the lens
@@ -1243,6 +1245,7 @@ void CRender::Render()
         }
         render_lights(svp_pkg_snapshot ? LP_svp_normal : LP_normal, svp_no_vis);
     }
+    if (!svp_pass) HW.GpuMarkPass(CHW::GpuMark::LightsFirst);
     const float svp_ms_lights = svp_pass ? float(svp_t_lights.GetElapsed_sec() * 1000.0) : 0.f;
     if (svp_pass)
         svp_t_occq.Start();
@@ -1505,6 +1508,7 @@ void CRender::render_forward()
             [[maybe_unused]] const u32 perf_draws0 = dsgraph.cmd_list.stat.render.calls;
             dsgraph.render_graph(1); // normal level, secondary priority
             dsgraph.PortalTraverser.fade_render(); // faded-portals
+            if (perf_main) HW.GpuMarkPass(CHW::GpuMark::CombFwdGraph);
             PERF_ADD_IF(perf_main, rcomb_forward_draws, dsgraph.cmd_list.stat.render.calls - perf_draws0);
         }
         {
@@ -1512,6 +1516,7 @@ void CRender::render_forward()
             PERF_ADD_IF(perf_main, rcomb_sorted_items, dsgraph.mapSorted.size() + dsgraph.mapHUDSorted.size());
             [[maybe_unused]] const u32 perf_draws0 = dsgraph.cmd_list.stat.render.calls;
             dsgraph.render_sorted(true); // strict-sorted geoms (main_combine: the R1 particle batch, ps_* metrics)
+            if (perf_main) HW.GpuMarkPass(CHW::GpuMark::CombFwdSorted);
             PERF_ADD_IF(perf_main, rcomb_sorted_draws, dsgraph.cmd_list.stat.render.calls - perf_draws0);
         }
         {

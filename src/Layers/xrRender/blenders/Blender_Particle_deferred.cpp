@@ -80,8 +80,8 @@ void CBlender_Particle::Compile(CBlender_Compile& C)
                 200);
             break; // SET
         case 1:
-            C.r_Pass(
-                "particle", "particle", FALSE, TRUE, FALSE, TRUE, D3DBLEND_SRCALPHA, D3DBLEND_INVSRCALPHA, TRUE, 0);
+            C.r_Pass("particle", "particle_blend", FALSE, TRUE, FALSE, TRUE, D3DBLEND_SRCALPHA, D3DBLEND_INVSRCALPHA, TRUE,
+                0); // G2 F4: BLEND variant without clip() (early-Z)
             break; // BLEND
         case 2:
             C.r_Pass("particle", "particle", FALSE, TRUE, FALSE, TRUE, D3DBLEND_ONE, D3DBLEND_ONE, TRUE, 0);

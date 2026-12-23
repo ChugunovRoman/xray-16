@@ -35,6 +35,29 @@ static bool is_player_attached_light(const light* L)
     return Device.vCameraPosition.distance_to(L->position) <= 2.f;
 }
 
+// L3 (plans/gpu_optimization/pilots-g2.md): a light whose volume sphere misses the main camera frustum entirely
+// lights no visible pixel (the shadow map, the spot/point volume and the volumetric shaft all live inside the
+// sphere). The conservative sphere is the SVP filter's (svp_light_keep): OMNIPART - the parent position + range
+// for all 6 parts together; SPOT/POINT - the spatial sphere, at least the range around it, with the same
+// 5% + 0.5m margin. Lights whose volume contains the eye, player-attached (torch), HUD-mode, DIRECT and GI
+// emitters are never dropped (the same exceptions svp_light_keep makes).
+static bool light_off_screen_main(const light* L, const CFrustum& F)
+{
+    if (!L || L->flags.type == IRender_Light::DIRECT || L->flags.bHudMode || is_player_attached_light(L))
+        return false;
+    if (!L->indirect.empty() && ps_r2_ls_flags.test(R2FLAG_GI))
+        return false;
+    const bool part = L->flags.type == IRender_Light::OMNIPART;
+    const Fvector& P = part ? L->position : L->spatial.sphere.P;
+    const float R = part ? L->range : _max(L->spatial.sphere.R, L->range);
+    if (!_valid(P) || !_valid(R) || R <= 0.f)
+        return false;
+    const float Rm = R * 1.05f + 0.5f;
+    if (Device.vCameraPosition.distance_to_sqr(P) <= Rm * Rm)
+        return false; // the eye is inside the volume
+    return !F.testSphere_dirty(P, Rm);
+}
+
 static void apply_light_shadow_budget(xr_vector<light*>& kept, size_t budget)
 {
     struct budget_group
@@ -224,6 +247,22 @@ void CRender::render_lights(light_Package& LP, bool svp_no_vis)
     // fits all lights on one page) or a multi-atlas refactor.
     const bool reuse_shadowmaps = false;
     (void)reuse_shadowmaps;
+
+    // L3 (plans/gpu_optimization/pilots-g2.md): off-screen lights (volume sphere fully outside the main view
+    // frustum) contribute nothing to any visible pixel - drop them from every package before selection, smap
+    // packing and accumulation. Main pass only: the scope pass consumes the pre-filtered package (svp_light_keep).
+    if (perf_main && !svp_no_vis && !m_SecondViewportPass)
+    {
+        const CFrustum& main_frustum = RImplementation.ViewBase;
+        const auto drop_off_screen = [&main_frustum](xr_vector<light*>& v)
+        {
+            v.erase(std::remove_if(v.begin(), v.end(), [&main_frustum](light* L)
+            { return light_off_screen_main(L, main_frustum); }), v.end());
+        };
+        drop_off_screen(LP.v_shadowed);
+        drop_off_screen(LP.v_point);
+        drop_off_screen(LP.v_spot);
+    }
 
     // Frame driver (shadow-transfer): the main pass already copied this frame's shadow pages into
     // the dedicated SVP atlas slices. Accumulate only - svp_accumulate_prebuilt also advances the
@@ -583,10 +622,33 @@ void CRender::render_lights(light_Package& LP, bool svp_no_vis)
         Stats.s_used++;
 
         // generate spot shadowmap
-        Target->phase_smap_spot_clear(cmd_list);
         xr_vector<light*>& source = LP.v_shadowed;
         light* L = source.back();
         const u16 sid = L->vis.smap_ID;
+
+        // L2 (plans/gpu_optimization/pilots-g2.md): clear only the union of the packed viewport rects of the
+        // lights on this page; the rest of the atlas page is never sampled by them.
+        Irect page_rect{};
+        const Irect* page_rect_p = nullptr;
+        {
+            int rx1 = 0x7fffffff, ry1 = 0x7fffffff, rx2 = 0, ry2 = 0;
+            for (light* Lp : source)
+            {
+                if (Lp->vis.smap_ID != sid)
+                    continue;
+                const int px = int(Lp->X.S.posX), py = int(Lp->X.S.posY), sz = int(Lp->X.S.size);
+                rx1 = _min(rx1, px);
+                ry1 = _min(ry1, py);
+                rx2 = _max(rx2, px + sz);
+                ry2 = _max(ry2, py + sz);
+            }
+            if (rx1 < rx2 && ry1 < ry2)
+            {
+                page_rect.set(rx1, ry1, rx2, ry2);
+                page_rect_p = &page_rect;
+            }
+        }
+        Target->phase_smap_spot_clear(cmd_list, {}, page_rect_p);
         while (true)
         {
             if (source.empty())

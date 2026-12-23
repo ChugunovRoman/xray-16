@@ -84,12 +84,20 @@ public:
         GbufDetails,      // Details->Render (sequential path)
         GbufEnd,          // phase_scene_end
         GbufOccq,         // phase_occq + light vis_prepare
+        // G2 (plans/gpu_optimization/pilots-g2.md): phase_scene_prepare done (G-buffer clear + targets bound),
+        // before phase_scene_begin and the static graph
+        GbufClear,
+        // G2: the lights pass split by the steps inside Render(): sun/self-illum, the shadowed package, the rest
+        LightsSelfIllum,  // Render/Sun + Render/SelfIllum (guard, sun accum, phase_accumulator + emissive) done
+        LightsFirst,      // render_lights(LP_normal) done (the shadowed package: smap build + accum)
         // K1: phase_combine decomposed, main pass, in frame order
         CombSsao,        // SSAO / downsamp
         CombClear,       // ClearRT of the LDR targets + u_setrt
         CombSky,         // RenderSky + RenderClouds
         Comb1,           // combine_1 quad
         CombForward,     // render_forward (graph(1), sorted, distort items, RenderLast) + PP-UI
+        CombFwdGraph,    // render_forward: render_graph(1) + fade_render done
+        CombFwdSorted,   // render_forward: render_sorted(true) done
         CombVolumetric,  // phase_combine_volumetric
         CombBloom,       // phase_bloom (build + luminance + filters)
         CombDistort,     // distortion mask clear + render_distort
@@ -197,7 +205,7 @@ private:
         ID3D11Query* disjoint{};
         ID3D11Query* ts[GPU_TIMER_TS]{};
         u32 frame{};     // Device.dwFrame the queries were issued in
-        u32 marks{};     // bit i: ts[2 + i] (GpuMark i) was issued in this frame
+        u64 marks{};     // bit i: ts[2 + i] (GpuMark i) was issued in this frame (u64: up to 62 marks)
         bool discard{};  // closed without its Present (a BeginScene came first): read back, not published
     };
     GpuTimerSet m_gpuSets[GPU_TIMER_SETS]{};

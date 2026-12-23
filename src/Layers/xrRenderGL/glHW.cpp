@@ -465,7 +465,7 @@ void CHW::GpuMarkPass(GpuMark mark)
         return; // the queries belong to the primary context
     GpuTimerSet& set = m_gpuSets[(m_gpuSetOldest + m_gpuSetsUsed - 1) % GPU_TIMER_SETS];
     glQueryCounter(set.ts[2 + static_cast<u32>(mark)], GL_TIMESTAMP);
-    set.marks |= 1u << static_cast<u32>(mark);
+    set.marks |= 1ull << static_cast<u32>(mark);
 #else
     UNUSED(mark);
 #endif
@@ -480,13 +480,13 @@ void CHW::GpuTimerPoll()
     while (m_gpuSetsUsed > (m_gpuSetOpen ? 1u : 0u))
     {
         GpuTimerSet& set = m_gpuSets[m_gpuSetOldest];
-        const u32 need = 3u | (set.marks << 2);
+        const u64 need = 3ull | (set.marks << 2);
         u64 t[GPU_TIMER_TS]{};
         // the end timestamp first: issued last (but the marks), it is the one that decides
         for (u32 n = 0; n < GPU_TIMER_TS; ++n)
         {
             const u32 i = n == 0 ? 1 : n == 1 ? 0 : n;
-            if (!(need & (1u << i)))
+            if (!(need & (1ull << i)))
                 continue;
             GLint available = 0;
             glGetQueryObjectiv(set.ts[i], GL_QUERY_RESULT_AVAILABLE, &available);
@@ -541,11 +541,22 @@ void CHW::GpuTimerPoll()
                 span(GpuMark::GbufGraph, GpuMark::GbufEnd, xray::perf::Metric::rgpu_gbuf_scene_end, GpuMark::GbufDetails);
                 span(GpuMark::GbufEnd, GpuMark::GbufOccq, xray::perf::Metric::rgpu_gbuf_occq);
                 span(GpuMark::GbufOccq, GpuMark::Lights, xray::perf::Metric::rgpu_gbuf_rest);
+                // G2: the G-buffer prelude split at phase_scene_prepare (setup + clear vs the static graph)
+                span(GpuMark::MainBegin, GpuMark::GbufClear, xray::perf::Metric::rgpu_gbuf_setup);
+                span(GpuMark::GbufClear, GpuMark::GbufEarlyStatic, xray::perf::Metric::rgpu_gbuf_static);
+                // G2: the lights pass split (sun+selfillum, the shadowed package, the rest)
+                span(GpuMark::Lights, GpuMark::LightsSelfIllum, xray::perf::Metric::rgpu_lights_sun);
+                span(GpuMark::LightsSelfIllum, GpuMark::LightsFirst, xray::perf::Metric::rgpu_lights_shadowed);
+                span(GpuMark::LightsFirst, GpuMark::Combine, xray::perf::Metric::rgpu_lights_tail);
                 span(GpuMark::Combine, GpuMark::CombSsao, xray::perf::Metric::rgpu_comb_ssao);
                 span(GpuMark::CombSsao, GpuMark::CombClear, xray::perf::Metric::rgpu_comb_clear);
                 span(GpuMark::CombClear, GpuMark::CombSky, xray::perf::Metric::rgpu_comb_sky);
                 span(GpuMark::CombSky, GpuMark::Comb1, xray::perf::Metric::rgpu_comb_combine1);
                 span(GpuMark::Comb1, GpuMark::CombForward, xray::perf::Metric::rgpu_comb_forward);
+                // G2: render_forward split (graph(1)+fade, render_sorted, the rest = RenderLast + PP-UI)
+                span(GpuMark::Comb1, GpuMark::CombFwdGraph, xray::perf::Metric::rgpu_comb_fwd_graph);
+                span(GpuMark::CombFwdGraph, GpuMark::CombFwdSorted, xray::perf::Metric::rgpu_comb_fwd_sorted);
+                span(GpuMark::CombFwdSorted, GpuMark::CombForward, xray::perf::Metric::rgpu_comb_fwd_tail);
                 span(GpuMark::CombForward, GpuMark::CombVolumetric, xray::perf::Metric::rgpu_comb_volumetric);
                 span(GpuMark::CombVolumetric, GpuMark::CombBloom, xray::perf::Metric::rgpu_comb_bloom);
                 span(GpuMark::CombBloom, GpuMark::CombDistort, xray::perf::Metric::rgpu_comb_distort);
