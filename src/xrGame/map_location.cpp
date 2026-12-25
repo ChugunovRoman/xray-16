@@ -64,34 +64,37 @@ void CMapLocation::destroy()
     delete_data(m_complex_spot_border_na);
 }
 
-void CMapLocation::LoadSpot(pcstr type)
+void CMapLocation::LoadSpot(pcstr type, bool reload)
 {
     auto& uiXml = CMapManager::m_uiSpotXml;
 
     string512 path_base, path;
     xr_strcpy(path_base, type);
     R_ASSERT3(uiXml.NavigateToNode(path_base, 0), "XML node not found in file map_spots.xml", path_base);
-    pcstr s = uiXml.ReadAttrib(path_base, 0, "hint", "no hint");
-    SetHint(s);
-
-    s = uiXml.ReadAttrib(path_base, 0, "store", nullptr);
-    if (s)
-        m_flags.set(eSerailizable, true);
-
-    s = uiXml.ReadAttrib(path_base, 0, "no_offline", nullptr);
-    if (s)
-        m_flags.set(eHideInOffline, true);
-
-    m_ttl = uiXml.ReadAttribInt(path_base, 0, "ttl", 0);
-    if (m_ttl > 0)
+    if (!reload)
     {
-        m_flags.set(eTTL, true);
-        UpdateTTL();
-    }
+        pcstr s = uiXml.ReadAttrib(path_base, 0, "hint", "no hint");
+        SetHint(s);
 
-    s = uiXml.ReadAttrib(path_base, 0, "pos_to_actor", nullptr);
-    if (s)
-        m_flags.set(ePosToActor, true);
+        s = uiXml.ReadAttrib(path_base, 0, "store", nullptr);
+        if (s)
+            m_flags.set(eSerailizable, true);
+
+        s = uiXml.ReadAttrib(path_base, 0, "no_offline", nullptr);
+        if (s)
+            m_flags.set(eHideInOffline, true);
+
+        m_ttl = uiXml.ReadAttribInt(path_base, 0, "ttl", 0);
+        if (m_ttl > 0)
+        {
+            m_flags.set(eTTL, true);
+            UpdateTTL();
+        }
+
+        s = uiXml.ReadAttrib(path_base, 0, "pos_to_actor", nullptr);
+        if (s)
+            m_flags.set(ePosToActor, true);
+    }
 
     strconcat(path, path_base, ":level_map");
     XML_NODE node = uiXml.NavigateToNode(path, 0);

@@ -181,6 +181,7 @@ constexpr pcstr kBuiltinNames[] = {
     "actor_on_before_hit_ex",
     "game_on_before_save",
     "plugin_on_reloaded",
+    "npc_on_before_health_damage",
 };
 static_assert(std::size(kBuiltinNames) == static_cast<size_t>(EBuiltin::Count_) - 1, "kBuiltinNames != EBuiltin");
 
@@ -251,6 +252,7 @@ constexpr pcstr kBuiltinSchemas[] = {
     "oNvo?IIN", // actor_on_before_hit_ex (actor, power, dir, who, bone, hit type, impulse)
     "ss",       // game_on_before_save (save name, kind: "quicksave" | "save" | "autosave")
     "sss?",     // plugin_on_reloaded (addon id, how: "plugin_reload" | "addon_reload", level name or nil)
+    "oNNo?II",  // npc_on_before_health_damage (npc, available HP, damage, who, bone, hit type)
 };
 static_assert(std::size(kBuiltinSchemas) == std::size(kBuiltinNames), "kBuiltinSchemas != kBuiltinNames");
 
@@ -261,6 +263,7 @@ constexpr pcstr kBuiltinResultEvents[] = {
     "relation_on_before_action",
     "actor_on_before_hit_ex", // plans/addon_api_ideas (group plugin)
     "game_on_before_save",
+    "npc_on_before_health_damage",
 };
 
 GwpEventId InternIn(Bus& bus, pcstr name);
