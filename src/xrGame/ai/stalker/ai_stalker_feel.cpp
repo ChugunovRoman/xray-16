@@ -15,6 +15,10 @@
 #include "inventory_item.h"
 #include "memory_manager.h"
 #include "visual_memory_manager.h"
+#include "enemy_manager.h"
+#include "Missile.h"
+#include "Grenade.h"
+#include "Explosive.h"
 #include "sight_manager.h"
 #include "stalker_movement_manager_smart_cover.h"
 #include "stalker_animation_manager.h"
@@ -26,7 +30,7 @@ extern Flags32 psAI_Flags;
 
 bool CAI_Stalker::feel_vision_isRelevant(IGameObject* O)
 {
-    if (!g_Alive())
+    if (!g_Alive() || !O)
         return false;
     // 45-engine-ai-audit.md, F12: an entity is relevant without the second cast (both casts only read; the inventory
     // item one is asked only when the first gave nothing) - ~4000 objects a frame go through here
@@ -34,6 +38,14 @@ bool CAI_Stalker::feel_vision_isRelevant(IGameObject* O)
         return (true);
     if (!smart_cast<CInventoryItem*>(O))
         return (false);
+    // While actively engaged in combat with a weapon, skip non-explosive dropped inventory items
+    // so they cannot starve the per-NPC vision ray budget. Grenades/missiles/explosives stay relevant!
+    if (memory().enemy().selected() != nullptr && m_best_item_to_kill != nullptr)
+    {
+        if (smart_cast<CMissile*>(O) || smart_cast<CGrenade*>(O) || smart_cast<CExplosive*>(O))
+            return (true);
+        return (false);
+    }
     //	if (E && (E->g_Team() == g_Team()))			return false;
     return (true);
 }

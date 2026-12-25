@@ -43,6 +43,7 @@
 #include "xrEngine/profiler.h"
 #include "npc_cpp_profile.h"
 #include "performance_cvars.h"
+#include "npc_update_cl_delta.h"
 #include "date_time.h"
 #include "CharacterPhysicsSupport.h"
 #include "ai/monsters/snork/snork.h"
@@ -54,6 +55,8 @@
 #include "client_spawn_manager.h"
 #include "moving_object.h"
 #include "level_path_manager.h"
+#include "Missile.h"
+#include "Explosive.h"
 #include "VisionBatch.h"
 
 // Lain: added
@@ -275,6 +278,7 @@ void CCustomMonster::reinit()
 
     m_client_update_delta = 0;
     m_last_client_update_time = Device.dwTimeGlobal;
+    m_last_client_update_frame = 0;
 
     m_vision_pipeline_phase = EVisionPipelinePhase::QueryFrustum;
     m_dwLastUpdateTime = 0xffffffff;
@@ -575,26 +579,23 @@ void CCustomMonster::UpdateCL()
     {
         UCL_PROFILE_SCOPE(Game, Delta);
         ZoneScopedN("ucl_cm_client_delta");
-        const u32 elapsed = Device.dwTimeGlobal - m_last_client_update_time;
-        // The UpdateCL LOD (stage 3 of plans/optimization_arch/NPC_UPDATECL_WORKERS_2026-10-08.md): the first full
-        // UpdateCL after a run of LOD skips covers 2-3 frames, 160-240 ms at 80 ms a frame. The usual 100 ms clamp
-        // would take the rest away from the movement along the path (move_along_path), the look (Exec_Look) and
-        // the sound player: the NPC would walk slower than its neighbours. Lift it to the LOD time cap then (the
-        // LOD itself does not skip past that cap, CAI_Stalker::TrySkipUpdateCLLod); every other UpdateCL keeps 100
-        u32 clamp_ms = 100;
-        if (ucl_lod_skipped_last_frame())
+        // Continuous per-frame UpdateCL keeps the vanilla 100 ms hitch clamp; LOD-skipped frames keep
+        // npc_perf_ucl_lod_max_delta_ms (250 ms); live off-screen NPCs waking on scheduled crow cadence
+        // (100..625 ms, multi-frame gap outside precache) raise the cap up to min((1000+t_max)/2+75, 700) ms
+        // so move_along_path preserves real movement time without adding extra UpdateCL calls.
+        const auto delta = npc_update_cl::compute_client_update_delta(Device.dwTimeGlobal, m_last_client_update_time,
+            Device.dwFrame, m_last_client_update_frame, g_Alive(), Device.dwPrecacheFrame != 0,
+            ucl_lod_skipped_last_frame(), npc_perf_ucl_lod_max_delta_ms, shedule.t_max);
+        if (delta.lod_after_skip && npc_cpp_profile::enabled())
         {
-            clamp_ms = _max(clamp_ms, u32(npc_perf_ucl_lod_max_delta_ms));
-            if (npc_cpp_profile::enabled())
-            {
-                npc_cpp_profile::count(ENpcCppProfileStage::UclLodAfterSkip);
-                npc_cpp_profile::count(ENpcCppProfileStage::UclLodAfterSkipMs, _min(elapsed, clamp_ms));
-                if (elapsed > clamp_ms)
-                    npc_cpp_profile::count(ENpcCppProfileStage::UclLodDeltaCapHit);
-            }
+            npc_cpp_profile::count(ENpcCppProfileStage::UclLodAfterSkip);
+            npc_cpp_profile::count(ENpcCppProfileStage::UclLodAfterSkipMs, delta.delta_ms);
+            if (delta.elapsed_ms > delta.clamp_ms)
+                npc_cpp_profile::count(ENpcCppProfileStage::UclLodDeltaCapHit);
         }
-        m_client_update_delta = _min(elapsed, clamp_ms);
+        m_client_update_delta = delta.delta_ms;
         m_last_client_update_time = Device.dwTimeGlobal;
+        m_last_client_update_frame = Device.dwFrame;
     }
 
 #ifdef DEBUG
@@ -980,26 +981,16 @@ void CCustomMonster::eye_pp_s2_prepare()
         const u32 total = static_cast<u32>(feel_visible.size());
         const u32 budget = _min(total, vision_rays_budget()); // LOD-aware cap on rays per NPC per pass
 
-        u32 start_index = 0;
-        if (total > budget && budget > 0)
-        {
-            if (m_trace_cursor >= total)
-                m_trace_cursor = 0;
-            start_index = m_trace_cursor;
-            m_trace_cursor = (m_trace_cursor + budget) % total;
-        }
-
         Fvector& P = eye_matrix.c;
-        for (u32 trace_idx = 0; trace_idx < budget; ++trace_idx)
+        auto trace_item = [&](const u32 idx)
         {
-            const u32 idx = total > 0 ? (start_index + trace_idx) % total : 0;
             feel_visible_Item& item = feel_visible[idx];
             feel_visible_Item* I = &item;
 
-            if (!I->O->GetCForm())
+            if (!I->O || !I->O->GetCForm())
             {
                 I->fuzzy = -1;
-                continue;
+                return;
             }
 
             I->cp_LR_dst = I->O->Position();
@@ -1013,7 +1004,7 @@ void CCustomMonster::eye_pp_s2_prepare()
             if (fis_zero(D.magnitude()))
             {
                 I->fuzzy = 1.f;
-                continue;
+                return;
             }
 
             float f = D.magnitude() + .2f;
@@ -1038,7 +1029,7 @@ void CCustomMonster::eye_pp_s2_prepare()
                         I->fuzzy += Feel::fuzzy_update_vis * dt;
                         clamp(I->fuzzy, -.5f, 1.f);
                     }
-                    continue;
+                    return;
                 }
 
                 // Cache check: stale tri
@@ -1062,7 +1053,7 @@ void CCustomMonster::eye_pp_s2_prepare()
                     I->fuzzy -= Feel::fuzzy_update_novis * dt;
                     clamp(I->fuzzy, -.5f, 1.f);
                     I->cp_LP = I->O->get_new_local_point_on_mesh(I->bone_id);
-                    continue;
+                    return;
                 }
 
                 // Cache miss — add ray to batch
@@ -1074,6 +1065,114 @@ void CCustomMonster::eye_pp_s2_prepare()
                 // Near — always visible
                 I->fuzzy += Feel::fuzzy_update_vis * dt;
                 clamp(I->fuzzy, -.5f, 1.f);
+            }
+        };
+
+        if (total <= budget)
+        {
+            for (u32 idx = 0; idx < total; ++idx)
+                trace_item(idx);
+        }
+        else if (budget > 0)
+        {
+            // Prioritize living CEntityAlive (especially enemies within 25m and newly-entered explosives/missiles)
+            // ahead of corpses and dropped items so crowded levels cannot starve close-range threat detection.
+            constexpr float PRIORITY_ENEMY_NEAR_DIST_SQR = 25.f * 25.f;
+            constexpr u32 MAX_PRIORITY_TRACE = 32u;
+
+            u32 tier0[MAX_PRIORITY_TRACE];
+            u32 tier0_cnt = 0;
+            u32 tier1[MAX_PRIORITY_TRACE];
+            u32 tier1_cnt = 0;
+            u32 tier2[MAX_PRIORITY_TRACE];
+            u32 tier2_cnt = 0;
+
+            for (u32 i = 0; i < total; ++i)
+            {
+                const feel_visible_Item& item = feel_visible[i];
+                IGameObject* const obj = item.O;
+                if (!obj || !obj->GetCForm())
+                    continue;
+
+                if (const CEntityAlive* const ea = smart_cast<const CEntityAlive*>(obj))
+                {
+                    if (!ea->g_Alive())
+                        continue;
+
+                    const bool is_enemy = is_relation_enemy(ea);
+                    const float dist_sqr = P.distance_to_sqr(ea->Position());
+                    if (is_enemy && dist_sqr <= PRIORITY_ENEMY_NEAR_DIST_SQR)
+                    {
+                        if (tier0_cnt < MAX_PRIORITY_TRACE)
+                            tier0[tier0_cnt++] = i;
+                    }
+                    else if (is_enemy)
+                    {
+                        if (tier1_cnt < MAX_PRIORITY_TRACE)
+                            tier1[tier1_cnt++] = i;
+                    }
+                    else if (dist_sqr <= PRIORITY_ENEMY_NEAR_DIST_SQR)
+                    {
+                        if (tier2_cnt < MAX_PRIORITY_TRACE)
+                            tier2[tier2_cnt++] = i;
+                    }
+                }
+                else if (item.mesh_point_pending && (smart_cast<CMissile*>(obj) || smart_cast<CExplosive*>(obj)))
+                {
+                    if (tier0_cnt < MAX_PRIORITY_TRACE)
+                        tier0[tier0_cnt++] = i;
+                }
+            }
+
+            u32 traced_prio[MAX_PRIORITY_TRACE * 2u];
+            u32 traced_prio_cnt = 0;
+            u32 traced_count = 0;
+
+            auto record_and_trace = [&](const u32 idx)
+            {
+                if (traced_prio_cnt < MAX_PRIORITY_TRACE * 2u)
+                    traced_prio[traced_prio_cnt++] = idx;
+                trace_item(idx);
+                ++traced_count;
+            };
+
+            // Tier 0: always trace nearby living enemies (<= 25m) and newly-entered missiles/explosives.
+            for (u32 i = 0; i < tier0_cnt; ++i)
+                record_and_trace(tier0[i]);
+
+            // Tier 1: distant living enemies within remaining ray budget.
+            for (u32 i = 0; i < tier1_cnt && traced_count < budget; ++i)
+                record_and_trace(tier1[i]);
+
+            // Tier 2: other nearby living entities within remaining ray budget.
+            for (u32 i = 0; i < tier2_cnt && traced_count < budget; ++i)
+                record_and_trace(tier2[i]);
+
+            // Remaining budget: round-robin over non-priority objects (corpses, dropped items, far allies).
+            if (m_trace_cursor >= total)
+                m_trace_cursor = 0;
+
+            u32 scanned = 0;
+            while (traced_count < budget && scanned < total)
+            {
+                const u32 idx = m_trace_cursor;
+                m_trace_cursor = (m_trace_cursor + 1u) % total;
+                ++scanned;
+
+                bool already_traced = false;
+                for (u32 p = 0; p < traced_prio_cnt; ++p)
+                {
+                    if (traced_prio[p] == idx)
+                    {
+                        already_traced = true;
+                        break;
+                    }
+                }
+                if (already_traced)
+                    continue;
+
+                trace_item(idx);
+                ++traced_count;
             }
         }
         g_vision_batch.EndEntry();
@@ -1121,7 +1220,7 @@ void CCustomMonster::eye_pp_s2_process()
         else
         {
             I->Cache_vis = ray.accumulated_vis;
-            I->Cache.set(ray.start, ray.dir, ray.range, ray.accumulated_vis >= vis_threshold);
+            I->Cache.set(ray.start, ray.dir, ray.range, false);
         }
 
         // No dynamic-object pass after the static result (deliberate perf trade-off, see Feel_Vision.h)

@@ -442,6 +442,7 @@ target_sources(xrGame PRIVATE
     CustomMonster.h
     WorldCommandBuffer.h
     CustomMonster_inline.h
+    npc_update_cl_delta.h
     CustomMonster_VCPU.cpp
     CustomOutfit_script.cpp
     CustomOutfit.cpp

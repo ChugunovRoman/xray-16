@@ -4,8 +4,10 @@
 
 #include "xrCDB/xr_area.h"
 #include "xrCDB/xrCDB.h"
+#include "xrCDB/xrCDB_ray_filter.h"
 #include "xrEngine/IGame_Level.h"
 #include "xrMaterialSystem/GameMtlLib.h"
+#include "xrMaterialSystem/GameMtlRayFilter.h"
 
 #include "xrCore/Threading/ParallelFor.hpp"
 #include "xrCore/Threading/TaskManager.hpp"
@@ -104,36 +106,53 @@ void VisionBatch::AbortEntry()
 namespace
 {
 
-struct VisionTrace
+thread_local CDB::COLLIDER g_vision_batch_collider;
+
+struct VisionBatchFilterCtx
 {
-    VisionBatchRay& ray;
-    const CDB::MODEL& model;
+    const CDB::TRI* tris;
+    const Fvector* verts;
+    u32 count;
+    VisionBatchRay* ray;
+    float vis;
 };
 
-bool vision_hit(void* context, u32 id, float)
+bool vision_batch_static_filter(u32 prim_id, float /*hit_range*/, void* raw_ctx)
 {
-    auto& trace = *static_cast<VisionTrace*>(context);
-    const CDB::TRI& tri = trace.model.get_tris()[id];
-    const float transparency = GMLib.GetMaterialByIdx(tri.material)->fVisTransparencyFactor;
-    trace.ray.accumulated_vis *= transparency;
-
-    // Stop only on the same material as the old loop, never on a small accumulated product.
-    if (!fis_zero(transparency))
-        return true;
-
-    trace.ray.static_hit_opaque = true;
-    trace.ray.blocking_element = static_cast<int>(id);
-    const Fvector* verts = trace.model.get_verts();
-    for (u32 i = 0; i < 3; ++i)
-        trace.ray.blocking_verts[i].set(verts[tri.verts[i]]);
-    return false;
+    auto& c = *static_cast<VisionBatchFilterCtx*>(raw_ctx);
+    if (prim_id >= c.count)
+        return false;
+    const CDB::TRI& T = c.tris[prim_id];
+    const SGameMtl* mtl = GMLib.GetMaterialByIdx(T.material);
+    const auto res = game_mtl_ray::apply_static_vision_hit(
+        c.verts[T.verts[0]], c.verts[T.verts[1]], c.verts[T.verts[2]],
+        c.ray->dir, mtl->Flags.get(), mtl->fShootFactor, mtl->fVisTransparencyFactor, c.vis);
+    if (res.hit_opaque)
+    {
+        c.ray->static_hit_opaque = true;
+        c.ray->blocking_element = static_cast<int>(prim_id);
+        c.ray->blocking_verts[0].set(c.verts[T.verts[0]]);
+        c.ray->blocking_verts[1].set(c.verts[T.verts[1]]);
+        c.ray->blocking_verts[2].set(c.verts[T.verts[2]]);
+    }
+    return res.stop_ray;
 }
 
 void execute_one_ray(VisionBatchRay& ray, const CDB::MODEL& model)
 {
-    VisionTrace trace{ ray, model };
-    ray.accumulated_vis = 1.f;
-    CDB::detail::visit_ray_culled(model, ray.start, ray.dir, ray.range, vision_hit, &trace);
+    const CDB::TRI* tris = model.get_tris();
+    const Fvector* verts = model.get_verts();
+    const u32 count = model.get_tris_count();
+    if (!tris || !verts || !count)
+    {
+        ray.accumulated_vis = 1.f;
+        return;
+    }
+
+    VisionBatchFilterCtx ctx{tris, verts, count, &ray, 1.f};
+    CDB::ray_query_filtered(g_vision_batch_collider, CDB::OPT_ONLYFIRST, &model,
+        ray.start, ray.dir, ray.range, &vision_batch_static_filter, &ctx);
+    ray.accumulated_vis = ctx.vis;
 }
 
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)

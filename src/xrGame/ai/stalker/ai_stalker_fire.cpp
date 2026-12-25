@@ -68,6 +68,8 @@
 #include "xrEngine/xr_collide_form.h"
 #include "xrCDB/Frustum.h"
 #include "xrCDB/xrCDB.h"
+#include "xrMaterialSystem/GameMtlLib.h"
+#include "xrMaterialSystem/GameMtlRayFilter.h"
 #include "Actor.h"
 #include "game_type.h"
 #include "npc_cpp_profile.h"
@@ -91,6 +93,15 @@ float CAI_Stalker::GetWeaponAccuracy() const
 
     //влияние ранга на меткость
     base *= m_fRankDisperison;
+
+    // GW 2026-11-15: a scope on the weapon. The accuracy of an NPC depended only on his rank and posture, so a
+    // scoped rifle gave him nothing ("наш с прицелом мазал, а бандит с обычной пушкой попадал").
+    if (m_disp_scope_k != 1.f)
+    {
+        const CWeapon* weapon = smart_cast<const CWeapon*>(inventory().ActiveItem());
+        if (weapon && weapon->IsScopeAttached())
+            base *= m_disp_scope_k;
+    }
 
     if (!movement().path_completed())
     {
@@ -761,39 +772,59 @@ public:
 IC bool ray_query_callback(collide::rq_result& result, LPVOID params)
 {
     ray_query_param* param = (ray_query_param*)params;
+
+    if (result.O)
+    {
+        CEntityAlive* entity_alive = smart_cast<CEntityAlive*>(result.O);
+        if (entity_alive)
+        {
+            if (!entity_alive->g_Alive())
+                return (true);
+            if (result.range < param->m_pick_distance)
+                param->m_pick_distance = result.range;
+            if (param->m_holder->is_relation_enemy(entity_alive) &&
+                (entity_alive != Actor() || param->m_holder->memory().enemy().selected() == entity_alive))
+            {
+                param->m_can_kill_enemy = true;
+                return (true);
+            }
+            param->m_can_kill_member = true;
+            return (false);
+        }
+    }
+
+    const SGameMtl* mtl = nullptr;
+    if (!result.O)
+    {
+        const CDB::MODEL* model = Level().ObjectSpace.GetStaticModel();
+        const CDB::TRI* tris = Level().ObjectSpace.GetStaticTris();
+        const u32 count = model ? model->get_tris_count() : 0u;
+        if (tris && result.element >= 0 && static_cast<u32>(result.element) < count)
+            mtl = GMLib.GetMaterialByIdx(tris[result.element].material);
+    }
+    else if (IKinematics* V = smart_cast<IKinematics*>(result.O->Visual()))
+    {
+        const CBoneData& B = V->LL_GetData(static_cast<u16>(result.element));
+        mtl = GMLib.GetMaterialByIdx(B.game_mtl_idx);
+    }
+
+    static_assert(game_mtl_ray::kFlagPassable == SGameMtl::flPassable, "GameMtlRayFilter passable bit mismatch");
+    static_assert(game_mtl_ray::kFlagLiquid == SGameMtl::flLiquid, "GameMtlRayFilter liquid bit mismatch");
+
+    // Bullet-passable surfaces (reeds/bushes, wire fence, water, fake) do not stop bullets and must not stop
+    // firing/friendly-fire rays: otherwise allies behind reeds are missed by m_can_kill_member and enemies behind
+    // shootable foliage falsely fail m_can_kill_enemy / pick_distance.
+    if (mtl && game_mtl_ray::is_bullet_passable(mtl->Flags.get(), mtl->fShootFactor))
+        return (true);
+
     float power = param->m_holder->feel_vision_mtl_transp(result.O, result.element);
     param->m_power *= power;
 
-    //	if (power >= .05f) {
-    //		param->m_pick_distance			= result.range;
-    //		return							(true);
-    //	}
+    if (param->m_power > param->m_power_threshold)
+        return (true);
 
-    if (!result.O)
-    {
-        if (param->m_power > param->m_power_threshold)
-            return (true);
-
+    if (result.range < param->m_pick_distance)
         param->m_pick_distance = result.range;
-        return (false);
-    }
-
-    CEntityAlive* entity_alive = smart_cast<CEntityAlive*>(result.O);
-    if (!entity_alive)
-    {
-        if (param->m_power > param->m_power_threshold)
-            return (true);
-
-        param->m_pick_distance = result.range;
-        return (false);
-    }
-
-    if (param->m_holder->is_relation_enemy(entity_alive))
-        param->m_can_kill_enemy = true;
-    else
-        param->m_can_kill_member = true;
-
-    param->m_pick_distance = result.range;
     return (false);
 }
 } // namespace detail::stalker::fire
@@ -832,7 +863,7 @@ IC bool ray_query_callback(collide::rq_result& result, LPVOID params)
 //   What changes: a side ray that misses the enemy no longer stops at a friend (or another enemy) far behind it.
 //   The coarse sphere test before the bone shapes is CCF_Skeleton::_RayQuery's own (bv_sphere before BuildState).
 // The tunables, saved (console_commands.cpp, CCC_Integer):
-int npc_ff_pick_cache_ms = 100; // ms: the oldest real pick the cache hands out
+int npc_ff_pick_cache_ms = 35; // ms: the oldest real pick the cache hands out
 int npc_ff_pick_cache_frames = 2; // the most frames in a row served from the cache
 int npc_ff_pick_cache_actor_dist = 4; // m: the actor nearer to the line of fire -> a real pick
 int npc_ff_pick_cut_behind = 5; // m: how far behind the enemy the rays still see objects
@@ -845,7 +876,7 @@ constexpr float stalker_ff_side_angle = PI_DIV_8 * .125f;
 // The candidate cone: wider than the side rays, its apex behind the muzzle and its far end past the ray range, so it
 // holds every bounding sphere one of the rays may cross
 constexpr float stalker_ff_cone_angle = stalker_ff_side_angle * 1.5f;
-constexpr float stalker_ff_apex_back = 1.f;
+constexpr float stalker_ff_apex_back = 1.5f;
 constexpr float stalker_ff_far_margin = 1.f;
 // A precise hit may lie a little outside the object's bounding sphere (a bone shape vs the spatial sphere): an object
 // is tested this much before the ray enters its sphere, so its hits are still handed over in distance order
@@ -855,6 +886,7 @@ struct stalker_ff_candidate
 {
     ICollisionForm* cform;
     Fsphere sphere; // the spatial sphere, the one q_ray tests
+    IGameObject* object;
 };
 
 struct stalker_ff_entry
@@ -2844,7 +2876,7 @@ static u32 collect_fire_candidates(const xr_vector<ISpatial*>& spatial, xr_vecto
             continue;
         if (object == actor)
             actorIndex = u32(candidates.size());
-        candidates.push_back({form, entry->GetSpatialData().sphere});
+        candidates.push_back({form, entry->GetSpatialData().sphere, object});
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
         if (fire_pipeline::apply.plan)
             fire_pipeline::apply.bind(entry, candidates.back().sphere);
@@ -2858,7 +2890,7 @@ static u32 collect_fire_candidates(const xr_vector<ISpatial*>& spatial, xr_vecto
         if (form && form->Type() == cftObject && (actor->GetSpatialData().type & STYPE_COLLIDEABLE))
         {
             actorIndex = u32(candidates.size());
-            candidates.push_back({form, actor->GetSpatialData().sphere});
+            candidates.push_back({form, actor->GetSpatialData().sphere, actor});
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
             if (fire_pipeline::apply.plan)
                 fire_pipeline::apply.bind(nullptr, candidates.back().sphere);
@@ -3000,7 +3032,13 @@ bool stalker_ff_static_hit(void* context, u32 id, float distance)
 {
     auto& trace = *static_cast<stalker_ff_static_trace*>(context);
     trace.hits.append_result(nullptr, distance, static_cast<int>(id), false);
-    if (distance >= trace.blocker || trace.self.feel_vision_mtl_transp(nullptr, id) != 0.f)
+    const CDB::MODEL* model = Level().ObjectSpace.GetStaticModel();
+    const CDB::TRI* tris = Level().ObjectSpace.GetStaticTris();
+    const SGameMtl* mtl = (model && tris && id < model->get_tris_count()) ?
+        GMLib.GetMaterialByIdx(tris[id].material) : nullptr;
+    if (distance >= trace.blocker ||
+        (mtl && game_mtl_ray::is_bullet_passable(mtl->Flags.get(), mtl->fShootFactor)) ||
+        trace.self.feel_vision_mtl_transp(nullptr, id) != 0.f)
         return true;
 
     trace.blocker = distance;
@@ -3511,7 +3549,7 @@ void CAI_Stalker::can_kill_entity_from(const Fvector& position, Fvector directio
 
 IC float CAI_Stalker::start_pick_distance() const
 {
-    float result = 50.f;
+    float result = 150.f;
     if (!memory().enemy().selected())
         return (result);
 
@@ -4127,7 +4165,11 @@ public:
                 world->level = Level().ObjectSpace.GetStaticModel();
                 world->opaque.reserve(GMLib.CountMaterial());
                 for (size_t i = 0; i < GMLib.CountMaterial(); ++i)
-                    world->opaque.push_back(GMLib.GetMaterialByIdx(u16(i))->fVisTransparencyFactor == 0.f);
+                {
+                    const SGameMtl* mtl = GMLib.GetMaterialByIdx(u16(i));
+                    const bool bullet_passable = game_mtl_ray::is_bullet_passable(mtl->Flags.get(), mtl->fShootFactor);
+                    world->opaque.push_back(!bullet_passable && mtl->fVisTransparencyFactor == 0.f);
+                }
             }
             work->inputs = std::make_unique<Inputs>();
             work->inputs->world = world;
@@ -4707,7 +4749,32 @@ void CAI_Stalker::update_can_kill_info()
     const u64 depStart = depCall.owner == this ? xray::perf::Ticks() : 0;
 #endif
     stalker_ff_gather(this, position, direction, distance, cut);
-    can_kill_entity_from(position, direction, distance);
+    Fvector aim_dir = direction;
+    aim_dir.normalize_safe();
+    const Fvector& self_pos = Position();
+    for (const stalker_ff_candidate& cand : stalker_ff.candidates)
+    {
+        CEntityAlive* entity_alive = smart_cast<CEntityAlive*>(cand.object);
+        if (!entity_alive || !entity_alive->g_Alive())
+            continue;
+        if (is_relation_enemy(entity_alive) &&
+            (entity_alive != Actor() || memory().enemy().selected() == entity_alive))
+            continue;
+        const Fvector& other_pos = entity_alive->Position();
+        if (_abs(other_pos.y - self_pos.y) >= 1.8f)
+            continue;
+        Fvector delta;
+        delta.sub(other_pos, self_pos);
+        const float dist_sqr_2d = delta.x * delta.x + delta.z * delta.z;
+        const float along = delta.dotproduct(aim_dir);
+        if (dist_sqr_2d < _sqr(0.55f) || (dist_sqr_2d < _sqr(0.95f) && along > -0.25f))
+        {
+            m_can_kill_member = true;
+            break;
+        }
+    }
+    if (!m_can_kill_member)
+        can_kill_entity_from(position, direction, distance);
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
     fire_pipeline::apply.finish();
 #endif
@@ -4759,6 +4826,20 @@ bool CAI_Stalker::ff_pick_cache_reuse(const Fvector& position, const Fvector& di
     if (enemy_id != m_ff_cache_enemy || !item || item->object_id() != m_ff_cache_item)
     {
         PERF_INC(npc_ff_cache_miss_target);
+        return false;
+    }
+    if (enemy && Position().distance_to_sqr(enemy->Position()) < _sqr(10.f))
+    {
+        PERF_INC(npc_ff_cache_miss_target);
+        return false;
+    }
+
+    const MonsterSpace::SBoneRotation& body_angles = movement().body_orientation();
+    const MonsterSpace::SBoneRotation& head_angles = movement().head_orientation();
+    if (angle_difference(body_angles.current.yaw, body_angles.target.yaw) > 0.02f ||
+        angle_difference(head_angles.current.yaw, head_angles.target.yaw) > 0.02f)
+    {
+        PERF_INC(npc_ff_cache_miss_moved);
         return false;
     }
 
@@ -4978,6 +5059,12 @@ void CAI_Stalker::wounded(bool value)
     if (!m_wounded)
         return;
 
+    if (critically_wounded())
+    {
+        remove_critical_hit();
+        critical_wounded_state_stop();
+    }
+
     character_physics_support()->RequestDestroyCharacter();
 
     if (!agent_manager().member().registered_in_combat(this))
@@ -5102,7 +5189,9 @@ void CAI_Stalker::update_throw_params()
 #else
     m_throw_position = Position();
 
-    CMissile* const pMissile = dynamic_cast<CMissile*>(inventory().ActiveItem());
+    CMissile* pMissile = dynamic_cast<CMissile*>(inventory().ActiveItem());
+    if (!pMissile)
+        pMissile = dynamic_cast<CMissile*>(inventory().ItemFromSlot(GRENADE_SLOT));
     if (pMissile)
     {
         static const LPCSTR third_person_offset_id = "third_person_throw_point_offset";

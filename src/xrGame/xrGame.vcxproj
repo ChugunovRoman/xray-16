@@ -676,6 +676,7 @@
     <ClInclude Include="WorldCommandBuffer.h" />
     <ClInclude Include="CustomMonster.h" />
     <ClInclude Include="CustomMonster_inline.h" />
+    <ClInclude Include="npc_update_cl_delta.h" />
     <ClInclude Include="CustomOutfit.h" />
     <ClInclude Include="CustomRocket.h" />
     <ClInclude Include="CustomZone.h" />

@@ -39,6 +39,40 @@ static const u32 ENEMY_INERTIA_TIME_FROM_ACTOR = 6000;
 static const u32 ENEMY_USEFUL_CALLBACK_CACHE_TTL_MS = 250;
 static const size_t ENEMY_USEFUL_CALLBACK_CACHE_SIZE = 32;
 
+namespace
+{
+constexpr float CQB_FAR_SELECTED_RECHECK_DIST_SQR = 15.f * 15.f;
+constexpr u32 CQB_FAR_SELECTED_RECHECK_INTERVAL_MS = 200u;
+constexpr float CQB_INERTIA_BYPASS_DIST = 12.f;
+constexpr float CQB_INERTIA_BYPASS_MARGIN = 4.f;
+
+struct SFarEnemyRecheckSlot
+{
+    u16 object_id{u16(-1)};
+    u32 last_recheck_ms{0};
+};
+
+constexpr u32 FAR_RECHECK_SLOTS = 2048u;
+SFarEnemyRecheckSlot s_far_recheck_slots[FAR_RECHECK_SLOTS];
+
+bool due_for_far_enemy_recheck(const u16 object_id, const u32 now_ms)
+{
+    const SFarEnemyRecheckSlot& slot = s_far_recheck_slots[object_id & (FAR_RECHECK_SLOTS - 1u)];
+    if (slot.object_id != object_id)
+        return true;
+    if (now_ms < slot.last_recheck_ms)
+        return true;
+    return (now_ms - slot.last_recheck_ms) >= CQB_FAR_SELECTED_RECHECK_INTERVAL_MS;
+}
+
+void mark_far_enemy_rechecked(const u16 object_id, const u32 now_ms)
+{
+    SFarEnemyRecheckSlot& slot = s_far_recheck_slots[object_id & (FAR_RECHECK_SLOTS - 1u)];
+    slot.object_id = object_id;
+    slot.last_recheck_ms = now_ms;
+}
+} // namespace
+
 #ifdef _DEBUG
 bool g_enemy_manager_second_update = false;
 #endif // _DEBUG
@@ -402,6 +436,19 @@ bool CEnemyManager::change_from_wounded(const CEntityAlive* current, const CEnti
 
 IC bool CEnemyManager::enemy_inertia(const CEntityAlive* previous_enemy) const
 {
+    // CQB preemption: bypass target-switch inertia when the new enemy is visible now,
+    // within <= 12m, and meaningfully closer than the previous enemy.
+    if (m_selected && previous_enemy && m_object->memory().visual().visible_now(m_selected))
+    {
+        const float d_new = m_object->Position().distance_to(m_selected->Position());
+        if (d_new <= CQB_INERTIA_BYPASS_DIST)
+        {
+            const float d_prev = m_object->Position().distance_to(previous_enemy->Position());
+            if (d_new + CQB_INERTIA_BYPASS_MARGIN < d_prev)
+                return (false);
+        }
+    }
+
     if (smart_cast<CActor const*>(m_selected))
         return (Device.dwTimeGlobal <= (m_last_enemy_change + ENEMY_INERTIA_TIME_TO_ACTOR));
 
@@ -526,6 +573,18 @@ bool CEnemyManager::need_update(const bool& only_wounded) const
             return (true);
     }
 
+    // Periodically re-check (~200ms) when the current target is > 15m away and other enemies exist,
+    // so a close-range rusher can preempt a distant visible target without waiting to be hit.
+    if (enable_enemy_change() && m_objects.size() > 1)
+    {
+        const float sel_dist_sqr = m_object->Position().distance_to_sqr(selected()->Position());
+        if (sel_dist_sqr > CQB_FAR_SELECTED_RECHECK_DIST_SQR &&
+            due_for_far_enemy_recheck(m_object->ID(), Device.dwTimeGlobal))
+        {
+            return (true);
+        }
+    }
+
     //	if (Actor() && m_object->memory().visual().visible_now(Actor()))
     //		return					(true);
 
@@ -629,6 +688,8 @@ void CEnemyManager::try_change_enemy()
 
     if (!should_update)
         return;
+
+    mark_far_enemy_rechecked(m_object->ID(), Device.dwTimeGlobal);
 
     {
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerEnemyInertedUpdate);

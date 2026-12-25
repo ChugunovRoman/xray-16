@@ -50,6 +50,9 @@
 #include "ui/UIMainIngameWnd.h"
 #include "UIZoneMap.h"
 #include "xrCDB/xr_collide_defs.h"
+#include "xrCDB/xrCDB_ray_filter.h"
+#include "xrMaterialSystem/GameMtlLib.h"
+#include "xrMaterialSystem/GameMtlRayFilter.h"
 #include "xrNetServer/NET_Messages.h"
 #include "bodycam_motion.h"
 #include "WeaponKnife.h"
@@ -1194,6 +1197,111 @@ u32 g_get_target_element()
 	return 0;
 }
 
+// Find the first surface that can serve as a wall for an animated cover pose.
+// The ordinary ray still sees passable and fully penetrable surfaces.
+static float ray_pick_solid(const Fvector& start, const Fvector& direction, float range, bool tree_only)
+{
+    if (!g_pGameLevel || !_valid(start) || !_valid(direction) || !_valid(range) || range <= 0.f ||
+        !fsimilar(direction.square_magnitude(), 1.f, EPS_L))
+        return -1.f;
+
+    auto& space = Level().ObjectSpace;
+    const auto* model = space.GetStaticModel();
+    const auto* triangles = space.GetStaticTris();
+    const auto count = model ? model->get_tris_count() : 0u;
+    if (!triangles || !count)
+        return -1.f;
+
+    struct SolidFilterCtx
+    {
+        const CDB::TRI* triangles;
+        u32 count;
+    };
+    SolidFilterCtx ctx{triangles, count};
+    const auto is_solid = [](u32 prim_id, float /*hit_range*/, void* raw_ctx) -> bool
+    {
+        const auto& c = *static_cast<const SolidFilterCtx*>(raw_ctx);
+        if (prim_id >= c.count)
+            return false;
+        const auto* material = GMLib.GetMaterialByIdx(c.triangles[prim_id].material);
+        return !game_mtl_ray::is_bullet_passable(material->Flags.get(), material->fShootFactor);
+    };
+
+    // Single-pass filtered BVH query: OPT_ONLYNEAREST shrinks rRange on each accepted solid hit
+    // (pruning all farther subtrees), while skipping flPassable / fShootFactor <= EPS foliage
+    // without a second untruncated RayQuery, heap allocation, or sort.
+    static thread_local CDB::COLLIDER collider;
+    CDB::ray_query_filtered(
+        collider, CDB::OPT_ONLYNEAREST | CDB::OPT_CULL, model, start, direction, range, is_solid, &ctx);
+    if (!collider.r_count())
+        return -1.f;
+
+    const auto& hit = *collider.r_begin();
+    if (hit.id < 0 || static_cast<u32>(hit.id) >= count)
+        return -1.f;
+    const auto* material = GMLib.GetMaterialByIdx(triangles[hit.id].material);
+    return !tree_only || xr_strcmp(material->m_Name.c_str(), "materials\\tree_trunk") == 0 ? hit.range : -1.f;
+}
+
+static float ray_pick_cover(const Fvector& start, const Fvector& direction, float range)
+{
+    return ray_pick_solid(start, direction, range, false);
+}
+
+static float ray_pick_tree(const Fvector& start, const Fvector& direction, float range)
+{
+    return ray_pick_solid(start, direction, range, true);
+}
+
+// What an NPC eye ray keeps after the static surfaces on the segment, accumulated as Feel::Vision does:
+// the product of their vision transparency factors (1 - clear, 0 - opaque). A bush or a branch can be
+// passable for bullets and the cover rays above, yet the engine vision does not see through it.
+static float ray_vision_transparency(const Fvector& start, const Fvector& direction, float range)
+{
+    if (!g_pGameLevel || !_valid(start) || !_valid(direction) || !_valid(range) || range <= 0.f ||
+        !fsimilar(direction.square_magnitude(), 1.f, EPS_L))
+        return -1.f;
+
+    auto& space = Level().ObjectSpace;
+    const auto* model = space.GetStaticModel();
+    const auto* triangles = space.GetStaticTris();
+    const auto* verts = space.GetStaticVerts();
+    const auto count = model ? model->get_tris_count() : 0u;
+    if (!triangles || !verts || !count)
+        return -1.f;
+
+    // Single-pass filtered BVH query with OPT_ONLYFIRST (no OPT_CULL): non-foliage back-faces are skipped inside
+    // apply_static_vision_hit to preserve exact OPT_CULL behavior on solid geometry, while single-sided foliage
+    // (materials\bush, materials\bush_sux) attenuates visibility symmetrically from both sides. Triggers immediate
+    // BVH early-exit the instant visibility reaches 0.
+    struct VisionTransparencyFilterCtx
+    {
+        const CDB::TRI* triangles;
+        const Fvector* verts;
+        u32 count;
+        Fvector dir;
+        float visibility;
+    };
+    VisionTransparencyFilterCtx ctx{triangles, verts, count, direction, 1.f};
+    const auto check_opaque = [](u32 prim_id, float /*hit_range*/, void* raw_ctx) -> bool
+    {
+        auto& c = *static_cast<VisionTransparencyFilterCtx*>(raw_ctx);
+        if (prim_id >= c.count)
+            return false;
+        const CDB::TRI& T = c.triangles[prim_id];
+        const auto* material = GMLib.GetMaterialByIdx(T.material);
+        return game_mtl_ray::apply_static_vision_hit(
+            c.verts[T.verts[0]], c.verts[T.verts[1]], c.verts[T.verts[2]],
+            c.dir, material->Flags.get(), material->fShootFactor, material->fVisTransparencyFactor,
+            c.visibility).stop_ray;
+    };
+
+    static thread_local CDB::COLLIDER collider;
+    CDB::ray_query_filtered(
+        collider, CDB::OPT_ONLYFIRST, model, start, direction, range, check_opaque, &ctx);
+    return collider.r_count() ? 0.f : ctx.visibility;
+}
+
 u8 get_active_cam()
 {
     CActor* actor = smart_cast<CActor*>(Level().CurrentViewEntity());
@@ -1374,6 +1482,9 @@ void CLevel::script_register(lua_State* luaState)
         def("get_target_obj", &g_get_target_obj),
         def("get_target_dist", &g_get_target_dist),
         def("get_target_element", &g_get_target_element), // Can get bone cursor is targeting
+        def("ray_pick_cover", &ray_pick_cover),
+        def("ray_pick_tree", &ray_pick_tree),
+        def("ray_vision_transparency", &ray_vision_transparency),
         def("get_actor_body_state", +[]() -> u32
         {
             if (!g_actor)

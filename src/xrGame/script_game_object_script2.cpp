@@ -331,6 +331,7 @@ luabind::class_<CScriptGameObject>& script_register_game_object1(luabind::class_
         .def("set_range", &CScriptGameObject::set_range)
 
         .def("head_orientation", &CScriptGameObject::head_orientation)
+        .def("head_target_orientation", &CScriptGameObject::head_target_orientation)
 
         .def("set_actor_position", &CScriptGameObject::SetActorPosition)
         .def("set_actor_direction", &CScriptGameObject::SetActorDirection)

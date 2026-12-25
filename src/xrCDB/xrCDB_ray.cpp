@@ -3,6 +3,7 @@
 
 #include "xrCore/_fbox.h"
 #include "xrCDB.h"
+#include "xrCDB_ray_filter.h"
 
 #if defined(XR_ARCHITECTURE_X86) || defined(XR_ARCHITECTURE_X64) || defined(XR_ARCHITECTURE_E2K) || defined(XR_ARCHITECTURE_PPC64)
 #include <xmmintrin.h>
@@ -219,7 +220,7 @@ struct ray_visit_state
     bool stopped = false;
 };
 
-template <bool bUseSSE, bool bCull, bool bFirst, bool bNearest, bool bVisit = false>
+template <bool bUseSSE, bool bCull, bool bFirst, bool bNearest, bool bVisit = false, bool bFiltered = false>
 class alignas(16) ray_collider
 {
 public:
@@ -227,16 +228,21 @@ public:
     Destination* dest;
     TRI* tris;
     Fvector* verts;
+    ray_filter_fn filter;
+    void* filter_ctx;
 
     ray_t ray;
     float rRange;
     float rRange2;
 
-    IC void _init(Destination* CL, Fvector* V, TRI* T, const Fvector& C, const Fvector& D, float R)
+    IC void _init(Destination* CL, Fvector* V, TRI* T, const Fvector& C, const Fvector& D, float R,
+        ray_filter_fn F = nullptr, void* FCtx = nullptr)
     {
         dest = CL;
         tris = T;
         verts = V;
+        filter = F;
+        filter_ctx = FCtx;
         ray.pos.set(C);
         ray.inv_dir.set(1.f, 1.f, 1.f).div(D);
         ray.fwd_dir.set(D);
@@ -348,6 +354,16 @@ public:
             return;
         if (r <= 0 || r > rRange)
             return;
+        if constexpr (bFiltered)
+        {
+            if constexpr (bNearest)
+            {
+                if (dest->r_count() && r >= dest->r_begin()->range)
+                    return;
+            }
+            if (!filter(prim, r, filter_ctx))
+                return;
+        }
 
         if constexpr (bVisit)
         {
@@ -494,9 +510,91 @@ void detail::visit_ray_culled(const MODEL& model, const Fvector& start, const Fv
     }
 }
 
+struct ActiveRayFilter
+{
+    ray_filter_fn fn{nullptr};
+    void* ctx{nullptr};
+};
+
+static thread_local ActiveRayFilter s_active_ray_filter{};
+
+template <bool bUseSSE, bool bCull, bool bFirst, bool bNearest>
+static void run_filtered_ray(COLLIDER* dest, const AABBNoLeafNode* root, Fvector* verts, TRI* tris,
+    const Fvector& r_start, const Fvector& r_dir, float r_range, ray_filter_fn filter, void* ctx)
+{
+    ray_collider<bUseSSE, bCull, bFirst, bNearest, false, true> RC;
+    RC._init(dest, verts, tris, r_start, r_dir, r_range, filter, ctx);
+    RC._stab(root);
+}
+
+template <bool bUseSSE>
+static void dispatch_filtered_ray(COLLIDER* dest, u32 ray_mode, const AABBNoLeafNode* root, Fvector* verts, TRI* tris,
+    const Fvector& r_start, const Fvector& r_dir, float r_range, ray_filter_fn filter, void* ctx)
+{
+    if (ray_mode & OPT_CULL)
+    {
+        if (ray_mode & OPT_ONLYFIRST)
+        {
+            if (ray_mode & OPT_ONLYNEAREST)
+                run_filtered_ray<bUseSSE, true, true, true>(dest, root, verts, tris, r_start, r_dir, r_range, filter, ctx);
+            else
+                run_filtered_ray<bUseSSE, true, true, false>(dest, root, verts, tris, r_start, r_dir, r_range, filter, ctx);
+        }
+        else
+        {
+            if (ray_mode & OPT_ONLYNEAREST)
+                run_filtered_ray<bUseSSE, true, false, true>(dest, root, verts, tris, r_start, r_dir, r_range, filter, ctx);
+            else
+                run_filtered_ray<bUseSSE, true, false, false>(dest, root, verts, tris, r_start, r_dir, r_range, filter, ctx);
+        }
+    }
+    else
+    {
+        if (ray_mode & OPT_ONLYFIRST)
+        {
+            if (ray_mode & OPT_ONLYNEAREST)
+                run_filtered_ray<bUseSSE, false, true, true>(dest, root, verts, tris, r_start, r_dir, r_range, filter, ctx);
+            else
+                run_filtered_ray<bUseSSE, false, true, false>(dest, root, verts, tris, r_start, r_dir, r_range, filter, ctx);
+        }
+        else
+        {
+            if (ray_mode & OPT_ONLYNEAREST)
+                run_filtered_ray<bUseSSE, false, false, true>(dest, root, verts, tris, r_start, r_dir, r_range, filter, ctx);
+            else
+                run_filtered_ray<bUseSSE, false, false, false>(dest, root, verts, tris, r_start, r_dir, r_range, filter, ctx);
+        }
+    }
+}
+
+void ray_query_filtered(COLLIDER& dest, u32 ray_mode, const MODEL* m_def, const Fvector& r_start,
+    const Fvector& r_dir, float r_range, ray_filter_fn filter, void* ctx)
+{
+    if (!m_def)
+    {
+        dest.r_clear();
+        return;
+    }
+    struct Guard
+    {
+        ActiveRayFilter prev;
+        Guard(ray_filter_fn f, void* c) : prev(s_active_ray_filter)
+        {
+            s_active_ray_filter = {f, c};
+        }
+        ~Guard() { s_active_ray_filter = prev; }
+    };
+    Guard guard(filter, ctx);
+    dest.ray_query(ray_mode, m_def, r_start, r_dir, r_range);
+}
+
 void COLLIDER::ray_query(u32 ray_mode, const MODEL* m_def, const Fvector& r_start, const Fvector& r_dir, float r_range)
 {
     ZoneScoped;
+    const ActiveRayFilter active = s_active_ray_filter;
+    if (active.fn)
+        s_active_ray_filter = {};
+
     m_def->syncronize();
     if (!m_def->tree)
     {
@@ -508,6 +606,17 @@ void COLLIDER::ray_query(u32 ray_mode, const MODEL* m_def, const Fvector& r_star
     const AABBNoLeafTree* T = (const AABBNoLeafTree*)m_def->tree->GetTree();
     const AABBNoLeafNode* N = T->GetNodes();
     r_clear();
+
+    if (active.fn)
+    {
+        if (CPU::HasSSE)
+            dispatch_filtered_ray<true>(this, ray_mode, N, m_def->verts, m_def->tris, r_start, r_dir, r_range,
+                active.fn, active.ctx);
+        else
+            dispatch_filtered_ray<false>(this, ray_mode, N, m_def->verts, m_def->tris, r_start, r_dir, r_range,
+                active.fn, active.ctx);
+        return;
+    }
 
     if (CPU::HasSSE)
     {
