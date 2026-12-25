@@ -287,6 +287,7 @@ public:
     virtual void save(NET_Packet& output_packet);
     virtual void load(IReader& input_packet);
     virtual bool net_SaveRelevant() { return inherited::net_SaveRelevant(); }
+    virtual bool AlwaysTheCrow() override;
     virtual void UpdateCL();
     virtual void shedule_Update(u32 dt);
 

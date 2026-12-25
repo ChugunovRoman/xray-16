@@ -38,7 +38,7 @@ bool xrServer::Process_event_reject(
     xr_vector<u16>::iterator c = std::find(C.begin(), C.end(), id_entity);
     if (c == C.end())
     {
-        Msg("! WARNING: SV: can't find children [%d] of parent [%d]", id_entity, e_parent);
+        Msg("! WARNING: SV: can't find children [%d] of parent [%d]", id_entity, id_parent);
         return false;
     }
 

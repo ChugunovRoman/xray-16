@@ -81,6 +81,20 @@ void LoadingScreenPump()
 bool g_bLoaded = false;
 ref_light precache_light = 0;
 
+// The precache light lives until the precache frames run out (RenderEnd). The frames are counted only while
+// the device renders, so leaving a level (or quitting) before that kept it registered in the level's spatial DB:
+// a new level re-initializes that DB under it, and at quit the DB (inside g_pGamePersistent) is destroyed before
+// the light, which static destructors then tried to unregister ("mutex lock failed" at exit, code 134).
+// Called from ~IGame_Level and ~CApplication while the render and the spatial DB still exist.
+void ReleasePrecacheLight(pcstr reason)
+{
+    if (!precache_light)
+        return;
+    Msg("* precache light released: %s (precache frames left %u)", reason, Device.dwPrecacheFrame);
+    precache_light->set_active(false);
+    precache_light.destroy();
+}
+
 using namespace xray;
 
 bool CRenderDevice::RenderBegin()

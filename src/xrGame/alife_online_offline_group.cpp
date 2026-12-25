@@ -229,26 +229,43 @@ void CSE_ALifeOnlineOfflineGroup::update()
     brain().update();
 
     const u64 sync_start = profile ? CPU::QPC() : 0;
-    MEMBERS::iterator I = m_members.begin();
-    MEMBERS::iterator E = m_members.end();
-    for (; I != E; ++I)
+    sync_members_position();
+    if (profile)
+        npc_cpp_profile::add(ENpcCppProfileStage::AlifeSquadUpdateMembers, members_qpc + CPU::QPC() - sync_start);
+    return;
+}
+
+void CSE_ALifeOnlineOfflineGroup::sync_members_position()
+{
+    for (auto& entry : m_members)
     {
-        MEMBER* m = (*I).second;
+        MEMBER* m = entry.second;
+        if (!m)
+            continue;
         m->o_Position = o_Position;
         m->m_tNodeID = m_tNodeID;
         m->m_tGraphID = m_tGraphID;
         m->m_fDistance = m_fDistance;
     }
-    if (profile)
-        npc_cpp_profile::add(ENpcCppProfileStage::AlifeSquadUpdateMembers, members_qpc + CPU::QPC() - sync_start);
-    return;
 }
 
 void CSE_ALifeOnlineOfflineGroup::update_position()
 {
     if (!bfActive())
         return;
+    const Fvector prev_pos = o_Position;
+    const GameGraph::_GRAPH_ID prev_graph = m_tGraphID;
     brain().update_position();
+    if (!m_bOnline && !m_members.empty())
+    {
+        sanitize_members("update_position");
+        if (!m_members.empty() &&
+            (prev_graph != m_tGraphID || !prev_pos.similar(o_Position, EPS_L) ||
+                m_members.begin()->second->m_tGraphID != m_tGraphID))
+        {
+            sync_members_position();
+        }
+    }
 }
 
 void CSE_ALifeOnlineOfflineGroup::on_location_change() const { brain().on_location_change(); }
@@ -447,6 +464,23 @@ void CSE_ALifeOnlineOfflineGroup::try_switch_online()
         }
         inherited1::try_switch_online();
         return;
+    }
+    if (const CSE_ALifeCreatureActor* actor = alife().graph().actor())
+    {
+        const CGameGraph& game_graph = ai().game_graph();
+        if (game_graph.valid_vertex_id(m_tGraphID) && game_graph.valid_vertex_id(actor->m_tGraphID) &&
+            game_graph.vertex(m_tGraphID)->level_id() == game_graph.vertex(actor->m_tGraphID)->level_id())
+        {
+            const float draw_distance = actor->o_Position.distance_to(draw_level_position());
+            const float nearest_member_actual = nearest_member;
+            nearest_member = std::min(nearest_member, draw_distance);
+            if (draw_distance <= alife().online_distance() &&
+                nearest_member_actual <= alife().offline_distance() - 25.f)
+            {
+                inherited1::try_switch_online();
+                return;
+            }
+        }
     }
     // 36-spawn-model-load.md (the model prefetch): the squad comes online whole once one member is in - read the
     // model files of all members ahead when the nearest one is within the margin

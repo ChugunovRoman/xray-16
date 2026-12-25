@@ -15,10 +15,16 @@ void CControlCriticalWound::activate()
     m_man->dir_stop(this);
 
     IKinematicsAnimated* skel = smart_cast<IKinematicsAnimated*>(m_object->Visual());
+    const MotionID motion = (skel && m_data.animation) ? skel->ID_Cycle_Safe(m_data.animation) : MotionID();
+    if (!motion.valid())
+    {
+        m_man->notify(ControlCom::eventCriticalWoundEnd, 0);
+        return;
+    }
 
     SControlAnimationData* ctrl_anim = (SControlAnimationData*)m_man->data(this, ControlCom::eControlAnimation);
     VERIFY(ctrl_anim);
-    ctrl_anim->global.set_motion(skel->ID_Cycle_Safe(m_data.animation));
+    ctrl_anim->global.set_motion(motion);
     ctrl_anim->global.actual = false;
 }
 

@@ -86,7 +86,8 @@ bool CWeaponMagazinedWGrenade::net_Spawn(CSE_Abstract* DC)
         m_ammoType2 = 0;
     }
 
-    m_DefaultCartridge2.Load(m_ammoTypes2[m_ammoType2].c_str(), m_ammoType2);
+    if (!m_ammoTypes2.empty())
+        m_DefaultCartridge2.Load(m_ammoTypes2[m_ammoType2].c_str(), m_ammoType2);
 
     if (!IsGameTypeSingle())
     {
