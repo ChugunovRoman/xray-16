@@ -6,6 +6,7 @@
 
 #include "glHW.h"
 #include "Layers/xrRenderGL/glSvpWorkerContext.hpp"
+#include "Layers/xrRenderGL/glUploadContext.hpp"
 #include "xrEngine/XR_IOConsole.h"
 #include "xrCore/Platform/HwProfile.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
@@ -610,6 +611,7 @@ void CHW::EndScene() { }
 
 void CHW::Present()
 {
+    GlCheckpoint("present");
     // R16: GPU-side wait for the shared-context worker's fence (plus the rare pixel check in mode 1).
     // No-op unless r__svp_gl_worker_ctx is on. The CPU does not block here on purpose.
     // NOTE: the mode-2 job is NOT armed here any more. It is armed in BeginSecondVPCalculateParallel, at the same point

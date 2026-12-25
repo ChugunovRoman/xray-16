@@ -523,8 +523,9 @@ void XRay::Engine::KickGameLogicThread(bool run_scheduler)
 #endif
     s.kick_ticks = xray::perf::g_perf_metrics_active ? xray::perf::Ticks() : 0;
     // The dedicated thread is the game logic thread from BEFORE the wake (no window where main and it both
-    // count as such, see plan P1.1) until the main thread's join.
-    const std::thread::id id = s.thread.get_id();
+    // count as such, see plan P1.1) until the main thread's join. ThreadId: on macOS the body runs in its own
+    // large-stack thread (ThreadUtil.h), and the checks compare with std::this_thread::get_id() inside it.
+    const std::thread::id id = Threading::ThreadId(s.thread);
     s_game_thread_id.store(id, std::memory_order_release);
     xray::perf::g_game_tid.store(id, std::memory_order_release);
     // Only here, not in GameThreadScope: the render runs parallel to this thread until the join (GW_OVERLAP_HAZARD).
@@ -550,7 +551,7 @@ void XRay::Engine::KickGameLogicEarly(bool sound_dispatch, void (*work)())
     s.early_work = work;
     // The hazard detector covers phase 0 as well (main computes bones in phase B meanwhile); the logic thread
     // identity (s_game_thread_id / g_game_tid) stays with main until KickGameLogicThread
-    xray::perf::g_game_overlap_tid.store(s.thread.get_id(), std::memory_order_release);
+    xray::perf::g_game_overlap_tid.store(Threading::ThreadId(s.thread), std::memory_order_release);
     s.early_requested.store(true, std::memory_order_release);
     s.wake.Set();
 }

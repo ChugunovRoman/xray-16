@@ -884,7 +884,7 @@ struct TextureReplacementsScopeLock
 
     ~TextureReplacementsScopeLock()
     {
-        if (xray::perf::g_perf_metrics_active)
+        if (t_hold0 != 0 && xray::perf::g_perf_metrics_active)
             xray::perf::AddTimeSlow(xray::perf::Metric::texrepl_lock_hold, xray::perf::Ticks() - t_hold0);
         lock.Leave();
     }

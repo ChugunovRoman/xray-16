@@ -37,9 +37,11 @@ static HRESULT CreateBuffer(GLuint* pBuffer, const void* pData, u32 dataSize, bo
     const GLenum usage = bDynamic ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW;
     const GLenum target = bIndexBuffer ? GL_ELEMENT_ARRAY_BUFFER : GL_ARRAY_BUFFER;
 
+    GlCheckpoint("buffer create");
     glGenBuffers(1, pBuffer);
     glBindBuffer(target, *pBuffer);
     CHK_GL(glBufferData(target, dataSize, pData, usage));
+    GlCheckpoint(bIndexBuffer ? "index buffer created" : "vertex buffer created");
     return S_OK;
 }
 

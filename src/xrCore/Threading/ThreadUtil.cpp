@@ -4,6 +4,15 @@
 
 #include <atomic>
 
+#if defined(XR_PLATFORM_APPLE)
+#   include <condition_variable>
+#   include <memory>
+#   include <mutex>
+#   include <pthread/qos.h>
+#   include <sys/resource.h>
+#   include <unordered_map>
+#endif
+
 #if defined(XR_PLATFORM_POSIX)
 #   include <pthread.h>
 
@@ -233,13 +242,61 @@ priority_class GetCurrentProcessPriorityClass()
 
 void SetCurrentThreadPriorityLevel(priority_level prio)
 {
-
+#if defined(XR_PLATFORM_APPLE)
+    qos_class_t qos = QOS_CLASS_USER_INITIATED;
+    switch (prio)
+    {
+    case priority_level::idle:
+    case priority_level::lowest:
+    case priority_level::below_normal:
+        qos = QOS_CLASS_UTILITY;
+        break;
+    case priority_level::normal:
+    case priority_level::above_normal:
+        qos = QOS_CLASS_USER_INITIATED;
+        break;
+    case priority_level::highest:
+    case priority_level::time_critical:
+        if (pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) == 0)
+            return;
+        qos = QOS_CLASS_USER_INITIATED;
+        break;
+    }
+    pthread_set_qos_class_self_np(qos, 0);
+#else
+    (void)prio;
+#endif
 }
 
-bool SetCurrentThreadBackgroundMode() { return false; } // as the priority functions above: not done on POSIX yet
-// R15: no per-thread QoS API on POSIX (Linux EAS / macOS QoS classes are not used yet)
-bool SetCurrentThreadHighQos() { return false; }
-bool SetCurrentThreadEcoQos() { return false; }
+bool SetCurrentThreadBackgroundMode()
+{
+#if defined(XR_PLATFORM_APPLE)
+    const bool qos_ok = pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) == 0;
+    const bool io_ok = setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_THROTTLE) == 0;
+    return qos_ok || io_ok;
+#else
+    return false;
+#endif
+}
+
+bool SetCurrentThreadHighQos()
+{
+#if defined(XR_PLATFORM_APPLE)
+    return pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) == 0 ||
+           pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0) == 0;
+#else
+    return false;
+#endif
+}
+
+bool SetCurrentThreadEcoQos()
+{
+#if defined(XR_PLATFORM_APPLE)
+    return pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) == 0;
+#else
+    return false;
+#endif
+}
 
 void SetCurrentProcessPriorityClass(priority_class cls)
 {
@@ -256,5 +313,92 @@ bool SetCurrentThreadBackgroundMode() { return false; }
 bool SetCurrentThreadHighQos() { return false; }
 bool SetCurrentThreadEcoQos() { return false; }
 void SetCurrentProcessPriorityClass(priority_class cls) {}
+#endif
+
+#if defined(XR_PLATFORM_APPLE)
+namespace
+{
+// The stack of the main thread on macOS, 16 times the default of a std::thread there
+constexpr size_t LARGE_THREAD_STACK = 8 * 1024 * 1024;
+
+struct LargeStackStart
+{
+    pcstr name = nullptr;
+    LargeStackTask* task = nullptr;
+    std::mutex lock;
+    std::condition_variable started_cv;
+    bool started = false;
+    std::thread::id body_id;
+};
+
+// std::thread id -> id of the pthread running its body. Read by ThreadId() for the threads whose identity the
+// engine compares (Game logic, Physics); an entry left by a thread that ended before RunThread registered it is
+// overwritten when a new thread gets the same id.
+std::mutex s_body_ids_lock;
+std::unordered_map<std::thread::id, std::thread::id> s_body_ids;
+
+void* LargeStackEntry(void* arg)
+{
+    LargeStackStart& start = *static_cast<LargeStackStart*>(arg);
+    SetCurrentThreadName(start.name);
+    _initialize_cpu_thread();
+    {
+        std::lock_guard<std::mutex> guard(start.lock);
+        start.body_id = std::this_thread::get_id();
+        start.started = true;
+    }
+    start.started_cv.notify_all();
+    LargeStackTask* task = start.task;
+    task->Run();
+    delete task;
+    return nullptr;
+}
+} // namespace
+
+std::thread RunThreadOnLargeStack(cpcstr name, LargeStackTask* task)
+{
+    auto start = std::make_shared<LargeStackStart>();
+    start->name = name;
+    start->task = task;
+    std::thread waiter([start]
+    {
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, LARGE_THREAD_STACK);
+        pthread_t body;
+        const int error = pthread_create(&body, &attr, &LargeStackEntry, start.get());
+        pthread_attr_destroy(&attr);
+        if (error != 0)
+        {
+            // no big stack: the body runs on this thread, as before the change
+            Msg("! RunThread: no %u KB stack for '%s' (error %d), the default stack is used", u32(LARGE_THREAD_STACK / 1024),
+                start->name, error);
+            LargeStackEntry(start.get());
+        }
+        else
+            pthread_join(body, nullptr);
+        std::lock_guard<std::mutex> guard(s_body_ids_lock);
+        s_body_ids.erase(std::this_thread::get_id());
+    });
+    std::thread::id body_id;
+    {
+        std::unique_lock<std::mutex> guard(start->lock);
+        start->started_cv.wait(guard, [&start] { return start->started; });
+        body_id = start->body_id;
+    }
+    {
+        std::lock_guard<std::mutex> guard(s_body_ids_lock);
+        s_body_ids[waiter.get_id()] = body_id;
+    }
+    return waiter;
+}
+
+std::thread::id ThreadId(const std::thread& thread)
+{
+    const std::thread::id id = thread.get_id();
+    std::lock_guard<std::mutex> guard(s_body_ids_lock);
+    const auto it = s_body_ids.find(id);
+    return it != s_body_ids.end() ? it->second : id;
+}
 #endif
 } // namespace Threading

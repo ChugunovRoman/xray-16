@@ -147,6 +147,8 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
 
     OglGpuScope gpu;
     R_ASSERT1_CURE(gpu.ok(), { FS.r_close(S); return 0; });
+    // Drain any error left by an earlier call so it is not misreported as "Invalid 2D texture" of this file
+    GlCheckpoint("texture load", fn);
 
     gli::gl GL(gli::gl::PROFILE_GL33);
 

@@ -1316,8 +1316,10 @@ void CLevel::VisionBatchPostScheduler()
     extern void ScheduleObjectHandlerGeometry();
     ScheduleObjectHandlerGeometry();
 #endif
+#if XR_PERF_METRICS
     extern void ScheduleLevelPathBatch();
     ScheduleLevelPathBatch();
+#endif
 #endif
 #if XR_PERF_METRICS
     OhDepStage(3);
@@ -3040,7 +3042,7 @@ struct SoundFilter
             }
         }
 
-        std::sort(bySource.begin(), bySource.end(), [](const auto& a, const auto& b)
+        std::sort(bySource.begin(), bySource.end(), [](const SoundDispatchRun& a, const SoundDispatchRun& b)
         {
             if (a.source != b.source)
                 return std::less<const IGameObject*>()(a.source, b.source);
