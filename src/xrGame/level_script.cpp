@@ -292,6 +292,16 @@ u32 vertex_in_direction(u32 level_vertex_id, Fvector direction, float max_distan
     return (ai().level_graph().valid_vertex_id(result) ? result : level_vertex_id);
 }
 
+bool is_sheer_island(u32 level_vertex_id)
+{
+    return ai().get_level_graph() && ai().level_graph().is_sheer_island(level_vertex_id);
+}
+
+bool is_sheer_link(u32 from_vertex_id, u32 to_vertex_id)
+{
+    return ai().get_level_graph() && ai().level_graph().is_sheer_link_blocked_to(from_vertex_id, to_vertex_id);
+}
+
 Fvector vertex_position(u32 level_vertex_id)
 {
     if (!ai().level_graph().valid_vertex_id(level_vertex_id))
@@ -1471,6 +1481,8 @@ void CLevel::script_register(lua_State* luaState)
         def("high_cover_in_direction", high_cover_in_direction),
         def("low_cover_in_direction", low_cover_in_direction),
         def("vertex_in_direction", vertex_in_direction),
+        def("is_sheer_island", is_sheer_island),
+        def("is_sheer_link", is_sheer_link),
         def("rain_factor", rain_factor),
         def("patrol_path_exists", patrol_path_exists),
         def("patrol_path_remove", +[](pcstr name) -> bool { return ai().patrol_path_remove(name); }),

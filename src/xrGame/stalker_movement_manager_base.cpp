@@ -36,7 +36,7 @@ using namespace StalkerMovement;
 
 extern bool show_restrictions(CRestrictedObject* object);
 
-const float BAD_PATH_ANGLE = PI_DIV_2 - PI_DIV_8;
+const float BAD_PATH_ANGLE = PI * 0.65f;
 const float BAD_PATH_DISTANCE_CHECK = 2.f;
 
 class sight_manager_enable_guard : private Noncopyable
@@ -89,10 +89,10 @@ void stalker_movement_manager_base::init_velocity_masks()
 
     add_velocity(eVelocityWalkFreePositive,
         m_velocities->velocity(eMentalStateFree, eBodyStateStand, eMovementTypeWalk, eMovementDirectionForward),
-        PI * 100.f / 180.f, cf * PI * 100.f / 180.f);
+        PI * 4.f, PI_MUL_2);
     add_velocity(eVelocityRunFreePositive,
         m_velocities->velocity(eMentalStateFree, eBodyStateStand, eMovementTypeRun, eMovementDirectionForward),
-        PI_DIV_8 / 2, cf * PI_DIV_8 / 2);
+        100 * PI, PI_MUL_2);
     add_velocity(eVelocityWalkDangerStandPositive,
         m_velocities->velocity(eMentalStateDanger, eBodyStateStand, eMovementTypeWalk, eMovementDirectionForward),
         100 * PI, cf * PI);
@@ -107,7 +107,7 @@ void stalker_movement_manager_base::init_velocity_masks()
         100 * PI, cf * PI);
     add_velocity(eVelocityRunPanicStandPositive,
         m_velocities->velocity(eMentalStatePanic, eBodyStateStand, eMovementTypeRun, eMovementDirectionForward),
-        PI_DIV_8 / 2, cf * PI_DIV_8 / 2);
+        100 * PI, PI_MUL_2);
 
     add_velocity(eVelocityWalkDangerStandNegative,
         m_velocities->velocity(eMentalStateDanger, eBodyStateStand, eMovementTypeWalk, eMovementDirectionForward),
@@ -358,6 +358,7 @@ void stalker_movement_manager_base::setup_velocities(stalker_movement_params& mo
     // setup all the possible velocities
     if (velocity_mask & eVelocityDanger)
     {
+        detail().set_try_min_time(false);
         detail().set_desirable_mask(velocity_mask);
         detail().set_velocity_mask(velocity_mask | eVelocityStanding);
     }
@@ -377,7 +378,8 @@ void stalker_movement_manager_base::parse_velocity_mask(stalker_movement_params&
     sight_manager_enable_guard guard(object().sight(), true);
 
     if ((movement_params.m_movement_type == eMovementTypeStand) || path().empty() ||
-        (path().size() <= detail().curr_travel_point_index()) || path_completed() || !actual())
+        (path().size() <= detail().curr_travel_point_index()) || path_completed() ||
+        (!actual() && !can_follow_pending_path()))
     {
         object().m_fCurSpeed = 0;
         if (movement_params.m_mental_state != eMentalStateDanger)
@@ -403,7 +405,7 @@ void stalker_movement_manager_base::parse_velocity_mask(stalker_movement_params&
         }
         if ((movement_params.m_mental_state != eMentalStateFree) ||
             //				(object().sight().current_action().sight_type() != SightManager::eSightTypePathDirection) ||
-            fis_zero(path_direction_angle(), EPS_L) || (m_last_turn_index == detail().curr_travel_point_index()))
+            fis_zero(path_direction_angle(), PI / 18.f) || (m_last_turn_index == detail().curr_travel_point_index()))
         {
             m_last_turn_index = detail().curr_travel_point_index();
             guard.enable(true);
@@ -421,7 +423,7 @@ void stalker_movement_manager_base::parse_velocity_mask(stalker_movement_params&
         {
             if (movement_params.m_mental_state == eMentalStatePanic)
             {
-                if (!fis_zero(path_direction_angle(), PI_DIV_8 * .5f))
+                if (!fis_zero(path_direction_angle(), PI_DIV_4))
                 {
                     u32 temp = u32(-1);
                     temp ^= eVelocityFree;
@@ -436,13 +438,13 @@ void stalker_movement_manager_base::parse_velocity_mask(stalker_movement_params&
             {
                 CDetailPathManager::STravelParams const& path_velocity =
                     detail().velocity(path()[detail().curr_travel_point_index()].velocity);
-                if (!fis_zero(path_direction_angle(), path_velocity.real_angular_velocity))
+                if (!fis_zero(path_direction_angle(), PI_DIV_2 + PI_DIV_4))
                 {
                     setup_body_orientation();
                     guard.enable(false);
                     current_velocity = path_velocity;
                     current_velocity.linear_velocity = 0.f;
-                    current_velocity.real_angular_velocity = PI;
+                    current_velocity.real_angular_velocity = PI_MUL_2;
                 }
                 else
                     guard.enable(true);
@@ -600,7 +602,7 @@ void stalker_movement_manager_base::on_travel_point_change(const u32& previous_t
 void stalker_movement_manager_base::on_restrictions_change()
 {
     inherited::on_restrictions_change();
-    if (m_current.desired_position() && !restrictions().accessible(!m_current.desired_position()))
+    if (m_current.desired_position() && !restrictions().accessible(*m_current.desired_position()))
         set_nearest_accessible_position();
 }
 
@@ -766,6 +768,7 @@ void stalker_movement_manager_base::check_for_bad_path(stalker_movement_params& 
 
         next_direction.normalize();
         float cos_angle = current_direction.dotproduct(next_direction);
+        clamp(cos_angle, -1.f, 1.f);
         float angle = acosf(cos_angle);
         if (angle > BAD_PATH_ANGLE)
         {

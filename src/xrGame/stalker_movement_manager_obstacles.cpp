@@ -21,12 +21,13 @@
 #include "doors_actor.h"
 #include "doors_manager.h"
 #include "level_path_builder.h"
+#include <algorithm>
 
 #ifndef MASTER_GOLD
 #include "ai_debug.h"
 #endif // MASTER_GOLD
 
-static const u32 fail_check_time = 1000;
+static const u32 fail_check_time = 2200;
 
 stalker_movement_manager_obstacles::stalker_movement_manager_obstacles(CAI_Stalker* object)
     : inherited(object),
@@ -73,8 +74,11 @@ void stalker_movement_manager_obstacles::rebuild_path()
 bool stalker_movement_manager_obstacles::apply_border(const obstacles_query& query)
 {
     u32 start_vertex_id = object().ai_location().level_vertex_id();
-    u32 dest_vertex_id = level_path().dest_vertex_id();
+    u32 dest_vertex_id = level_path_builder().dest_vertex_id();
     CLevelGraph& graph = ai().level_graph();
+
+    if (!graph.valid_vertex_id(start_vertex_id) || !graph.valid_vertex_id(dest_vertex_id))
+        return (false);
 
     restricted_object().CRestrictedObject::add_border(start_vertex_id, dest_vertex_id);
 
@@ -115,7 +119,7 @@ bool stalker_movement_manager_obstacles::can_build_restricted_path(const obstacl
     typedef SBaseParameters<float, u32, u32> evaluator_type;
 
     m_failed_to_build_path = !ai().graph_engine().search(ai().level_graph(), object().ai_location().level_vertex_id(),
-        level_path().dest_vertex_id(), &m_temp_path, evaluator_type(type_max<_dist_type>, _iteration_type(-1), 4096));
+        level_path_builder().dest_vertex_id(), &m_temp_path, evaluator_type(type_max<_dist_type>, _iteration_type(-1), 4096));
 
     remove_border(query);
 
@@ -223,7 +227,7 @@ void stalker_movement_manager_obstacles::move_along_path(
     }
 #endif // MASTER_GOLD
 
-    if (Device.dwTimeGlobal < (m_last_fail_time + fail_check_time))
+    if (m_last_fail_time && (Device.dwTimeGlobal < (m_last_fail_time + fail_check_time)))
     {
         inherited::move_along_path(movement_control, dest_position, time_delta);
         return;
@@ -283,9 +287,12 @@ static float get_distance(Fvector const& a_first, Fvector const& a_second, Fvect
             Fvector2().sub(Fvector2().set(b_first.x, b_first.z), Fvector2().set(a_first.x, a_first.z));
         float const as_af_magnitude = as_af.magnitude();
         float const bf_af_magnitude = bf_af.magnitude();
+        if (as_af_magnitude < EPS_L)
+            return (bf_af_magnitude < safe_distance) ? 0.f : -1.f;
         Fvector2 const as_af_dir = Fvector2(as_af).div(as_af_magnitude);
-        float const signed_distance = as_af_dir.dotproduct(bf_af);
-        float const distance = _sqrt(_sqr(bf_af_magnitude) + _sqr(signed_distance));
+        float const t = std::clamp(as_af_dir.dotproduct(bf_af), 0.f, as_af_magnitude);
+        Fvector2 const closest = Fvector2(as_af_dir).mul(t);
+        float const distance = closest.distance_to(bf_af);
         if (distance >= safe_distance)
             return -1.f;
 
@@ -325,8 +332,12 @@ float stalker_movement_manager_obstacles::is_going_through(
     detail_path_type::const_iterator e = detail().path().end();
     for (; i != e; ++i)
     {
-        float const distance = get_distance((*(i - 1)).position, (*i).position, start_position, stop_position, .35f);
-        min_distance = distance > -1.f ? std::min(min_distance, distance) : min_distance;
+        float const seg_y = 0.5f * ((*(i - 1)).position.y + (*i).position.y);
+        if (_abs(seg_y - start_position.y) <= 2.2f)
+        {
+            float const distance = get_distance((*(i - 1)).position, (*i).position, start_position, stop_position, .35f);
+            min_distance = distance > -1.f ? std::min(min_distance, distance) : min_distance;
+        }
 
         current_distance += (*(i - 1)).position.distance_to((*i).position);
         if (current_distance > max_distance)

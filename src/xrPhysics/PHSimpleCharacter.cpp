@@ -172,6 +172,8 @@ CPHSimpleCharacter::CPHSimpleCharacter()
     m_phys_ref_object = NULL;
     b_on_object = false;
     b_was_on_object = false;
+    b_on_character = false;
+    b_was_on_character = false;
     m_friction_factor = 1.f;
     dVectorSetZero(m_control_force);
     dVectorSetZero(m_depart_position);
@@ -226,6 +228,9 @@ void CPHSimpleCharacter::TestPathCallback(
         ch = static_cast<CPHSimpleCharacter*>(ContactGeomData(c.geom.g2)->ph_object);
     }
     VERIFY(ch);
+    dxGeomUserData* const other_ud = ContactGeomData(bo1 ? c.geom.g2 : c.geom.g1);
+    if (ch->CastAICharacter() && other_ud && other_ud->ph_object && other_ud->ph_object->CastType() == tpCharacter)
+        return;
     ch->b_side_contact = true;
 }
 
@@ -584,6 +589,8 @@ void CPHSimpleCharacter::PhDataUpdate(dReal /**step**/)
 
     b_was_on_object = b_on_object;
     b_on_object = false;
+    b_was_on_character = b_on_character;
+    b_on_character = false;
     b_death_pos = false;
     m_contact_count = 0;
     m_friction_factor = 0.f;
@@ -775,9 +782,14 @@ void CPHSimpleCharacter::PhTune(dReal step)
 
         dBodyAddForce(m_body, m_control_force[0], m_control_force[1], m_control_force[2]); //+2.f*9.8f*70.f
         if (!b_lose_control || b_clamb_jump) //)&&!b_external_impulse
-            dBodyAddForce(m_body, -sidedir[0] * vProj * (500.f + 200.f * b_clamb_jump) * m_friction_factor,
+        {
+            dReal side_brake = (500.f + 200.f * b_clamb_jump) * m_friction_factor;
+            if (CastAICharacter() && (b_on_character || b_was_on_character))
+                side_brake *= 0.25f;
+            dBodyAddForce(m_body, -sidedir[0] * vProj * side_brake,
                 -m.mass * (50.f) * (!b_lose_control && !(is_contact || (b_any_contacts))), //&&!b_climb
-                -sidedir[2] * vProj * (500.f + 200.f * b_clamb_jump) * m_friction_factor);
+                -sidedir[2] * vProj * side_brake);
+        }
 #ifdef DEBUG
         if (debug_output().ph_dbg_draw_mask().test(phDbgCharacterControl))
         {
@@ -868,8 +880,12 @@ void CPHSimpleCharacter::ValidateWalkOn()
 {
     if (b_on_object || b_was_on_object)
     {
-        b_clamb_jump = ValidateWalkOnMesh();
+        const bool walk_on_mesh = ValidateWalkOnMesh();
+        b_clamb_jump = walk_on_mesh;
         ValidateWalkOnObject();
+        if (walk_on_mesh && !m_elevator_state.NearDown() && CastAICharacter() &&
+            (b_on_character || b_was_on_character))
+            b_clamb_jump = true;
     }
     else
         b_clamb_jump = ValidateWalkOnMesh() && !m_elevator_state.NearDown();
@@ -922,10 +938,13 @@ bool CPHSimpleCharacter::ValidateWalkOnMesh()
     AABB.y = m_radius;
     AABB.z = m_radius;
 
+    bool const ai_char = CastAICharacter() != nullptr;
+    float const fb_height = ai_char ? 1.20f : CHWON_CALL_FB_HIGHT;
+
     AABB_forbid.set(AABB);
     // AABB_forbid.x*=0.7f;
     // AABB_forbid.z*=0.7f;
-    AABB_forbid.y += m_radius;
+    AABB_forbid.y = ai_char ? (m_radius * 1.4f) : (AABB_forbid.y + m_radius);
     AABB_forbid.mul(CHWON_AABB_FB_FACTOR);
 
     accel_add.set(m_acceleration);
@@ -939,7 +958,7 @@ bool CPHSimpleCharacter::ValidateWalkOnMesh()
     GetPosition(center);
     center.add(accel_add);
     center_forbid.set(center);
-    center_forbid.y += CHWON_CALL_FB_HIGHT;
+    center_forbid.y += fb_height;
     center.y += m_radius + CHWON_CALL_UP_SHIFT;
 
     // perform single query / two usages
@@ -957,7 +976,7 @@ bool CPHSimpleCharacter::ValidateWalkOnMesh()
     Fvector sd_dir;
     sd_dir.set(-accel.z, 0, accel.x);
     Fvector obb_fb;
-    obb_fb.set(m_radius * 0.5f, m_radius * 2.f, m_radius * 0.7f);
+    obb_fb.set(m_radius * 0.5f, ai_char ? (m_radius * 1.4f) : (m_radius * 2.f), m_radius * 0.7f);
     Fvector obb;
     obb.set(m_radius * 0.5f, m_radius, m_radius * 0.7f);
 #ifdef DEBUG
@@ -1681,6 +1700,14 @@ void CPHSimpleCharacter::InitContact(dContact* c, bool& do_collide, u16 material
     dReal dumping_rate = def_dumping_rate;
     const bool object = g1->body && g2->body;
     b_on_object = b_on_object || object;
+    bool other_is_char = false;
+    if (object)
+    {
+        dxGeomUserData* const other_ud = ContactGeomData(bo1 ? g2 : g1);
+        other_is_char = other_ud && other_ud->ph_object && other_ud->ph_object->CastType() == tpCharacter;
+        if (other_is_char)
+            b_on_character = true;
+    }
 
     ////////////////////////it is necessary to shift the collision!!
     //////////////
@@ -1689,7 +1716,8 @@ void CPHSimpleCharacter::InitContact(dContact* c, bool& do_collide, u16 material
         return;
     if (g1 == m_hat_transform || g2 == m_hat_transform)
     {
-        b_side_contact = true;
+        if (!(CastAICharacter() && other_is_char))
+            b_side_contact = true;
         MulSprDmp(c->surface.soft_cfm, c->surface.soft_erp, spring_rate, dumping_rate);
         c->surface.mu = 0.00f;
     }

@@ -24,6 +24,7 @@
 #endif // MASTER_GOLD
 
 static const float check_time_delta = 1.f;
+static const float max_simulate_distance = 25.f;
 
 // 33-level-path.md (plans/optimization_mt), temporary console switches (not saved), 0 = as before:
 // ai_obstacle_path_visited_cap N > 0 (item a1): the searches with obstacles of build_level_path() below open at most N
@@ -52,6 +53,7 @@ bool stalker_movement_manager_obstacles::simulate_path_navigation_impl()
     Fvector current_position = object().Position();
     Fvector previous_position = current_position;
     u32 current_travel_point = 0;
+    float simulated_distance = 0.f;
     while (!detail().completed(current_position, !detail().state_patrol_path(), current_travel_point))
     {
         m_static_obstacles.on_before_query();
@@ -59,7 +61,7 @@ bool stalker_movement_manager_obstacles::simulate_path_navigation_impl()
 
         if (!m_static_obstacles.process_query(false))
         {
-            m_last_fail_time = Device.dwTimeGlobal;
+            m_last_fail_time = Device.dwTimeGlobal ? Device.dwTimeGlobal : 1;
             m_failed_to_build_path = true;
             restore_current_state();
             return (false);
@@ -68,6 +70,9 @@ bool stalker_movement_manager_obstacles::simulate_path_navigation_impl()
         if (m_static_obstacles.need_path_to_rebuild())
             return (false);
 
+        if (simulated_distance >= max_simulate_distance)
+            break;
+
         //		float						dist_to_target;
         //		Fvector						dir_to_target;
         //		float						distance;
@@ -75,6 +80,7 @@ bool stalker_movement_manager_obstacles::simulate_path_navigation_impl()
         // path_position(1.f,current_position,check_time_delta,current_travel_point,distance,dist_to_target,dir_to_target);
         previous_position = current_position;
         current_position = predict_position(check_time_delta, current_position, current_travel_point, 1.f);
+        simulated_distance += check_time_delta;
     }
 
     return (true);
@@ -143,7 +149,7 @@ void stalker_movement_manager_obstacles::build_level_path()
     timer.Start();
 #endif // DEBUG
 
-    if (m_last_dest_vertex_id != level_path().dest_vertex_id())
+    if (m_last_dest_vertex_id != level_path_builder().dest_vertex_id())
         remove_query_objects(object().Position(), 5.f);
 
     m_last_fail_time = 0;
@@ -181,7 +187,7 @@ void stalker_movement_manager_obstacles::build_level_path()
     bool iters_capped = false;
     level_path_trace* const trace = level_path_trace::current();
     if (trace)
-        trace->visited_cap = visited_cap;
+        trace->visited_cap = 0;
 
     // 33-level-path.md, sliced A* (CLevelPathBuilder::process sets the slice): only the search without obstacles of
     // the first pass may be put aside. The searches with obstacles run on an obstacle set taken from the NPC's
@@ -209,19 +215,42 @@ void stalker_movement_manager_obstacles::build_level_path()
             m_saved_current_iteration.clear();
             level_path().invalidate_failed_info();
             inherited::build_level_path();
+            m_last_fail_time = Device.dwTimeGlobal ? Device.dwTimeGlobal : 1;
+            m_failed_to_build_path = true;
             break;
         }
         ++iters;
 
-        const bool capped = visited_cap && !pure_search_result;
+        const bool has_static_obstacles = !m_static_obstacles.active_query().area().empty();
+        const bool capped = has_static_obstacles && visited_cap && !pure_search_result;
+        const bool direct_slice = !has_static_obstacles && iters == 1 && slice_allowed;
         if (capped)
+        {
             level_params->max_visited_node_count = visited_cap;
+            if (trace)
+                trace->visited_cap = visited_cap;
+        }
+        if (direct_slice)
+            slice->allow = true;
         inherited::build_level_path();
+        if (direct_slice)
+            slice->allow = false;
         if (capped)
             level_params->max_visited_node_count = saved_visited_limit;
 
+        if (direct_slice && CLevelGraph::search_put_aside())
+        {
+            put_aside = true;
+            break;
+        }
+
         if (level_path().failed())
         {
+            if (!has_static_obstacles && !pure_search_tried)
+            {
+                pure_search_tried = true;
+                pure_search_result = false;
+            }
             if (!pure_search_tried)
             {
                 pure_search_tried = true;
@@ -258,7 +287,7 @@ void stalker_movement_manager_obstacles::build_level_path()
                     m_last_level_path_fail_log_time = now;
                     const Fvector& p = object().Position();
                     const u32 cur_lv = object().ai_location().level_vertex_id();
-                    const u32 dest_lv = level_path().dest_vertex_id();
+                    const u32 dest_lv = level_path_builder().dest_vertex_id();
                     Msg("! level_path().failed() during navigation [%s][id:%u] pos=(%.2f,%.2f,%.2f) cur_lv=%u dest_lv=%u "
                         "(obstacle-aware and obstacle-free rebuild both failed; check graph/restrictions/cover point)",
                         object().cName().c_str(), object().ID(), p.x, p.y, p.z, cur_lv, dest_lv);
@@ -280,12 +309,13 @@ void stalker_movement_manager_obstacles::build_level_path()
         xray::perf::UpdateMax(xray::perf::Metric::level_path_obstacle_iters_max, static_cast<s64>(iters));
 #endif
 
-    m_last_dest_vertex_id = level_path().dest_vertex_id();
+    m_last_dest_vertex_id = level_path_builder().dest_vertex_id();
 
     if (put_aside)
     {
         // the build is repeated in the next frame: the NPC keeps the paths it had (save_current_state above)
-        level_path().set_failed_info(level_path_builder().start_vertex_id(), level_path_builder().dest_vertex_id());
+        if (pure_search_tried)
+            level_path().set_failed_info(level_path_builder().start_vertex_id(), level_path_builder().dest_vertex_id());
         restore_current_state();
     }
     if (slice)

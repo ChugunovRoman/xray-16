@@ -2421,6 +2421,9 @@
     <ClInclude Include="movement_manager_space.h">
       <Filter>AI\AComponents\MovementManager</Filter>
     </ClInclude>
+    <ClInclude Include="npc_surface_alignment.h">
+      <Filter>AI\AComponents\MovementManager</Filter>
+    </ClInclude>
     <ClInclude Include="location_manager.h">
       <Filter>AI\AComponents\MovementManager\LocationManager</Filter>
     </ClInclude>

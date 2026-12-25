@@ -20,6 +20,7 @@
 #include "xrPhysics/console_vars.h"
 
 #include "IKLimbsController.h"
+#include "npc_surface_alignment.h"
 #include "Actor.h"
 #include "ai/stalker/ai_stalker.h"
 #include "imotion_position.h"
@@ -136,7 +137,8 @@ IC u32 get_character_ik_update_interval(
     // npc_perf_ik_offscreen_interval_ms 0: as before; N: an NPC off screen runs IK at least N ms apart
     if (npc_perf_ik_offscreen_interval_ms > 0 && offscreen)
         interval = _max(interval, static_cast<u32>(npc_perf_ik_offscreen_interval_ms));
-    return interval;
+    return npc_surface::visible_ik_interval(interval, type == CCharacterPhysicsSupport::etStalker, actor != nullptr,
+        offscreen, dist_sqr);
 }
 
 IC bool should_run_character_ik_update(

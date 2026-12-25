@@ -355,9 +355,33 @@ bool CMovementManager::can_use_distributed_computations(u32 option) const
     return (!m_build_at_once && g_mt_config.test(option) && !object().getDestroy());
 }
 
+bool CMovementManager::can_follow_pending_path() const
+{
+    if (!wait_for_distributed_computation())
+        return false;
+
+    if (m_path_type == MovementManager::ePathTypeNoPath)
+        return false;
+
+    if (!restrictions().actual())
+        return false;
+
+    if (detail().path().size() < 2)
+        return false;
+
+    if (detail().completed(object().Position(), true))
+        return false;
+
+    if (detail().curr_travel_point_index() >= detail().path().size() - 1)
+        return false;
+
+    return true;
+}
+
 void CMovementManager::on_frame(CPHMovementControl* movement_control, Fvector& dest_position)
 {
-    if (enabled() && (m_path_state != ePathStatePathVerification) && (m_path_state != ePathStatePathCompleted))
+    if (enabled() &&
+        (!actual() || ((m_path_state != ePathStatePathVerification) && (m_path_state != ePathStatePathCompleted))))
     {
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementUpdatePath);
         UCL_PROFILE_SCOPE(Game, PathUpdate);

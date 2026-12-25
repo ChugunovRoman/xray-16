@@ -44,14 +44,20 @@ private:
 
 public:
     IC CLevelPathBuilder(CMovementManager* object)
-        : inherited(object), m_last_fail_time(0), m_use_delay_after_fail(true)
+        : inherited(object), m_start_vertex_id(u32(-1)), m_dest_vertex_id(u32(-1)), m_last_fail_time(0),
+          m_use_delay_after_fail(true)
     {
     }
 
     IC const u32& dest_vertex_id() const { return (m_dest_vertex_id); }
     IC const u32& start_vertex_id() const { return (m_start_vertex_id); }
     IC void use_delay_after_fail(bool const value) { m_use_delay_after_fail = value; }
-    IC void reinit() { m_invalid_vertex_reported = false; } // 50y: CMovementManager::reinit, once per spawn
+    IC void reinit()
+    {
+        m_start_vertex_id = u32(-1);
+        m_dest_vertex_id = u32(-1);
+        m_invalid_vertex_reported = false;
+    } // 50y: CMovementManager::reinit, once per spawn
     // false: a vertex is not on this level graph (it was an R_ASSERT2 "Can't setup path for object=..."), nothing is
     // set up and the caller does not build the path (50y, plans/optimization_mt/50y-invalid-dest-level-vertex.md)
     IC bool setup(

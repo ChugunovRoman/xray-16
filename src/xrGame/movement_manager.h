@@ -143,6 +143,27 @@ protected:
     u16 m_ground_air_updates[4] = {}; // kinematic, TryPosition, physics, other
     // ground_snap(): the NPC is being lowered to the floor - keep on until it is there, not just under the threshold
     bool m_ground_snapping = false;
+    // ground_snap(): the NPC was on a ladder link of its route above the floor (ground_route_y) at this position.
+    // If it stops there it is left in place, as long as it stays at that position. Transient, not saved.
+    bool m_ground_ladder_hold = false;
+    Fvector m_ground_ladder_position = {0.f, 0.f, 0.f};
+    // Short static-support probe. Transient and local to this NPC; no shared collider or saved height.
+    u32 m_surface_query_at = 0;
+    u32 m_surface_vertex = u32(-1);
+    Fvector m_surface_query_position = {0.f, 0.f, 0.f};
+    float m_surface_ai_y = 0.f;
+    bool m_surface_valid = false;
+    bool m_surface_queried = false;
+    Fvector m_surface_triangle[3] = {};
+    // A surface-corrected SetPosition must not feed the same height error back into the next path step.
+    struct
+    {
+        Fvector applied_position = {};
+        float path_y = 0.f;
+        u32 path_built_at = 0;
+        u32 travel_point = 0;
+        bool valid = false;
+    } m_surface_route;
 
 protected:
     float m_speed;
@@ -198,6 +219,7 @@ private:
     void process_game_path();
     void reset_foreign_game_path(u32 game_vertex_id, u32 dest_level_vertex_id); // 50y
     void process_level_path();
+    bool rebase_level_path_to_current_vertex();
     void process_patrol_path();
 #ifdef USE_FREE_IN_RESTRICTIONS
     void verify_detail_path();
@@ -226,8 +248,12 @@ private:
     // of a kinematic destination that hangs above it, and the lift diagnostics.
     void move_along_path_body(CPHMovementControl* movement_control, Fvector& dest_position, float time_delta, u8& branch);
     bool ground_floor_y(const Fvector& position, float refine_above, float& floor_y) const;
-    bool ground_snap(CPHMovementControl* movement_control, Fvector& dest_position, float time_delta);
+    bool ground_route_y(const Fvector& position, float& route_y, bool& ladder) const;
+    bool ground_snap(CPHMovementControl* movement_control, Fvector& dest_position, float time_delta,
+        float surface_offset = 0.f, bool* surface_adjusted = nullptr);
+    bool ground_surface_y(const Fvector& position, float ai_y, float& surface_y);
     bool ground_snap_excluded(CPHMovementControl* movement_control) const;
+    float take_surface_route_offset(CPHMovementControl* movement_control, Fvector& start);
     void ground_diag(CPHMovementControl* movement_control, const Fvector& position, u8 branch);
 
 protected:
@@ -302,6 +328,7 @@ public:
 
 protected:
     bool move_along_path() const;
+    bool can_follow_pending_path() const;
 
 protected:
     Fvector path_position(const float& time_to_check);
