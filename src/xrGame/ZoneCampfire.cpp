@@ -26,7 +26,11 @@ CZoneCampfire::~CZoneCampfire()
     m_disabled_sound.destroy();
 }
 
-void CZoneCampfire::Load(LPCSTR section) { inherited::Load(section); }
+void CZoneCampfire::Load(LPCSTR section)
+{
+    inherited::Load(section);
+    m_zone_flags.set(eAlwaysFastmode, true);
+}
 void CZoneCampfire::GoEnabledState()
 {
     inherited::GoEnabledState();
@@ -50,15 +54,24 @@ void CZoneCampfire::GoDisabledState()
 {
     inherited::GoDisabledState();
 
-    R_ASSERT(NULL == m_pDisabledParticles);
+    if (m_pDisabledParticles)
+    {
+        m_pDisabledParticles->Stop(FALSE);
+        CParticlesObject::Destroy(m_pDisabledParticles);
+    }
     LPCSTR str = pSettings->r_string(cNameSect(), "disabled_particles");
     m_pDisabledParticles = CParticlesObject::Create(str, FALSE);
     m_pDisabledParticles->UpdateParent(XFORM(), zero_vel);
     m_pDisabledParticles->Play(false);
 
-    str = pSettings->r_string(cNameSect(), "disabled_sound");
-    m_disabled_sound.create(str, st_Effect, sg_SourceType);
-    m_disabled_sound.play_at_pos(0, Position(), true);
+    m_disabled_sound.stop();
+    m_disabled_sound.destroy();
+    str = pSettings->read_if_exists<pcstr>(cNameSect(), "disabled_sound", nullptr);
+    if (str && str[0] && xr_strcmp(str, "$no_sound") != 0)
+    {
+        m_disabled_sound.create(str, st_Effect, sg_SourceType);
+        m_disabled_sound.play_at_pos(0, Position(), true);
+    }
 }
 
 #define OVL_TIME 3000
@@ -153,12 +166,21 @@ void CZoneCampfire::UpdateWorkload(u32 dt)
             Fcolor fclr;
             fclr.set(((float)color_get_B(clr) / 255.f) * k, ((float)color_get_G(clr) / 255.f) * k,
                 ((float)color_get_R(clr) / 255.f) * k, 1.f);
+            fclr.mul_rgb(m_fIdleLightBrightness);
 
-            float range = m_fIdleLightRange + 0.25f * ::Random.randF(-1.f, 1.f);
+            float range = m_fIdleLightRange + m_fIdleLightRangeDelta * ::Random.randF(-1.f, 1.f);
             range *= k;
 
             m_pIdleLight->set_range(range);
             m_pIdleLight->set_color(fclr);
+
+            if (m_pIdleAmbientLight && m_pIdleAmbientLight->get_active())
+            {
+                Fcolor amb_clr = fclr;
+                amb_clr.mul_rgb(m_fIdleAmbientPower);
+                m_pIdleAmbientLight->set_range(_max(0.1f, m_fIdleAmbientRange * k));
+                m_pIdleAmbientLight->set_color(amb_clr);
+            }
         }
     }
     else if (m_turn_time)

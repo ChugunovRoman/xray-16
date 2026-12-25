@@ -22,6 +22,7 @@
 #include "xrUICore/PropertiesBox/UIPropertiesBox.h"
 #include "xrUICore/ListBox/UIListBoxItem.h"
 #include "xrEngine/xr_input.h" //remove me !!!
+#include <algorithm>
 #include "UIHelper.h"
 #include "addon_slots.h"
 
@@ -1217,15 +1218,25 @@ void CUIMapWnd::SetTargetMap(CUICustomMap* m, const Fvector2& pos, bool bZoomIn)
     }
     else
     {
-        if (bZoomIn /* && fsimilar(GlobalMap()->GetCurrentZoom(), GlobalMap()->GetMinZoom(),EPS_L )*/)
-            SetZoom(GlobalMap()->GetMaxZoom());
+        if (bZoomIn)
+        {
+            const float defaultFocusZoom = _min(GlobalMap()->GetMaxZoom(), 6.0f);
+            SetZoom(_max(GetZoom(), defaultFocusZoom));
+        }
 
         Fvector2 targetPos = pos;
         const Frect& levelBoundRect = m->BoundRect();
-        if (!levelBoundRect.in(targetPos))
+        Frect expandedBoundRect = levelBoundRect;
+        const float padX = levelBoundRect.width() * 0.35f;
+        const float padY = levelBoundRect.height() * 0.35f;
+        expandedBoundRect.x1 -= padX;
+        expandedBoundRect.y1 -= padY;
+        expandedBoundRect.x2 += padX;
+        expandedBoundRect.y2 += padY;
+        if (!expandedBoundRect.in(targetPos))
         {
-            clamp(targetPos.x, levelBoundRect.x1, levelBoundRect.x2);
-            clamp(targetPos.y, levelBoundRect.y1, levelBoundRect.y2);
+            clamp(targetPos.x, expandedBoundRect.x1, expandedBoundRect.x2);
+            clamp(targetPos.y, expandedBoundRect.y1, expandedBoundRect.y2);
 
         }
 
@@ -1679,7 +1690,7 @@ void CUIMapWnd::MapClickUp(int button, const SMapPress& press, const Fvector2& c
         ActivateSpotTask(location);
 }
 
-void CUIMapWnd::ShowSpotMenu(CMapLocation* location)
+bool CUIMapWnd::FillPropertiesBox(CMapLocation* location)
 {
     m_UIPropertiesBox->RemoveAll();
 
@@ -1687,7 +1698,7 @@ void CUIMapWnd::ShowSpotMenu(CMapLocation* location)
     if (!m_cur_location || m_cur_location->Released())
     {
         m_cur_location = nullptr;
-        return;
+        return false;
     }
 
     luabind::functor<void> funct;
@@ -1699,7 +1710,7 @@ void CUIMapWnd::ShowSpotMenu(CMapLocation* location)
         if (m_cur_location->Released())
         {
             m_cur_location = nullptr;
-            return;
+            return false;
         }
         // P46 stage 2: a spot the player made with the map tool (user defined) and its spot type go to Lua too - the
         // one menu of gw_map_menu shows its lines (the engine box does not show any more: its own rename / delete
@@ -1709,18 +1720,88 @@ void CUIMapWnd::ShowSpotMenu(CMapLocation* location)
             m_cur_location->IsUserDefined(), spot_type.c_str() ? spot_type.c_str() : "");
     }
 
-    if (m_UIPropertiesBox->GetItemsCount() > 0)
+    return m_UIPropertiesBox->GetItemsCount() > 0;
+}
+
+void CUIMapWnd::ShowSpotMenu(CMapLocation* location)
+{
+    m_UIPropertiesBox->RemoveAll();
+
+    bool filled = FillPropertiesBox(location);
+    if (!filled)
     {
-        m_UIPropertiesBox->AutoUpdateSize();
+        // Map spots overlap, and the click goes to the topmost one. A squad inside the ring of an anomaly field
+        // could not be selected when the ring took the click and gave no menu. Try every other shown spot under the
+        // cursor from smallest to largest area until one gives a menu.
+        const Fvector2 cursor = GetUICursor().GetCursorPosition();
+        xr_vector<std::pair<float, CMapLocation*>> others;
+        for (const auto& [name, map] : GameMaps())
+        {
+            auto* levelMap = smart_cast<CUILevelMap*>(map);
+            if (!levelMap || !levelMap->IsShown())
+                continue;
+            for (CUIWindow* child : levelMap->GetChildWndList())
+            {
+                CMapSpot* other = smart_cast<CMapSpot*>(child);
+                if (!other || !other->IsShown())
+                    continue;
+                CMapLocation* otherLoc = other->MapLocation();
+                if (!otherLoc || otherLoc == location || otherLoc->Released())
+                    continue;
+                Frect rect;
+                other->GetAbsoluteRect(rect);
+                if (rect.in(cursor.x, cursor.y))
+                    others.emplace_back(rect.width() * rect.height(), otherLoc);
+            }
+        }
+        std::sort(others.begin(), others.end(),
+            [](const std::pair<float, CMapLocation*>& a, const std::pair<float, CMapLocation*>& b) {
+                return a.first < b.first;
+            });
 
-        Fvector2 cursor_pos;
-        Frect vis_rect;
-
-        GetAbsoluteRect(vis_rect);
-        cursor_pos = GetUICursor().GetCursorPosition();
-        cursor_pos.sub(vis_rect.lt);
-        m_UIPropertiesBox->Show(vis_rect, cursor_pos);
+        xr_vector<CMapLocation*> tried;
+        if (location)
+            tried.push_back(location);
+        for (const auto& item : others)
+        {
+            CMapLocation* candidate = item.second;
+            if (std::find(tried.begin(), tried.end(), candidate) != tried.end())
+                continue;
+            tried.push_back(candidate);
+            if (FillPropertiesBox(candidate))
+            {
+                filled = true;
+                break;
+            }
+        }
     }
+
+    if (!filled)
+    {
+        m_UIPropertiesBox->RemoveAll();
+        m_cur_location = nullptr;
+        return;
+    }
+
+    m_UIPropertiesBox->AutoUpdateSize();
+
+    Fvector2 cursor_pos;
+    Frect vis_rect;
+
+    GetAbsoluteRect(vis_rect);
+    cursor_pos = GetUICursor().GetCursorPosition();
+    cursor_pos.sub(vis_rect.lt);
+    // The box is a child of this window, so both the point and the limits must be in local coordinates.
+    // Using the absolute vis_rect placed the box below the cursor near the bottom edge and cut off its items;
+    // clamp the final position inside local_rect as well.
+    Frect local_rect;
+    local_rect.set(0.f, 0.f, vis_rect.width(), vis_rect.height());
+    m_UIPropertiesBox->Show(local_rect, cursor_pos);
+    Fvector2 pos = m_UIPropertiesBox->GetWndPos();
+    const Fvector2 size = m_UIPropertiesBox->GetWndSize();
+    pos.x = std::max(0.f, std::min(pos.x, local_rect.x2 - size.x));
+    pos.y = std::max(0.f, std::min(pos.y, local_rect.y2 - size.y));
+    m_UIPropertiesBox->SetWndPos(pos);
 }
 
 shared_str CUIMapWnd::SpotTypeOf(CMapLocation* location)

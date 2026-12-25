@@ -54,6 +54,7 @@ enum class EBuiltin : GwpEventId
     ActorOnBeforeHitEx, // (actor, power, dir, who, bone, hit type, impulse) -> power / false (addon_api_character.cpp)
     GameOnBeforeSave,   // (save name, kind) -> false cancels the save (console_commands.cpp CCC_ALifeSave)
     PluginOnReloaded,   // (addon id, how, level name or nil) plugin_reload / addon_reload loaded a plugin again
+    NpcOnBeforeHealthDamage, // (npc, available HP, damage, who, bone, hit type) -> capped health damage
     Count_
 };
 

@@ -300,6 +300,13 @@ void CEntityAlive::shedule_Update(u32 dt)
         conditions().UpdateWounds();
     }
 
+    if (!g_Alive() && Local() && !AlreadyDie())
+    {
+        if (conditions().GetWhoHitLastTime())
+            KillEntity(conditions().GetWhoHitLastTimeID());
+        else
+            KillEntity(ID());
+    }
 }
 
 bool CEntityAlive::net_Spawn(CSE_Abstract* DC)

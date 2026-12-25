@@ -242,9 +242,9 @@ void CMapManager::OnUIReset()
     {
         CMapLocation* loc = locationKey.location;
         if (pcstr spot = loc->SpotTypeForXmlReload())
-            loc->LoadSpot(spot);
+            loc->LoadSpot(spot, true);
         else
-            loc->LoadSpot(locationKey.spot_type.c_str());
+            loc->LoadSpot(locationKey.spot_type.c_str(), true);
     }
 }
 
