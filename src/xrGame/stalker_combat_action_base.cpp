@@ -55,17 +55,25 @@ void CStalkerActionCombatBase::fire()
     Fvector enemy_position = object().memory().enemy().selected()->Position();
     Fvector object_position = object().Position();
     Fvector direction = Fvector().sub(enemy_position, object_position);
+    float distance = enemy_position.distance_to(object_position);
     float yaw, pitch;
     direction.getHP(yaw, pitch);
     const MonsterSpace::SBoneRotation& current_angles = object().movement().head_orientation();
-    if (angle_difference(-yaw, current_angles.current.yaw) > start_fire_angle_difference)
+    const float yaw_enemy_err = angle_difference(-yaw, current_angles.current.yaw);
+    const float yaw_target_err = angle_difference(current_angles.current.yaw, current_angles.target.yaw);
+    const float pitch_target_err = angle_difference(current_angles.current.pitch, current_angles.target.pitch);
+    const float max_yaw_target = distance < 5.f ? 0.16f : (distance < 12.f ? 0.10f : (distance <= 25.f ? 0.065f : 0.045f));
+    const float max_pitch_target = distance < 5.f ? 0.12f : (distance < 12.f ? 0.075f : (distance <= 25.f ? 0.05f : 0.04f));
+    if (yaw_enemy_err > start_fire_angle_difference ||
+        yaw_target_err > max_yaw_target ||
+        pitch_target_err > max_pitch_target ||
+        (distance > 25.f && yaw_enemy_err > 0.12f))
     {
         aim_ready();
         return;
     }
 
     u32 min_queue_size, max_queue_size, min_queue_interval, max_queue_interval;
-    float distance = enemy_position.distance_to(object_position);
     CInventoryItem* const best_item = object().best_weapon(); // 45-engine-ai-audit.md, N12: one call
     select_queue_params(best_item, distance, min_queue_size, max_queue_size, min_queue_interval, max_queue_interval);
     object().CObjectHandler::set_goal(eObjectActionFire1, best_item, min_queue_size, max_queue_size,

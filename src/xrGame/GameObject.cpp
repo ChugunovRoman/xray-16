@@ -44,6 +44,7 @@
 #include "animation_movement_controller.h"
 #include "ai/stalker/ai_stalker.h"
 #include "memory_manager.h"
+#include "hit_memory_manager.h"
 #include "enemy_manager.h"
 #include "Actor.h"
 #include "CommandMode.h"
@@ -1953,9 +1954,36 @@ void CGameObject::shedule_Update(u32 dt)
 
         const u32 now_ms = Device.dwTimeGlobal;
 
+        // Combat responsiveness: living CAI_Stalker with an active enemy or a recent hit (< 3000ms)
+        // gets a tight binder interval (<= 75ms, zero 120ms jitter) when near the camera, without
+        // disturbing out-of-combat or far-LOD FPS savings.
+        bool is_combat_stalker = false;
+        if (!is_dead_entity)
+        {
+            if (CAI_Stalker* const stalker = cast_stalker())
+            {
+                if (stalker->g_Alive())
+                {
+                    if (stalker->memory().enemy().selected() != nullptr)
+                        is_combat_stalker = true;
+                    else
+                    {
+                        const u32 last_hit_time = stalker->memory().hit().last_hit_time();
+                        if (last_hit_time != 0 && now_ms >= last_hit_time && (now_ms - last_hit_time) < 3000u)
+                            is_combat_stalker = true;
+                    }
+                }
+            }
+        }
+        constexpr u32 COMBAT_BINDER_MAX_INTERVAL_MS = 75u;
+        const u32 combat_binder_interval_ms = _min<u32>(npc_perf_binder_near_interval_ms, COMBAT_BINDER_MAX_INTERVAL_MS);
+
         // Lazy init: stagger first binder run to avoid all objects running binder in the same frame.
         if (m_next_script_binder_update_time == 0)
-            m_next_script_binder_update_time = now_ms + (u32(ID()) % 350u);
+            m_next_script_binder_update_time = is_combat_stalker ? now_ms : (now_ms + (u32(ID()) % 350u));
+        else if (is_combat_stalker && !is_far_to_camera &&
+                 m_next_script_binder_update_time > now_ms + combat_binder_interval_ms)
+            m_next_script_binder_update_time = now_ms;
 
         // Per-object throttle: intervals from npc_perf_binder_near_interval_ms / npc_perf_binder_far_throttle_ms (user.ltx).
         const bool run_binder_timed = now_ms >= m_next_script_binder_update_time;
@@ -2003,6 +2031,10 @@ void CGameObject::shedule_Update(u32 dt)
                 {
                     const u32 jitter = (u32(ID()) % 200);
                     m_next_script_binder_update_time = now_ms + npc_perf_binder_far_throttle_ms + jitter;
+                }
+                else if (is_combat_stalker)
+                {
+                    m_next_script_binder_update_time = now_ms + combat_binder_interval_ms;
                 }
                 else
                 {

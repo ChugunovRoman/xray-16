@@ -55,10 +55,13 @@ CInventoryItem* weapon_to_kill(const CAI_Stalker* object)
 
 bool should_process(CAI_Stalker& object, const CEntityAlive* enemy)
 {
+    ALife::_OBJECT_ID processor_id = object.agent_manager().enemy().wounded_processor(enemy);
+    if (processor_id == object.ID())
+        return (true);
+
     if (object.agent_manager().enemy().wounded_processed(enemy))
         return (false);
 
-    ALife::_OBJECT_ID processor_id = object.agent_manager().enemy().wounded_processor(enemy);
     if ((processor_id != ALife::_OBJECT_ID(-1)) && (processor_id != object.ID()))
         return (false);
 
@@ -86,7 +89,7 @@ void CStalkerActionReachWounded::initialize()
     object().movement().set_body_state(eBodyStateStand);
     object().movement().set_mental_state(eMentalStateFree);
     object().sight().setup(CSightAction(SightManager::eSightTypePathDirection, false));
-    object().movement().set_movement_type(eMovementTypeWalk);
+    object().movement().set_movement_type(eMovementTypeRun);
     object().set_goal(eObjectActionIdle, weapon_to_kill(&object()), MIN_QUEUE, MAX_QUEUE, MIN_INTERVAL, MAX_INTERVAL);
 }
 
@@ -128,7 +131,7 @@ void CStalkerActionReachWounded::execute()
 
     if (should_process(object(), enemy))
     {
-        object().movement().set_movement_type(eMovementTypeWalk);
+        object().movement().set_movement_type(eMovementTypeRun);
         return;
     }
 
@@ -151,7 +154,7 @@ void CStalkerActionReachWounded::execute()
         return;
     }
 
-    object().movement().set_movement_type(eMovementTypeWalk);
+    object().movement().set_movement_type(eMovementTypeRun);
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -274,7 +277,7 @@ void CStalkerActionPrepareWounded::execute()
     //	VERIFY						(object().memory().visual().visible_now(enemy));
     object().sight().setup(CSightAction(enemy, true));
 
-    if (!object().sound().active_sound_count(true))
+    if (!object().sound().active_sound_count(true) || (Device.dwTimeGlobal >= m_start_level_time + 500))
         m_storage->set_property(eWorldPropertyWoundedEnemyPrepared, true);
 }
 

@@ -169,6 +169,7 @@ protected:
 protected:
     _condition_type m_type;
     bool m_fired;
+    bool m_start_sent;
 
 public:
     CObjectActionFireNoReload(CInventoryItem* item, CAI_Stalker* owner, CPropertyStorage* storage, _condition_type type,

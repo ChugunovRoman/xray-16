@@ -1075,6 +1075,19 @@ Fvector CScriptGameObject::head_orientation() const
     return (Fvector().setHP(-r.yaw, -r.pitch));
 }
 
+Fvector CScriptGameObject::head_target_orientation() const
+{
+    CAI_Stalker* stalker = smart_cast<CAI_Stalker*>(&object());
+    if (!stalker)
+    {
+        GEnv.ScriptEngine->script_log(
+            LuaMessageType::Error, "CScriptGameObject : cannot access class member head_target_orientation!");
+        return (Fvector().set(flt_max, flt_max, flt_max));
+    }
+    const SRotation& r = stalker->movement().head_orientation().target;
+    return (Fvector().setHP(-r.yaw, -r.pitch));
+}
+
 void CScriptGameObject::info_add(LPCSTR text)
 {
 #ifdef DEBUG

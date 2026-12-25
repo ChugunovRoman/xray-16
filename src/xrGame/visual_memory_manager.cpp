@@ -420,7 +420,7 @@ float CVisualMemoryManager::get_visible_value(const CGameObject* game_object,
 {
     float always_visible_distance = current_state().m_always_visible_distance;
 
-    if (distance <= always_visible_distance + EPS_L)
+    if (object_distance <= always_visible_distance + EPS_L || distance <= always_visible_distance + EPS_L)
         return (current_state().m_visibility_threshold);
 
     // gwd_skills (spec.md A17): how fast NPCs notice the actor (its visibility multiplier); the "always visible"

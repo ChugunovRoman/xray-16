@@ -470,7 +470,8 @@ _value_type CStalkerPropertyEvaluatorShouldThrowGrenade::evaluate()
         return (true);
 
     if (!m_storage->property(eWorldPropertyInCover) && !m_storage->property(eWorldPropertyPositionHolded) &&
-        !m_storage->property(eWorldPropertyEnemyDetoured))
+        !m_storage->property(eWorldPropertyEnemyDetoured) &&
+        object().movement().movement_type() != eMovementTypeStand)
         return (false);
 
     // do not throw grenades too often

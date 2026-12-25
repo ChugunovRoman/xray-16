@@ -14,8 +14,57 @@
 #include "Weapon.h"
 #include "object_handler_planner_impl.h"
 #include "ai/stalker/ai_stalker.h"
+#include "memory_manager.h"
+#include "enemy_manager.h"
+#include "visual_memory_manager.h"
+#include "entity_alive.h"
 
 using namespace ObjectHandlerSpace;
+
+namespace
+{
+constexpr float CQB_AIM_ENEMY_DIST_SQR = 15.f * 15.f;
+constexpr u32 CQB_AIM_MAX_INERTIA_MS = 100u;
+
+// Scales Aim1/AimingReady1 inertia down to <= 100ms when a living enemy is < 15m and visible,
+// while preserving configured aim_time for longer ranges and explicit Lua aim_time(weap, 0).
+class CObjectActionAimCQB final : public CObjectActionAim
+{
+    typedef CObjectActionAim inherited;
+
+    bool is_cqb_visible_enemy() const
+    {
+        if (!m_object)
+            return false;
+        const CEntityAlive* const enemy = m_object->memory().enemy().selected();
+        if (!enemy || !enemy->g_Alive())
+            return false;
+        if (m_object->Position().distance_to_sqr(enemy->Position()) >= CQB_AIM_ENEMY_DIST_SQR)
+            return false;
+        return m_object->memory().visual().visible_now(enemy);
+    }
+
+public:
+    CObjectActionAimCQB(CInventoryItem* item, CAI_Stalker* owner, CPropertyStorage* storage,
+        _condition_type condition_id, _value_type value, LPCSTR action_name = "")
+        : inherited(item, owner, storage, condition_id, value, action_name)
+    {
+    }
+
+    virtual void execute() override
+    {
+        const u32 saved_inertia = inertia_time();
+        if (saved_inertia > CQB_AIM_MAX_INERTIA_MS && is_cqb_visible_enemy())
+        {
+            set_inertia_time(CQB_AIM_MAX_INERTIA_MS);
+            inherited::execute();
+            set_inertia_time(saved_inertia);
+            return;
+        }
+        inherited::execute();
+    }
+};
+} // namespace
 
 void CObjectHandlerPlanner::add_evaluators(CWeapon* weapon)
 {
@@ -153,7 +202,7 @@ void CObjectHandlerPlanner::add_operators(CWeapon* weapon)
     add_operator(uid(id, eWorldOperatorStrapped), action);
 
     // aim1
-    action = xr_new<CObjectActionAim>(weapon, m_object, &m_storage, eWorldPropertyAimed1, true, "aim1");
+    action = xr_new<CObjectActionAimCQB>(weapon, m_object, &m_storage, eWorldPropertyAimed1, true, "aim1");
     add_condition(action, id, eWorldPropertyHidden, false);
     add_condition(action, id, eWorldPropertySwitch1, true);
     add_condition(action, id, eWorldPropertyStrapped, false);
@@ -164,7 +213,7 @@ void CObjectHandlerPlanner::add_operators(CWeapon* weapon)
     add_operator(uid(id, eWorldOperatorAim1), action);
 
     // aim2
-    action = xr_new<CObjectActionAim>(weapon, m_object, &m_storage, eWorldPropertyAimed2, true, "aim2");
+    action = xr_new<CObjectActionAimCQB>(weapon, m_object, &m_storage, eWorldPropertyAimed2, true, "aim2");
     add_condition(action, id, eWorldPropertyHidden, false);
     add_condition(action, id, eWorldPropertySwitch2, true);
     add_condition(action, id, eWorldPropertyStrapped, false);
@@ -314,7 +363,7 @@ void CObjectHandlerPlanner::add_operators(CWeapon* weapon)
     add_operator(uid(id, eWorldOperatorSwitch2), action);
 
     // aiming ready1
-    action = xr_new<CObjectActionAim>(weapon, m_object, &m_storage, eWorldPropertyAimed1, true, "aim_ready1");
+    action = xr_new<CObjectActionAimCQB>(weapon, m_object, &m_storage, eWorldPropertyAimed1, true, "aim_ready1");
     add_condition(action, id, eWorldPropertyHidden, false);
     add_condition(action, id, eWorldPropertySwitch1, true);
     add_condition(action, id, eWorldPropertyReady1, true);
@@ -326,7 +375,7 @@ void CObjectHandlerPlanner::add_operators(CWeapon* weapon)
     add_operator(uid(id, eWorldOperatorAimingReady1), action);
 
     // aiming ready2
-    action = xr_new<CObjectActionAim>(weapon, m_object, &m_storage, eWorldPropertyAimed2, true, "aim_ready2");
+    action = xr_new<CObjectActionAimCQB>(weapon, m_object, &m_storage, eWorldPropertyAimed2, true, "aim_ready2");
     add_condition(action, id, eWorldPropertyHidden, false);
     add_condition(action, id, eWorldPropertySwitch2, true);
     add_condition(action, id, eWorldPropertyStrapped, false);
@@ -337,7 +386,7 @@ void CObjectHandlerPlanner::add_operators(CWeapon* weapon)
     add_operator(uid(id, eWorldOperatorAimingReady2), action);
 
     // force aim full 1
-    action = xr_new<CObjectActionAim>(weapon, m_object, &m_storage, eWorldPropertyAimed1, true, "aim_ready1");
+    action = xr_new<CObjectActionAimCQB>(weapon, m_object, &m_storage, eWorldPropertyAimed1, true, "aim_ready1");
     add_condition(action, id, eWorldPropertyHidden, false);
     add_condition(action, id, eWorldPropertySwitch1, true);
     add_condition(action, id, eWorldPropertyReady1, true);
@@ -351,7 +400,7 @@ void CObjectHandlerPlanner::add_operators(CWeapon* weapon)
     add_operator(uid(id, eWorldOperatorAimForceFull1), action);
 
     // force aim full 2
-    action = xr_new<CObjectActionAim>(weapon, m_object, &m_storage, eWorldPropertyAimed2, true, "aim_ready2");
+    action = xr_new<CObjectActionAimCQB>(weapon, m_object, &m_storage, eWorldPropertyAimed2, true, "aim_ready2");
     add_condition(action, id, eWorldPropertyHidden, false);
     add_condition(action, id, eWorldPropertySwitch2, true);
     add_condition(action, id, eWorldPropertyReady2, true);

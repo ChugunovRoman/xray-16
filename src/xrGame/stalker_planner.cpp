@@ -49,23 +49,35 @@ IC u32 stalker_planner_solve_offset(const u16 object_id, const u32 interval_ms)
     return (interval_ms * (object_id % buckets)) / buckets;
 }
 
+constexpr float CQB_PLANNER_ENEMY_DIST_SQR = 18.f * 18.f;
+constexpr u32 CQB_PLANNER_SOLVE_MAX_INTERVAL_MS = 80u;
+
+IC bool is_cqb_combat_stalker(const CAI_Stalker& stalker)
+{
+    const CEntityAlive* const enemy = stalker.memory().enemy().selected();
+    return enemy && stalker.Position().distance_to_sqr(enemy->Position()) < CQB_PLANNER_ENEMY_DIST_SQR;
+}
+
 IC u32 get_stalker_planner_solve_interval(const CAI_Stalker& stalker)
 {
-    if (stalker.memory().enemy().selected())
+    if (const CEntityAlive* const enemy = stalker.memory().enemy().selected())
     {
         // В бою решатель нужен часто, но не "каждый тик",
         // иначе пики graph_search/solve каскадно усиливают Lua evaluators.
-        CActor* actor = smart_cast<CActor*>(Level().CurrentEntity());
-        if (!actor)
-            return npc_perf_planner_solve_interval_medium_ms;
-
-        const float dist_sqr = stalker.Position().distance_to_sqr(actor->Position());
-        if (dist_sqr <= stalker_planner_near_dist_sqr())
-            return npc_perf_planner_solve_interval_combat_near_ms;
-        if (dist_sqr <= stalker_planner_medium_dist_sqr())
-            return npc_perf_planner_solve_interval_medium_ms;
-
-        return npc_perf_planner_solve_interval_far_ms;
+        u32 interval = npc_perf_planner_solve_interval_medium_ms;
+        if (CActor* actor = smart_cast<CActor*>(Level().CurrentEntity()))
+        {
+            const float dist_sqr = stalker.Position().distance_to_sqr(actor->Position());
+            if (dist_sqr <= stalker_planner_near_dist_sqr())
+                interval = npc_perf_planner_solve_interval_combat_near_ms;
+            else if (dist_sqr <= stalker_planner_medium_dist_sqr())
+                interval = npc_perf_planner_solve_interval_medium_ms;
+            else
+                interval = npc_perf_planner_solve_interval_far_ms;
+        }
+        if (stalker.Position().distance_to_sqr(enemy->Position()) < CQB_PLANNER_ENEMY_DIST_SQR)
+            interval = _min<u32>(interval, CQB_PLANNER_SOLVE_MAX_INTERVAL_MS);
+        return interval;
     }
 
     if (stalker.memory().danger().selected() && !stalker.memory().enemy().selected() &&
@@ -101,7 +113,15 @@ IC bool should_run_stalker_planner_solve(
 
     if (current_interval != new_interval)
     {
+        const u32 prev_interval = current_interval;
         current_interval = new_interval;
+        // Zero initial offset when entering CQB (< 18m), entering combat from 0ms near-idle,
+        // or tightening the solve interval — never delay the first combat solve.
+        if (is_cqb_combat_stalker(stalker) || prev_interval == 0 || new_interval < prev_interval)
+        {
+            next_update_time = now_ms + new_interval;
+            return true;
+        }
         next_update_time = now_ms + stalker_planner_solve_offset(stalker.ID(), new_interval);
         return next_update_time <= now_ms;
     }
@@ -116,7 +136,7 @@ IC bool should_run_stalker_planner_solve(
 IC u32 get_stalker_planner_actuality_interval(const CAI_Stalker& stalker)
 {
     if (stalker.memory().enemy().selected())
-        return npc_perf_planner_actuality_interval_combat_ms;
+        return is_cqb_combat_stalker(stalker) ? 0u : npc_perf_planner_actuality_interval_combat_ms;
 
     if (stalker.memory().danger().selected())
         return npc_perf_planner_actuality_interval_danger_ms;
@@ -140,7 +160,13 @@ IC bool should_run_stalker_planner_actuality_check(
 
     if (current_interval != new_interval)
     {
+        const u32 prev_interval = current_interval;
         current_interval = new_interval;
+        if (is_cqb_combat_stalker(stalker) || prev_interval == 0 || new_interval < prev_interval)
+        {
+            next_update_time = now_ms + new_interval;
+            return true;
+        }
         next_update_time = now_ms + stalker_planner_solve_offset(stalker.ID(), new_interval);
         return next_update_time <= now_ms;
     }
@@ -440,6 +466,11 @@ void CStalkerPlanner::update(u32 time_delta)
                 if (bDbgAct)
                     Msg("DEBUG: Action [%s] initializing", current_action().m_action_name);
                 current_action().initialize();
+                // Allow immediate re-solve on the next tick after any action transition
+                // (e.g. leaving action_squad_combat -> act_state_mgr_to_idle -> combat_planner)
+                // so multi-step combat handoffs do not stall on the solve throttle.
+                m_next_solve_update_time = now_ms;
+                m_next_actuality_check_time = now_ms;
             }
         }
         else

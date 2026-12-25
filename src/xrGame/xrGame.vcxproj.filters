@@ -3129,6 +3129,9 @@
     <ClInclude Include="CustomMonster_inline.h">
       <Filter>AI\AMonsters\common\custom</Filter>
     </ClInclude>
+    <ClInclude Include="npc_update_cl_delta.h">
+      <Filter>AI\AMonsters\common\custom</Filter>
+    </ClInclude>
     <ClInclude Include="ai_monster_space.h">
       <Filter>AI\AMonsters\common\miscellaneous</Filter>
     </ClInclude>

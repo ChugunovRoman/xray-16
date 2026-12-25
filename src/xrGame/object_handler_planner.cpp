@@ -16,6 +16,7 @@
 #include "object_handler_space.h"
 #include "ai/stalker/ai_stalker.h"
 #include "Inventory.h"
+#include "xrEngine/xr_level_controller.h"
 #include "object_handler_planner_impl.h"
 #include "WeaponMagazined.h"
 #include "Missile.h"
@@ -108,6 +109,18 @@ void CObjectHandlerPlanner::set_goal(MonsterSpace::EObjectAction object_action, 
     CState condition;
     condition.add_condition(CWorldProperty(condition_id, true));
     set_target_state(condition);
+
+    if (goal != eWorldPropertyFiring1 && goal != eWorldPropertyFiring2 && goal != eWorldPropertyFiringNoReload1)
+    {
+        CInventoryItem* active_item = object().inventory().ActiveItem();
+        CWeapon* active_weapon = active_item ? smart_cast<CWeapon*>(active_item) : nullptr;
+        if (active_weapon &&
+            (active_weapon->IsWorking() || active_weapon->GetState() == CWeapon::eFire ||
+                active_weapon->GetState() == CWeapon::eFire2))
+        {
+            object().inventory().Action(kWPN_FIRE, CMD_STOP);
+        }
+    }
 
     if (!game_object)
         return;

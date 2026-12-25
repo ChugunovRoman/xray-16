@@ -243,7 +243,7 @@ void CObjectActionReload::execute()
     if (weapon->IsPending())
         return;
 
-    if (weapon->GetAmmoElapsed())
+    if (weapon->GetAmmoElapsed() && !weapon->IsMisfire())
     {
         VERIFY(weapon->GetSuitableAmmoTotal() >= weapon->GetAmmoElapsed());
         if (weapon->GetSuitableAmmoTotal() == weapon->GetAmmoElapsed())
@@ -311,7 +311,7 @@ void CObjectActionFire::finalize()
 
 CObjectActionFireNoReload::CObjectActionFireNoReload(
     CInventoryItem* item, CAI_Stalker* owner, CPropertyStorage* storage, _condition_type type, LPCSTR action_name)
-    : inherited(item, owner, storage, action_name), m_type(type), m_fired(false)
+    : inherited(item, owner, storage, action_name), m_type(type), m_fired(false), m_start_sent(false)
 {
 }
 
@@ -323,16 +323,27 @@ void CObjectActionFireNoReload::initialize()
     VERIFY(object().inventory().ActiveItem());
     VERIFY(object().inventory().ActiveItem()->object().ID() == m_item->object().ID());
 
-    if (!m_object->can_kill_member())
-        object().inventory().Action(kWPN_FIRE, CMD_START);
-    else
-        object().inventory().Action(kWPN_FIRE, CMD_STOP);
+    m_fired = false;
+    m_start_sent = false;
 
-    CWeapon* weapon = smart_cast<CWeapon*>(object().inventory().ActiveItem());
-    if (weapon && (weapon->GetState() == CWeapon::eFire))
-        m_fired = true;
+    if (!m_object->can_kill_member())
+    {
+        CWeapon* weapon = smart_cast<CWeapon*>(object().inventory().ActiveItem());
+        if (weapon && weapon->GetAmmoMagSize() > 0 && weapon->GetAmmoElapsed() <= 0)
+            return;
+
+        object().inventory().Action(kWPN_FIRE, CMD_START);
+        if (weapon && weapon->IsWorking())
+        {
+            m_start_sent = true;
+            if (weapon->GetState() == CWeapon::eFire)
+                m_fired = true;
+        }
+    }
     else
-        m_fired = false;
+    {
+        object().inventory().Action(kWPN_FIRE, CMD_STOP);
+    }
 }
 
 void CObjectActionFireNoReload::execute()
@@ -349,16 +360,38 @@ void CObjectActionFireNoReload::execute()
             return;
 
         object().inventory().Action(kWPN_FIRE, CMD_STOP);
-        //		m_fired					= false;
+        m_fired = false;
+        m_start_sent = false;
         return;
     }
 
     if (m_object->can_kill_member())
+    {
+        if (m_start_sent)
+        {
+            object().inventory().Action(kWPN_FIRE, CMD_STOP);
+            m_start_sent = false;
+        }
         return;
+    }
 
     CWeapon* weapon = smart_cast<CWeapon*>(object().inventory().ActiveItem());
-    if (!weapon || (weapon->GetState() != CWeapon::eFire))
-        object().inventory().Action(kWPN_FIRE, CMD_START);
+    if (!m_start_sent)
+    {
+        if (weapon && weapon->GetAmmoMagSize() > 0 && weapon->GetAmmoElapsed() <= 0)
+            return;
+
+        if (!weapon || !weapon->IsWorking() || (weapon->GetState() != CWeapon::eFire))
+            object().inventory().Action(kWPN_FIRE, CMD_START);
+
+        if (weapon && weapon->IsWorking())
+        {
+            m_start_sent = true;
+            if (weapon->GetState() == CWeapon::eFire)
+                m_fired = true;
+        }
+        return;
+    }
 
     if (weapon && (weapon->GetState() == CWeapon::eFire))
         m_fired = true;
@@ -369,6 +402,8 @@ void CObjectActionFireNoReload::finalize()
     inherited::finalize();
 
     object().inventory().Action(kWPN_FIRE, CMD_STOP);
+    m_fired = false;
+    m_start_sent = false;
     m_storage->set_property(m_type, false);
 }
 
