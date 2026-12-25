@@ -377,6 +377,7 @@ luabind::class_<CScriptGameObject>& script_register_game_object1(luabind::class_
         .def("use_smart_covers_only", (void (CScriptGameObject::*)(bool)) & CScriptGameObject::use_smart_covers_only)
 
         .def("in_smart_cover", &CScriptGameObject::in_smart_cover)
+        .def("smart_cover_entered", &CScriptGameObject::smart_cover_entered)
 
         .def("set_dest_smart_cover", (void (CScriptGameObject::*)(LPCSTR)) & CScriptGameObject::set_dest_smart_cover)
         .def("set_dest_smart_cover", (void (CScriptGameObject::*)()) & CScriptGameObject::set_dest_smart_cover)

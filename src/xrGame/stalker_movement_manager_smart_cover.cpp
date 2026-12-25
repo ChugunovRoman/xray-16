@@ -26,6 +26,7 @@
 #include "CharacterPhysicsSupport.h"
 #include "Inventory.h"
 #include "Weapon.h"
+#include "animation_movement_controller.h"
 
 namespace smart_cover
 {
@@ -560,9 +561,68 @@ bool stalker_movement_manager_smart_cover::in_smart_cover() const
     return (false);
 }
 
+void stalker_movement_manager_smart_cover::remove_smart_cover_links(IGameObject* released)
+{
+    const bool target = m_target.cover() && &m_target.cover()->get_object() == released;
+    const bool current = m_current.cover() && &m_current.cover()->get_object() == released;
+    if (!target && !current)
+        return;
+
+    // End a disappearing cover without running its exit animation against a dead object.
+    // Retired CCoverPoints remain alive for generic evaluator caches until level teardown.
+    m_target.cover_id("");
+    m_current.cover_id("");
+    m_entering_smart_cover_with_animation = false;
+    m_enter_cover_id = "";
+    m_enter_loophole_id = "";
+    m_path.clear();
+    m_current_transition = nullptr;
+    m_current_transition_animation = nullptr;
+    m_non_animated_loophole_change = false;
+    if (m_animation_selector)
+        m_animation_selector->finalize();
+    unbind_global_selector();
+    if (auto* physics = object().character_physics_support())
+        physics->set_use_hit_anims(true);
+    cleanup_after_animation_selector();
+}
+
+void stalker_movement_manager_smart_cover::abort_smart_cover()
+{
+    if (!in_smart_cover() && !m_target.cover() && !object().animation().global_selector() &&
+        !object().animation_movement())
+        return;
+
+    m_target.cover_id("");
+    m_current.cover_id("");
+    m_target.cover_fire_object(0);
+    m_current.cover_fire_object(0);
+    m_target.cover_fire_position(nullptr);
+    m_current.cover_fire_position(nullptr);
+    m_entering_smart_cover_with_animation = false;
+    m_enter_cover_id = "";
+    m_enter_loophole_id = "";
+    m_path.clear();
+    m_current_transition = nullptr;
+    m_current_transition_animation = nullptr;
+    m_non_animated_loophole_change = false;
+    object().use_smart_covers_only(false);
+    if (m_target_selector)
+        m_target_selector->callback(target_selector_type::callback_type());
+    if (m_animation_selector)
+        m_animation_selector->finalize();
+    if (auto* controller = object().animation_movement())
+        controller->stop();
+    unbind_global_selector();
+    if (auto* physics = object().character_physics_support())
+        physics->set_use_hit_anims(true);
+    cleanup_after_animation_selector();
+}
+
 void stalker_movement_manager_smart_cover::remove_links(IGameObject* object)
 {
     inherited::remove_links(object);
+    remove_smart_cover_links(object);
 
     if (m_target.cover_fire_object() == object)
         m_target.cover_fire_object(0);

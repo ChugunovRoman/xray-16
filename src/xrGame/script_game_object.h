@@ -782,6 +782,7 @@ public:
     void use_smart_covers_only(bool value);
 
     bool in_smart_cover() const;
+    bool smart_cover_entered() const;
 
     void set_dest_smart_cover(LPCSTR cover_id);
     void set_dest_smart_cover();
