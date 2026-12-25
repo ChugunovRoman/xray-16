@@ -33,6 +33,7 @@ public:
     virtual void Hit(SHit* pHDS);
     virtual void shedule_Update(u32 dt);
     virtual bool shedule_Needed();
+    virtual bool shedule_Urgent() const override;
 
     virtual void UpdateCL();
     virtual void ChangeCondition(float fDeltaCondition) { CInventoryItem::ChangeCondition(fDeltaCondition); };

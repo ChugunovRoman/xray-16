@@ -46,11 +46,8 @@ IC ref_sound* CSoundPlayer::CSoundCollection::add(ESoundTypes type, LPCSTR name,
 {
     ref_sound* temp = xr_new<ref_sound>();
     // 50j-slow-disk-async-sound.md: deferred = the source is read in the background on a slow disk (a no-op elsewhere)
-    if (deferred)
-        temp->create_deferred(name, st_Effect, type);
-    else
-        temp->create(name, st_Effect, type);
-    if (!temp)
+    const bool created = deferred ? temp->create_deferred(name, st_Effect, type) : temp->create(name, st_Effect, type);
+    if (!created || !temp->_get())
     {
         xr_delete(temp);
         return nullptr;

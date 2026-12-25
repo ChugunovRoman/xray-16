@@ -260,6 +260,7 @@ void CSoundPlayer::play(
     if (sound_single.m_sound->_get() == nullptr)
     {
         Msg("CSoundPlayer::play getted object pointer is null *sound.m_sound_prefix=[%s] m_object name=[%s] visual name=[%s]", sound.m_sound_prefix.c_str(), m_object->cName().c_str(), m_object->cNameVisual().c_str());
+        xr_delete(sound_single.m_sound);
         return;
     }
 

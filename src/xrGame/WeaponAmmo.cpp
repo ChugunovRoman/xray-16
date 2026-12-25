@@ -170,7 +170,8 @@ bool CWeaponAmmo::Get(CCartridge& cartridge)
 {
     if (!m_boxCurr)
         return false;
-    cartridge.m_ammoSect = cNameSect();
+    if (cNameSect().size())
+        cartridge.m_ammoSect = cNameSect();
 
     cartridge.param_s = cartridge_param;
 

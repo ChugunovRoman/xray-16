@@ -49,7 +49,17 @@ void CControlMeleeJump::activate()
 
     float target_yaw = angle_normalize(-dir_to_enemy.getH());
     MotionID motion = ((m_man->direction().is_from_right(target_yaw)) ? m_data.anim_rs : m_data.anim_ls);
+    if (!motion.valid())
+    {
+        m_man->notify(ControlCom::eventMeleeJumpEnd, 0);
+        return;
+    }
     float anim_time = m_man->animation().motion_time(motion, m_object->Visual());
+    if (anim_time <= EPS_S)
+    {
+        m_man->notify(ControlCom::eventMeleeJumpEnd, 0);
+        return;
+    }
 
     // set yaw
     SControlDirectionData* ctrl_data_dir = (SControlDirectionData*)m_man->data(this, ControlCom::eControlDir);

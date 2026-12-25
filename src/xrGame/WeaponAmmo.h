@@ -38,7 +38,7 @@ public:
     };
     SCartridgeParam param_s;
 
-    u8 m_LocalAmmoType;
+    u8 m_LocalAmmoType{ u8(-1) };
 
     u16 bullet_material_idx{ u16(-1) };
     Flags8 m_flags{ cfTracer | cfRicochet };

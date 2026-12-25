@@ -409,9 +409,14 @@ CApplication::CApplication(pcstr commandLine, GameModule* game, const std::array
     FrameMarkEnd(FRAME_MARK_APPLICATION_STARTUP);
 }
 
+void ReleasePrecacheLight(pcstr reason); // device.cpp
+
 CApplication::~CApplication()
 {
     FrameMarkStart(FRAME_MARK_APPLICATION_SHUTDOWN);
+
+    // Release before g_pGamePersistent (and the spatial DB the light is registered in) is destroyed.
+    ReleasePrecacheLight("application end");
 
     if (g_pGamePersistent)
         g_pGamePersistent->OnAppEnd();
@@ -548,6 +553,7 @@ int CApplication::Run()
     // otherwise its registered physics worker keeps TaskManager teardown waiting.
     if (g_pGameLevel)
     {
+        Device.WaitForFrameTasks();
         // Preserve the normal disconnect handler's "quitting" path (no menu reopen).
         Engine.Event.Defer("KERNEL:quit");
         Engine.Event.Signal("KERNEL:disconnect");

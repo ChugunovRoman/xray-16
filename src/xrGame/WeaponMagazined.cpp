@@ -192,7 +192,8 @@ void CWeaponMagazined::FireStart()
     {
         if (IsValid())
         {
-            if (!IsWorking() || AllowFireWhileWorking())
+            if (!IsWorking() || AllowFireWhileWorking() ||
+                (!ParentIsActor() && GetState() == eIdle && GetNextState() == eIdle))
             {
                 if (GetState() == eReload)
                     return;
@@ -246,6 +247,13 @@ void CWeaponMagazined::FireEnd()
     CActor* actor = smart_cast<CActor*>(H_Parent());
     if (m_pInventory && !iAmmoElapsed && actor && GetState() != eReload)
         Reload();
+    else if (!actor)
+    {
+        // For NPCs, ending fire cancels any pending single shot and stuck eFire transition.
+        m_bFireSingleShot = false;
+        if (GetState() == eFire && GetNextState() == eFire && m_iShotNum == 0 && !m_bStopAtEndAnimIsRunning)
+            SwitchState(eIdle);
+    }
 }
 
 void CWeaponMagazined::Reload()
@@ -362,26 +370,21 @@ void CWeaponMagazined::UnloadMagazine(bool spawn_ammo)
 	last_hide_bullet = -1;
 	HUD_VisualBulletUpdate(true);
 
-    xr_map<LPCSTR, u16> l_ammo;
+    xr_map<shared_str, u16> l_ammo;
 
     while (!m_magazine.empty())
     {
         CCartridge& l_cartridge = m_magazine.back();
-        xr_map<LPCSTR, u16>::iterator l_it;
-        for (l_it = l_ammo.begin(); l_ammo.end() != l_it; ++l_it)
-        {
-            if (!xr_strcmp(l_cartridge.m_ammoSect.c_str(), l_it->first))
-            {
-                ++(l_it->second);
-                break;
-            }
-        }
-
-        if (l_it == l_ammo.end())
-            l_ammo[l_cartridge.m_ammoSect.c_str()] = 1;
+        shared_str sect = l_cartridge.m_ammoSect;
+        if (!sect.size() && m_ammoType < m_ammoTypes.size())
+            sect = m_ammoTypes[m_ammoType];
+        if (sect.size())
+            ++l_ammo[sect];
         m_magazine.pop_back();
-        --iAmmoElapsed;
+        if (iAmmoElapsed > 0)
+            --iAmmoElapsed;
     }
+    iAmmoElapsed = 0;
 
     VERIFY((u32)iAmmoElapsed == m_magazine.size());
 
@@ -395,12 +398,15 @@ void CWeaponMagazined::UnloadMagazine(bool spawn_ammo)
     if (!spawn_ammo)
         return;
 
-    xr_map<LPCSTR, u16>::iterator l_it;
+    xr_map<shared_str, u16>::iterator l_it;
     for (l_it = l_ammo.begin(); l_ammo.end() != l_it; ++l_it)
     {
+        LPCSTR sect = l_it->first.c_str();
+        if (!sect || !sect[0])
+            continue;
         if (m_pInventory)
         {
-            CWeaponAmmo* l_pA = smart_cast<CWeaponAmmo*>(m_pInventory->GetAny(l_it->first));
+            CWeaponAmmo* l_pA = smart_cast<CWeaponAmmo*>(m_pInventory->GetAny(sect));
             if (l_pA)
             {
                 u16 l_free = l_pA->m_boxSize - l_pA->m_boxCurr;
@@ -409,7 +415,7 @@ void CWeaponMagazined::UnloadMagazine(bool spawn_ammo)
             }
         }
         if (l_it->second && !unlimited_ammo())
-            SpawnAmmo(l_it->second, l_it->first);
+            SpawnAmmo(l_it->second, sect);
     }
 }
 
@@ -476,15 +482,24 @@ void CWeaponMagazined::ReloadMagazine()
         return;
 
     //разрядить магазин, если загружаем патронами другого типа
-    if (!m_bLockType && !m_magazine.empty() && (!m_pCurrentAmmo || xr_strcmp(m_pCurrentAmmo->cNameSect(), m_magazine.back().m_ammoSect.c_str())))
+    if (!m_bLockType && !m_magazine.empty())
     {
-        iMagSizeCurrent = iMagazineSize;
-        UnloadMagazine();
+        LPCSTR back_sect = m_magazine.back().m_ammoSect.c_str();
+        LPCSTR cur_sect = m_pCurrentAmmo ? m_pCurrentAmmo->cNameSect().c_str() : nullptr;
+        if (!cur_sect || !back_sect || xr_strcmp(cur_sect, back_sect))
+        {
+            iMagSizeCurrent = iMagazineSize;
+            UnloadMagazine();
+        }
     }
 
     VERIFY((u32)iAmmoElapsed == m_magazine.size());
 
-    if (m_DefaultCartridge.m_LocalAmmoType != m_ammoType)
+    if (m_ammoTypes.empty())
+        return;
+    if (m_ammoType >= m_ammoTypes.size())
+        m_ammoType = 0;
+    if (m_DefaultCartridge.m_LocalAmmoType != m_ammoType || !m_DefaultCartridge.m_ammoSect.size())
         m_DefaultCartridge.Load(m_ammoTypes[m_ammoType].c_str(), m_ammoType);
     CCartridge l_cartridge = m_DefaultCartridge;
     while (iAmmoElapsed < iMagSizeCurrent)
@@ -735,6 +750,14 @@ void CWeaponMagazined::state_Fire(float dt)
         }
 
         CEntity* E = smart_cast<CEntity*>(H_Parent());
+        if (!E || !E->g_Alive())
+        {
+            FireEnd();
+            StopShooting();
+            if (GetState() != eIdle)
+                SwitchState(eIdle);
+            return;
+        }
         if (fire_point_needed)
             E->g_fireParams(this, p1, d);
 #if XR_PERF_METRICS
@@ -823,7 +846,8 @@ void CWeaponMagazined::state_Fire(float dt)
 void CWeaponMagazined::state_Misfire(float dt)
 {
     OnEmptyClick();
-    SwitchState(eIdle);
+    if (GetNextState() == eMisfire)
+        SwitchState(eIdle);
 
     bMisfire = true;
 
@@ -912,6 +936,11 @@ void CWeaponMagazined::switch2_Idle()
     m_iShotNum = 0;
     if (m_fOldBulletSpeed != 0.f)
         SetBulletSpeed(m_fOldBulletSpeed);
+    if (!ParentIsActor())
+    {
+        bWorking = false;
+        m_bFireSingleShot = false;
+    }
 
     SetPending(false);
     PlayAnimIdle();
@@ -953,8 +982,16 @@ void CWeaponMagazined::switch2_Fire()
 #endif // DEBUG
 
     m_bStopedAfterQueueFired = false;
-    m_bFireSingleShot = true;
     m_iShotNum = 0;
+
+    if (!ParentIsActor() && !IsWorking() && !OnClient() && !Level().IsDemoPlay())
+    {
+        m_bFireSingleShot = false;
+        SwitchState(eIdle);
+        return;
+    }
+
+    m_bFireSingleShot = true;
 
     if ((OnClient() || Level().IsDemoPlay()) && !IsWorking())
         FireStart();
@@ -1145,6 +1182,9 @@ void CWeaponMagazined::switch2_Unmis()
         PlayHUDMotion("anm_reload_empty", true, this, state);
     else
         PlayHUDMotion("anm_reload", "anim_reload", true, this, state);
+
+    if (!ParentIsActor() && !m_bStopAtEndAnimIsRunning)
+        OnAnimationEnd(eUnMisfire);
 }
 
 void CWeaponMagazined::switch2_Hidden()
@@ -1210,15 +1250,21 @@ bool CWeaponMagazined::Action(u16 cmd, u32 flags)
                 if (GetState() == eUnMisfire) // Rietmon: Запрещаем перезарядку, если играет анима передергивания затвора
                     return false;
 
-                PIItem Det = Actor()->inventory().ItemFromSlot(DETECTOR_SLOT);
-                if (!Det)
-                    Reload(); // Rietmon: Если в слоте нету детектора, то он не может быть активен
-
-                if (Det)
+                if (ParentIsActor())
                 {
-                    CCustomDetector* pDet = smart_cast<CCustomDetector*>(Det);
-                    if (!pDet->IsWorking())
-                        Reload();
+                    PIItem Det = Actor() ? Actor()->inventory().ItemFromSlot(DETECTOR_SLOT) : nullptr;
+                    if (!Det)
+                        Reload(); // Rietmon: Если в слоте нету детектора, то он не может быть активен
+                    else
+                    {
+                        CCustomDetector* pDet = smart_cast<CCustomDetector*>(Det);
+                        if (!pDet || !pDet->IsWorking())
+                            Reload();
+                    }
+                }
+                else
+                {
+                    Reload();
                 }
             }
 

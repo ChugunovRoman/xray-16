@@ -18,6 +18,7 @@
 
 ENGINE_API IGame_Level* g_pGameLevel = NULL;
 extern bool g_bLoaded;
+void ReleasePrecacheLight(pcstr reason); // device.cpp
 
 IGame_Level::IGame_Level()
     : ObjectSpace(&g_pGamePersistent->SpatialSpace)
@@ -40,6 +41,9 @@ IGame_Level::IGame_Level()
 IGame_Level::~IGame_Level()
 {
     ZoneScoped;
+
+    // Before the render unloads the level: the light sits in this level's spatial DB (see device.cpp)
+    ReleasePrecacheLight("level destroyed");
 
     if (strstr(Core.Params, "-nes_texture_storing"))
         GEnv.Render->ResourcesStoreNecessaryTextures();
