@@ -3626,6 +3626,10 @@ void CAI_Stalker::net_RelcaseBatchOwn(const RelcaseBatch& batch)
 // deactivated - ODE): always on the thread of the relcase pass.
 void CAI_Stalker::net_RelcaseBatchShared(const RelcaseBatch& batch)
 {
+    // Keep cover exit finalization on the serial thread; Own may run on a worker.
+    for (u32 it = batch.count; it-- > 0;)
+        movement().remove_smart_cover_links(batch.objects[it]);
+
     if (!g_Alive())
         return;
 

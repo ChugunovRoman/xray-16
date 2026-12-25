@@ -50,6 +50,9 @@ protected:
 private:
     Storage* m_smart_covers_storage;
     mutable SmartCovers m_smart_covers;
+    // Cover evaluators may retain a CCoverPoint until the level ends. Keep retired points alive,
+    // but remove them from both lookup indexes before their client object is destroyed.
+    mutable SmartCovers m_retired_smart_covers;
     mutable bool m_smart_covers_actual;
 
 protected:
@@ -85,6 +88,7 @@ public:
     IC void finalize(const CCoverPoint*) const;
     Cover const* add_smart_cover(LPCSTR table_name, smart_cover::object const& object, bool const& is_combat_cover,
         bool const& can_fire, luabind::adl::object const& loopholes) const;
+    void remove_smart_cover(Cover const* cover) const;
     Cover* smart_cover(shared_str const& cover_id) const;
     // The same lookup without the VERIFY: nullptr for an unknown name (smart_cover dereferences end() in release)
     Cover* find_smart_cover(shared_str const& cover_id) const;

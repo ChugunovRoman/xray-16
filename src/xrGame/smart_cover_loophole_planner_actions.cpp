@@ -336,6 +336,8 @@ void loophole_fire::initialize()
     inherited::initialize();
 
     m_firing = true;
+    m_shoot_clips = 0;
+    m_shoot_burst_limit = u8(m_random.randI(2, 4)); // 2-3 consecutive shoot clips before a brief attack_idle
 
     object().sight().bone_aiming(m_animation, CSightManager::animation_frame_start, CSightManager::aiming_weapon);
 }
@@ -344,19 +346,21 @@ void loophole_fire::execute()
 {
     inherited::execute();
 
+    setup_sight(false);
+
+    const float yaw_diff =
+        angle_difference(object().movement().m_head.target.yaw, object().movement().m_head.current.yaw);
+    const bool aim_ready = yaw_diff <= deg2rad(22.f);
+
     LPCSTR animation_id = "idle";
-    if (object().sight().current_action().target_reached() && m_firing &&
+    if (aim_ready && m_firing &&
         (!object().movement().check_can_kill_enemy() || object().fire_make_sense()))
         animation_id = "shoot";
-    else
-        m_firing = false;
 
     typedef smart_cover::loophole::Animations Animations;
     Animations const& animations =
         object().movement().current_params().cover_loophole()->action_animations(m_action_id, animation_id);
     m_animation = animations[m_random.randI(animations.size())];
-
-    setup_sight(false);
 }
 
 void loophole_fire::finalize()
@@ -371,7 +375,21 @@ void loophole_fire::on_animation_end()
 {
     inherited::on_animation_end();
 
-    m_firing = !m_firing;
+    if (m_firing)
+    {
+        ++m_shoot_clips;
+        if (m_shoot_clips >= m_shoot_burst_limit)
+        {
+            m_firing = false;
+            m_shoot_clips = 0;
+            m_shoot_burst_limit = u8(m_random.randI(2, 4));
+        }
+    }
+    else
+    {
+        m_firing = true;
+        m_shoot_clips = 0;
+    }
 }
 
 void loophole_fire::on_mark()

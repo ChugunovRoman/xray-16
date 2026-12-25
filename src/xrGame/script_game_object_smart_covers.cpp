@@ -196,6 +196,13 @@ bool CScriptGameObject::in_smart_cover() const
     return (stalker->movement().in_smart_cover());
 }
 
+bool CScriptGameObject::smart_cover_entered() const
+{
+    CAI_Stalker* stalker = smart_cast<CAI_Stalker*>(&object());
+    return stalker && stalker->g_Alive() && stalker->movement().current_params().cover() &&
+        !stalker->movement().entering_smart_cover_with_animation();
+}
+
 void CScriptGameObject::set_dest_smart_cover(LPCSTR cover_id)
 {
     CAI_Stalker* stalker = smart_cast<CAI_Stalker*>(&object());

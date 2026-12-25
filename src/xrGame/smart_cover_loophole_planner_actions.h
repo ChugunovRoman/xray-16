@@ -96,8 +96,9 @@ private:
     typedef loophole_action inherited;
 
 private:
-    float m_previous_time;
-    bool m_firing;
+    bool m_firing{ false };
+    u8 m_shoot_clips{ 0 };
+    u8 m_shoot_burst_limit{ 2 };
 
 public:
     loophole_fire(CAI_Stalker* object, LPCSTR action_name);

@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include <functional>
 
 #include "xrCore/Threading/ParallelFor.hpp"
 
@@ -139,8 +140,13 @@ void CCoverManager::clear()
     covers().all(m_nearest);
     clear_covers(m_nearest);
     m_covers->clear();
-    xr_delete(m_smart_covers_storage);
     m_smart_covers.clear();
+    for (Cover* cover : m_retired_smart_covers)
+        xr_delete(cover);
+    m_retired_smart_covers.clear();
+    // Retired covers still hold references to descriptions owned by this storage.
+    xr_delete(m_smart_covers_storage);
+    m_smart_covers_actual = false;
 }
 
 namespace smart_cover
@@ -196,6 +202,20 @@ CCoverManager::Cover const* CCoverManager::add_smart_cover(LPCSTR table_name, sm
     return (smart_cover);
 }
 
+void CCoverManager::remove_smart_cover(Cover const* cover) const
+{
+    const auto found = std::find(m_smart_covers.begin(), m_smart_covers.end(), cover);
+    if (found == m_smart_covers.end())
+        return; // also safe if the level manager was cleared before net_Destroy
+
+    Cover* retired = *found;
+    m_covers->remove(retired);
+    m_smart_covers.erase(found);
+    m_nearest.clear();
+    m_retired_smart_covers.push_back(retired);
+    m_smart_covers_actual = false;
+}
+
 class id_predicate_less
 {
 private:
@@ -206,12 +226,12 @@ public:
     {
         VERIFY(lhs);
         VERIFY(rhs);
-        return (lhs->get_object().cName()._get() < rhs->get_object().cName()._get());
+        return std::less<>()(lhs->id()._get(), rhs->id()._get());
     }
     IC bool operator()(Cover* cover, shared_str const& id)
     {
         VERIFY(cover);
-        return (cover->get_object().cName()._get() < id._get());
+        return std::less<>()(cover->id()._get(), id._get());
     }
 };
 

@@ -82,6 +82,18 @@ bool object::net_Spawn(CSE_Abstract* server_entity)
     return (TRUE);
 }
 
+void object::net_Destroy()
+{
+    // ObjectList has already delivered relcase (including its deferred workers).
+    // The manager must stop advertising this cover before CGameObject is released.
+    if (m_cover)
+    {
+        ai().cover_manager().remove_smart_cover(m_cover);
+        m_cover = nullptr;
+    }
+    inherited::net_Destroy();
+}
+
 void object::Center(Fvector& result) const { XFORM().transform_tiny(result, GetCForm()->getSphere().P); }
 
 float object::Radius() const { return (GetCForm()->getRadius()); }
