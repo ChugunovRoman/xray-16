@@ -2653,10 +2653,10 @@ void CAI_Stalker::UpdateCL()
                 else
                     Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(this, &CAI_Stalker::update_object_handler));
 #ifdef XR_PERF_METRICS
-#if XR_PERF_METRICS
                 // The speculative aim / dependency queues are main-side experiments (-pseq/-oh_ keys): not from a worker
                 if (!ucl_worker_active())
                 {
+#if XR_PERF_METRICS
                     OhDepQueue(*this, [](CAI_Stalker& npc, u32* values)
                     {
                         values[0] = npc.m_pick_frame_id;

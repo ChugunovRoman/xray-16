@@ -76,26 +76,57 @@ u64 HwMacSwapTotal(u64& swap_free)
     return swap.xsu_total;
 }
 
+u64 HwMacDynamicSwapCap(u64 ram_total)
+{
+    struct statvfs root_vfs{};
+    if (statvfs("/", &root_vfs) != 0)
+        return 0;
+    const u64 root_free = u64(root_vfs.f_bavail) * root_vfs.f_frsize;
+    constexpr u64 kReserve = 8ULL * 1024 * 1024 * 1024;
+    if (root_free <= kReserve)
+        return 0;
+    return std::min<u64>(ram_total, (root_free - kReserve) / 2);
+}
+
 void HwMacClassifyPath(pcstr path, Disk& d, u64& fs_id)
 {
     fs_id = 0;
     if (!path || !path[0])
         return;
+    char norm[MAXPATHLEN]{};
+    size_t n = 0;
+    for (; path[n] && n + 1 < sizeof(norm); ++n)
+        norm[n] = (path[n] == '\\') ? '/' : path[n];
+    norm[n] = 0;
+    while (n > 1 && norm[n - 1] == '/')
+        norm[--n] = 0;
+
     struct statvfs vfs{};
-    if (statvfs(path, &vfs) == 0)
+    if (statvfs(norm, &vfs) == 0)
     {
         d.free_bytes = u64(vfs.f_bavail) * vfs.f_frsize;
         d.total_bytes = u64(vfs.f_blocks) * vfs.f_frsize;
         fs_id = u64(vfs.f_fsid);
     }
     struct statfs fs{};
-    if (statfs(path, &fs) != 0)
+    if (statfs(norm, &fs) != 0)
         return;
     xr_strcpy(d.volume, fs.f_mntonname);
     if (!(fs.f_flags & MNT_LOCAL))
+    {
         d.kind = DiskKind::Network;
+    }
     else if (!strcmp(fs.f_mntonname, "/") || !strncmp(fs.f_mntonname, "/System/Volumes/", 16))
-        d.kind = DiskKind::Ssd; // the internal drive of every supported Mac
+    {
+        d.kind = DiskKind::Nvme; // the internal Apple Silicon SSD
+        d.removable = 0;
+        d.seek_penalty = 0;
+    }
+    else
+    {
+        d.kind = DiskKind::SataSsd; // local external storage
+        d.seek_penalty = 0;
+    }
 }
 } // namespace
 
@@ -124,9 +155,12 @@ void PlatformCollectStageA(Profile& p)
     HwMacAvailPhys(p.mem.ram_avail_start);
     u64 swap_free = 0;
     p.mem.swap_bytes = HwMacSwapTotal(swap_free);
-    // macOS grows the swap files on demand: RAM + current swap is only a lower estimate of the limit
-    p.mem.commit_limit = p.mem.ram_total + p.mem.swap_bytes;
-    p.mem.commit_avail_start = p.mem.ram_avail_start + swap_free;
+    // macOS grows the swap files on demand on APFS; include bounded dynamic swap headroom from `/` free space
+    const u64 dynamic_swap = HwMacDynamicSwapCap(p.mem.ram_total);
+    const u64 eff_swap_total = std::max<u64>(p.mem.swap_bytes, dynamic_swap);
+    const u64 eff_swap_free = std::max<u64>(swap_free, dynamic_swap);
+    p.mem.commit_limit = p.mem.ram_total + eff_swap_total;
+    p.mem.commit_avail_start = p.mem.ram_avail_start + eff_swap_free;
     p.mem.swap_kind = SwapKind::File;
 
     char version[32]{};
@@ -162,7 +196,10 @@ bool PlatformQueryMemory(u64& avail_phys, u64& commit_avail)
         return false;
     u64 swap_free = 0;
     HwMacSwapTotal(swap_free);
-    commit_avail = avail_phys + swap_free;
+    u64 ram_total = 0;
+    HwMacSysctlU64("hw.memsize", ram_total);
+    const u64 eff_swap_free = std::max<u64>(swap_free, HwMacDynamicSwapCap(ram_total));
+    commit_avail = avail_phys + eff_swap_free;
     return true;
 }
 } // namespace xray::hw::detail

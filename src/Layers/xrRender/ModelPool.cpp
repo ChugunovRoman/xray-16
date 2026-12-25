@@ -106,7 +106,7 @@ struct ModelPool_mtlock
 
     ~ModelPool_mtlock()
     {
-        if (outer && xray::perf::g_perf_metrics_active)
+        if (outer && t_hold0 != 0 && xray::perf::g_perf_metrics_active)
             xray::perf::AddTimeSlow(xray::perf::Metric::modelpool_lock_hold, xray::perf::Ticks() - t_hold0);
         ModelPool_Mutex.Leave();
         --g_modelpool_lock_depth;

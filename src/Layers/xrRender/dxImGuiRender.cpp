@@ -1,6 +1,9 @@
 #include "stdafx.h"
 
 #include "dxImGuiRender.h"
+#if defined(USE_OGL)
+#include "Layers/xrRenderGL/glUploadContext.hpp"
+#endif
 
 #if defined(USE_DX11)
 #include <backends/imgui_impl_dx11.h>
@@ -56,7 +59,9 @@ void dxImGuiRender::Render(ImDrawData* data)
 #if defined(USE_DX11)
     ImGui_ImplDX11_RenderDrawData(data);
 #elif defined(USE_OGL)
+    GlCheckpoint("imgui begin");
     ImGui_ImplOpenGL3_RenderDrawData(data);
+    GlCheckpoint("imgui end");
 #endif
 }
 

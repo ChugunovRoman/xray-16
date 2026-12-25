@@ -13,6 +13,12 @@
 
 #include "Layers/xrRender/FBasicVisual.h"
 #include "Layers/xrRender/xrRender_console.h"
+#if defined(USE_OGL)
+#include "Layers/xrRenderGL/glUploadContext.hpp"
+#define GW_GL_CHECKPOINT(where) GlCheckpoint(where)
+#else
+#define GW_GL_CHECKPOINT(where) ((void)0)
+#endif
 
 #include <chrono>
 #include <cmath>
@@ -171,6 +177,7 @@ void CRender::RenderMenu()
     TracyD3D11Zone(HW.profiler_ctx, "render_menu");
 #endif
     PIX_EVENT(render_menu);
+    GW_GL_CHECKPOINT("menu begin");
     //	Globals
     RCache.set_CullMode(CULL_CCW);
     RCache.set_Stencil(FALSE);
@@ -242,6 +249,7 @@ void CRender::RenderMenu()
 #endif
     RImplementation.Vertex.Unlock(4, Target->g_menu->vb_stride);
     RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+    GW_GL_CHECKPOINT("menu end");
 }
 
 extern u32 g_r;
@@ -485,6 +493,7 @@ void CRender::Render()
     TracyD3D11Zone(HW.profiler_ctx, "Render");
 #endif
     PIX_EVENT(CRender_Render);
+    GW_GL_CHECKPOINT(m_SecondViewportPass ? "scope pass begin" : "scene begin");
 
     g_r = 1;
 
@@ -1321,7 +1330,9 @@ void CRender::Render()
         // 50o: render/gpu/combine (forward, sorted, distort, postprocess)
         if (!svp_pass)
             HW.GpuMarkPass(CHW::GpuMark::Combine);
+        GW_GL_CHECKPOINT(svp_pass ? "scope pass before combine" : "scene before combine");
         Target->phase_combine();
+        GW_GL_CHECKPOINT(svp_pass ? "scope pass after combine" : "scene after combine");
         if (!svp_pass)
             HW.GpuMarkPass(CHW::GpuMark::CombineEnd);
         PERF_ADD_IF(!svp_pass, rcomb_draws, RCache.stat.render.calls - perf_draws0);
@@ -1375,10 +1386,12 @@ void CRender::Render()
     }
 
     VERIFY(dsgraph.mapDistort.empty());
+    GW_GL_CHECKPOINT(m_SecondViewportPass ? "scope pass end" : "scene end");
 }
 
 void CRender::BindBackbufferForUI()
 {
+    GW_GL_CHECKPOINT("ui begin");
     Target->u_setrt(RCache, Device.dwWidth, Device.dwHeight, Target->get_base_rt(), 0, 0, Target->get_base_zb());
     // Raw u_setrt never pushes a GPU viewport: after a scaled SVP pass it may still be sw×sh,
     // which would rasterize the UI into the top-left corner of the backbuffer.
