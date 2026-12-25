@@ -37,6 +37,7 @@ protected:
     float m_sqr_distance_xz;
     float m_distance_xz;
     _Graph::CLevelVertex* best_node;
+    bool m_start_on_sheer_island{false};
 
 public:
     using const_iterator = typename inherited::const_iterator;

@@ -105,7 +105,7 @@ void CCoverManager::compute_static_cover()
     });
 
     for (u32 i = 0; i < levelVertexCount; ++i)
-        if (m_temp[i] && critical_cover(i))
+        if (m_temp[i] && critical_cover(i) && !graph.is_sheer_island(i))
             m_covers->insert(xr_new<CCoverPoint>(ai().level_graph().vertex_position(ai().level_graph().vertex(i)), i));
 
     VERIFY(!m_smart_covers_storage);

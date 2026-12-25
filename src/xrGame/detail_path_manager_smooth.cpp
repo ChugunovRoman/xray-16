@@ -633,10 +633,13 @@ IC CDetailPathManager::STravelPoint CDetailPathManager::compute_better_key_point
     direction20.normalize();
     float cos_alpha = direction21.dot(direction20);
     clamp(cos_alpha, -.99999f, .99999f);
+    if (_abs(cos_alpha) < 0.05f)
+        return (point1);
     direction20 = direction21;
     direction20.mul(-1.f);
     float a = 0.f, b = 1.f, c = 1.f, d = dist12 - dist02 / cos_alpha * .5f;
     u32 vertex_id;
+    u32 const expected_target_vid = !reverse_order ? point2.vertex_id : point0.vertex_id;
 
     do
     {
@@ -661,7 +664,7 @@ IC CDetailPathManager::STravelPoint CDetailPathManager::compute_better_key_point
             else
                 test_vertex_id =
                     ai().level_graph().check_position_in_direction(vertex_id, direction21, point0.position);
-            if (!ai().level_graph().valid_vertex_id(test_vertex_id))
+            if (!ai().level_graph().valid_vertex_id(test_vertex_id) || test_vertex_id != expected_target_vid)
             {
                 b = c;
             }
@@ -676,6 +679,31 @@ IC CDetailPathManager::STravelPoint CDetailPathManager::compute_better_key_point
             b = c;
         c = (a + b) * .5f;
     } while (!fsimilar(a, b, .01f));
+
+    if (a > 0.f && result.vertex_id != point1.vertex_id)
+    {
+        float const safe_c = a * 0.80f;
+        Fvector2 safe_pos = direction20;
+        safe_pos.mul(d * safe_c);
+        safe_pos.add(point1.position);
+        if (ai().level_graph().valid_vertex_position(ai().level_graph().v3d(safe_pos)))
+        {
+            u32 const safe_vid = !reverse_order
+                ? ai().level_graph().check_position_in_direction(point0.vertex_id, point0.position, safe_pos)
+                : ai().level_graph().check_position_in_direction(point2.vertex_id, point2.position, safe_pos);
+            if (ai().level_graph().valid_vertex_id(safe_vid))
+            {
+                u32 const safe_test = !reverse_order
+                    ? ai().level_graph().check_position_in_direction(safe_vid, safe_pos, point2.position)
+                    : ai().level_graph().check_position_in_direction(safe_vid, safe_pos, point0.position);
+                if (safe_test == expected_target_vid)
+                {
+                    result.position = safe_pos;
+                    result.vertex_id = safe_vid;
+                }
+            }
+        }
+    }
 
     return (result);
 }

@@ -937,6 +937,7 @@
     <ClInclude Include="movement_manager_impl.h" />
     <ClInclude Include="movement_manager_inline.h" />
     <ClInclude Include="movement_manager_space.h" />
+    <ClInclude Include="npc_surface_alignment.h" />
     <ClInclude Include="moving_bones_snd_player.h" />
     <ClInclude Include="moving_object.h" />
     <ClInclude Include="moving_objects.h" />

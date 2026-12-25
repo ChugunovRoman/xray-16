@@ -111,6 +111,8 @@ protected:
     bool b_valide_wall_contact;
     bool b_on_object;
     bool b_was_on_object;
+    bool b_on_character;
+    bool b_was_on_character;
     bool b_on_ground;
     bool b_lose_ground;
     bool b_collision_restrictor_touch;

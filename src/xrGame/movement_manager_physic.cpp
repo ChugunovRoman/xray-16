@@ -28,6 +28,9 @@
 #include "ai_space.h"
 #include "xrAICore/Navigation/level_graph.h"
 #include "xrPhysics/IElevatorState.h"
+#include "xrMaterialSystem/GameMtlLib.h"
+#include "xrCDB/Intersect.hpp"
+#include "npc_surface_alignment.h"
 
 #include "xrEngine/profiler.h"
 #include "xrEngine/xr_object.h"
@@ -48,6 +51,23 @@
 #endif // DEBUG
 
 #define DISTANCE_PHISICS_ENABLE_CHARACTERS 2.f
+
+namespace
+{
+// Maximum time step (s) passed to a single non-kinematic TryPosition() call when nearby physics objects exist.
+constexpr float kMaxPhysicsStepSec = 0.10f;
+// Upper sanity bound on sub-steps in move_along_path_body().
+constexpr u32 kMaxPhysicsSubsteps = 16u;
+
+u32 compute_physics_substeps(float time_delta)
+{
+    if (!std::isfinite(time_delta) || time_delta <= kMaxPhysicsStepSec)
+        return 1u;
+    const float steps_f = std::ceil(time_delta / kMaxPhysicsStepSec);
+    const u32 steps = steps_f >= 1.f ? static_cast<u32>(steps_f) : 1u;
+    return std::clamp(steps, 1u, kMaxPhysicsSubsteps);
+}
+} // namespace
 
 // Ф1 (PHYSICS_ACTIVE_SET_PLAN, far-NPC kinematic): distance to the actor beyond which a live AI NPC is
 // forced into pure kinematic movement (SetPosition+DisableCharacter, see should_force_far_kinematic()
@@ -449,7 +469,7 @@ bool CMovementManager::move_along_path() const
     if (!enabled())
         return (false);
 
-    if (!actual())
+    if (!actual() && !can_follow_pending_path())
         return (false);
 
     //	if (path_completed())
@@ -564,30 +584,237 @@ Fvector CMovementManager::path_position(const float& time_to_check)
 // stays there and only descends along the slope to the travel point - and not at all while it stands. Whatever lifted it,
 // such an NPC is now lowered to the AI floor (ground_snap). The diagnostics (ground_diag) tell what lifts it.
 
-// The AI floor under a position: the plane of the NPC's level vertex. Extrapolated outside its cell (the vertex lags
-// behind a moving NPC by a cell or so) unless that says the position is higher than refine_above - then the vertex under
-// the position is looked up (a few cells around; at the height of the extrapolated floor, so it is the same storey and a
-// position above the level box is still found) and must contain it, else there is no reliable floor (off the AI map).
-bool CMovementManager::ground_floor_y(const Fvector& position, float refine_above, float& floor_y) const
+// The AI floor under a position: the plane of the NPC's level vertex, or - outside its cell, the vertex lags behind a
+// moving NPC by a cell or so - of the cell under the position on the NPC's own surface. That cell is one the vertex is
+// linked with, directly or through a neighbour (a diagonal step). It is not looked up by height: CLevelGraph::vertex
+// takes the nearest cell UNDER the given height, so where storeys lie one over another it returned the storey below
+// whenever the neighbour's plane was a millimetre above the extrapolated one - half of the cell borders of an upper
+// level (predban pre_baza1, 2026-11-10: "4.6 m above the AI floor (vertex 260062, floor -5.76 ...)", vertex 260062
+// being the upper level at -0.65) - and ground_snap() pulled the walker down through the floor it walked on. A ladder
+// link leads to a cell metres above or below, which no lookup by height can tell from another storey either.
+// Farther than two cells from the vertex (a long update) the cell is looked up by height; of two storeys the one nearer
+// to the NPC's own plane is taken. No cell under the position: no reliable floor (off the AI map).
+bool CMovementManager::ground_floor_y(const Fvector& position, float /*refine_above*/, float& floor_y) const
 {
     UCL_PROFILE_SCOPE(Game, Floor);
     if (!ai().get_level_graph())
         return false;
     const CLevelGraph& graph = ai().level_graph();
-    u32 vertex_id = object().ai_location().level_vertex_id();
+    const u32 vertex_id = object().ai_location().level_vertex_id();
     if (!graph.valid_vertex_id(vertex_id))
         return false;
     floor_y = graph.vertex_plane_y(vertex_id, position.x, position.z);
-    if (position.y - floor_y <= refine_above)
-        return true;
     const Fvector probe = {position.x, floor_y, position.z};
     if (graph.inside(vertex_id, probe))
+    {
+        if (_abs(position.y - floor_y) > npc_surface::storey_gap)
+        {
+            const Fvector stacked = {position.x, position.y + 0.5f, position.z};
+            const u32 alt = graph.valid_vertex_position(stacked) ? graph.vertex_id(stacked) : u32(-1);
+            if (graph.valid_vertex_id(alt) && alt != vertex_id && graph.inside(alt, probe))
+            {
+                const float alt_y = graph.vertex_plane_y(alt, position.x, position.z);
+                if (_abs(alt_y - position.y) < _abs(floor_y - position.y))
+                    floor_y = alt_y;
+            }
+        }
         return true;
-    vertex_id = graph.vertex(vertex_id, probe);
-    if (!graph.valid_vertex_id(vertex_id) || !graph.inside(vertex_id, probe))
-        return false;
-    floor_y = graph.vertex_plane_y(vertex_id, position.x, position.z);
+    }
+
+    u32 found = u32(-1);
+    for (u32 i = 0; i < 4; ++i)
+    {
+        const u32 next = graph.vertex(vertex_id)->link(i);
+        if (graph.valid_vertex_id(next) && graph.inside(next, probe))
+        {
+            found = next;
+            break;
+        }
+    }
+    if (!graph.valid_vertex_id(found))
+    {
+        // through a neighbour; two such cells over one another (a ladder beside a stacked level): the nearer in height
+        float best = flt_max;
+        for (u32 i = 0; i < 4; ++i)
+        {
+            const u32 next = graph.vertex(vertex_id)->link(i);
+            if (!graph.valid_vertex_id(next))
+                continue;
+            for (u32 j = 0; j < 4; ++j)
+            {
+                const u32 far_id = graph.vertex(next)->link(j);
+                if (far_id == vertex_id || !graph.valid_vertex_id(far_id) || !graph.inside(far_id, probe))
+                    continue;
+                const float distance = _abs(graph.vertex_plane_y(far_id, position.x, position.z) - floor_y);
+                if (distance < best)
+                {
+                    best = distance;
+                    found = far_id;
+                }
+            }
+        }
+    }
+    if (!graph.valid_vertex_id(found))
+    {
+        found = graph.vertex(vertex_id, probe);
+        if (!graph.valid_vertex_id(found) || !graph.inside(found, probe))
+            return false;
+        const float below = floor_y - graph.vertex_plane_y(found, position.x, position.z);
+        if (below > npc_surface::storey_gap)
+        {
+            // the nearest cell under a height that far above the plane instead: one that lies nearer, if there is one
+            const Fvector above = {position.x, floor_y + below, position.z};
+            const u32 upper = graph.valid_vertex_position(above) ? graph.vertex_id(above) : u32(-1);
+            if (graph.valid_vertex_id(upper) && upper != found && graph.inside(upper, probe) &&
+                _abs(graph.vertex_plane_y(upper, position.x, position.z) - floor_y) < below)
+                found = upper;
+        }
+    }
+    floor_y = graph.vertex_plane_y(found, position.x, position.z);
     return true;
+}
+
+// The height the NPC's own route gives it at a position: the current segment of the detail path, interpolated along
+// it. The points of the path lie on the planes of the cells they enter, so on a floor or a stair this is the floor.
+// A ladder link is different: AI nodes on a ladder or a ship stair are one cell (0.7 m) apart and metres above one
+// another (the tower stair of predban pre_military_main climbs 1.9 + 3.5 + 1.9 m, the ladders of the pre_baza2
+// buildings 4.4 to 9 m), the segment between them is nearly vertical and the NPC goes along it in 3D, as it always
+// did - up to 9 m above the floor of the cell it is still in. Such a segment (climbs more than
+// npc_surface::ladder_rise, steeper than 45 degrees) allows any height up to its upper end: the NPC heads for the next
+// point from wherever it is (after a rebuilt path too). False: no such segment (the last point reached, no path).
+bool CMovementManager::ground_route_y(const Fvector& position, float& route_y, bool& ladder) const
+{
+    ladder = false;
+    const auto& path = detail().path();
+    const u32 index = detail().curr_travel_point_index();
+    if (index + 1 >= path.size())
+        return false;
+    const Fvector& from = path[index].position;
+    const Fvector& to = path[index + 1].position;
+    const float dx = to.x - from.x;
+    const float dz = to.z - from.z;
+    const float rise = to.y - from.y;
+    const float length_sqr = dx * dx + dz * dz;
+    if (_abs(rise) > npc_surface::ladder_rise && rise * rise > length_sqr)
+    {
+        ladder = true;
+        route_y = _max(from.y, to.y);
+        return true;
+    }
+    float part = 1.f;
+    if (length_sqr > EPS)
+        part = _max(0.f, _min(1.f, ((position.x - from.x) * dx + (position.z - from.z) * dz) / length_sqr));
+    route_y = from.y + rise * part;
+    return true;
+}
+
+// The AI plane selects the storey; a narrow static query finds the actual support on that storey.
+// The cache holds a real support triangle, never a scalar height carried across a slope or another floor.
+bool CMovementManager::ground_surface_y(const Fvector& position, float ai_y, float& surface_y)
+{
+    constexpr float margin = npc_surface::probe_margin;
+    const u32 vertex = object().ai_location().level_vertex_id();
+    const u32 now = Device.dwTimeGlobal;
+    Fvector start = {position.x, ai_y + margin, position.z};
+    const Fvector down = {0.f, -1.f, 0.f};
+    if (m_surface_queried && vertex == m_surface_vertex && now - m_surface_query_at < 150 &&
+        _abs(ai_y - m_surface_ai_y) < .1f)
+    {
+        if (!m_surface_valid && position.distance_to_xz_sqr(m_surface_query_position) < .0625f)
+            return false;
+        float u, v, range;
+        if (m_surface_valid && CDB::TestRayTri(start, down, m_surface_triangle, u, v, range, true) &&
+            range >= 0.f && range <= 2.f * margin)
+        {
+            surface_y = start.y - range;
+            return true;
+        }
+    }
+    m_surface_query_at = now;
+    m_surface_vertex = vertex;
+    m_surface_query_position = position;
+    m_surface_ai_y = ai_y;
+    m_surface_queried = true;
+    m_surface_valid = false;
+    // UpdateCL may run on workers: neither the legacy global XRC nor shared result arrays are used.
+    static thread_local xrXRC collider("npc_surface");
+    collider.ray_query(CDB::OPT_CULL, Level().ObjectSpace.GetStaticModel(), start, down, 2.f * margin);
+    float best = 2.f * margin, water = 2.f * margin + 1.f;
+    auto* triangles = Level().ObjectSpace.GetStaticTris();
+    auto* vertices = Level().ObjectSpace.GetStaticVerts();
+    for (size_t i = 0; i < collider.r_count(); ++i)
+    {
+        const auto& hit = collider.r_begin()[i];
+        const auto& tri = triangles[hit.id];
+        const auto* material = GMLib.GetMaterialByIdx(tri.material);
+        if (material->Flags.test(SGameMtl::flLiquid))
+        {
+            water = _min(water, hit.range);
+            continue;
+        }
+        if (material->Flags.test(SGameMtl::flPassable) || hit.range > best)
+            continue;
+        Fvector normal;
+        normal.mknormal(vertices[tri.verts[0]], vertices[tri.verts[1]], vertices[tri.verts[2]]);
+        if (normal.y < .5f)
+            continue;
+        best = hit.range;
+        for (u32 j = 0; j < 3; ++j)
+            m_surface_triangle[j] = vertices[tri.verts[j]];
+        m_surface_valid = true;
+    }
+    if (water <= best)
+        m_surface_valid = false; // don't lower a walker through visible water to the bottom
+    if (!m_surface_valid)
+        return false;
+    surface_y = start.y - best;
+    return true;
+}
+
+float CMovementManager::take_surface_route_offset(CPHMovementControl* movement_control, Fvector& start)
+{
+    const bool valid = m_surface_route.valid;
+    m_surface_route.valid = false;
+    if (movement_control->IsCharacterEnabled() || ground_snap_excluded(movement_control))
+        return 0.f;
+
+    if (valid && m_surface_route.path_built_at == detail().time_path_built() &&
+        m_surface_route.travel_point == detail().m_current_travel_point &&
+        start.similar(m_surface_route.applied_position))
+    {
+        const float offset = start.y - m_surface_route.path_y;
+        start.y = m_surface_route.path_y;
+        return offset;
+    }
+
+    // TryPosition and rebuilt paths have no saved SetPosition correction. Recover only a small offset
+    // confirmed by static support on this storey. Otherwise a 3D path step spends its budget moving back
+    // to the AI plane, and ground_snap cancels it again at each waypoint (walking in place).
+    float route_y, floor_y, surface_y;
+    bool ladder;
+    if (!move_along_path() || !ground_route_y(start, route_y, ladder) || ladder ||
+        _abs(start.y - route_y) > npc_surface::start_height_error ||
+        !ground_floor_y(start, npc_surface::start_height_error, floor_y) ||
+        _abs(route_y - floor_y) > npc_surface::probe_margin)
+        return 0.f;
+
+    // A stale segment elsewhere must not supply the walker's route height.
+    const auto& path = detail().path();
+    const u32 index = detail().curr_travel_point_index();
+    const Fvector& from = path[index].position;
+    const Fvector& to = path[index + 1].position;
+    const float dx = to.x - from.x, dz = to.z - from.z;
+    const float length_sqr = dx * dx + dz * dz;
+    const float part = length_sqr > EPS ?
+        _max(0.f, _min(1.f, ((start.x - from.x) * dx + (start.z - from.z) * dz) / length_sqr)) : 0.f;
+    const Fvector on_segment = {from.x + part * dx, route_y, from.z + part * dz};
+    if (start.distance_to_xz_sqr(on_segment) > .75f * .75f ||
+        !ground_surface_y(start, floor_y, surface_y) || _abs(start.y - surface_y) > .05f)
+        return 0.f;
+
+    const float offset = start.y - route_y;
+    start.y = route_y;
+    return offset;
 }
 
 // The NPC is legitimately off the floor or its position is not ours to change: a jump, physics control (script,
@@ -620,8 +847,14 @@ bool CMovementManager::ground_snap_excluded(CPHMovementControl* movement_control
 // about a falling speed reads as a fall where it is seen and costs nothing. Lowered by up to a frame's descent before
 // TryPosition too: it steps the NPC with gravity off, and its collisions keep it on whatever it really stands on
 // (a TryPosition that touches another object fails and the frame step with gravity takes over).
+// 2026-11-11: an NPC on its own route is not hanging. The height is measured from the floor or from the route where
+// that runs above it (ground_route_y: a ladder link, up to its upper end), and the lowering stops there. Before, an
+// NPC climbing a ladder link was thrown back to the floor of its cell as soon as it rose a metre above it: it could
+// not get up a tower or to an upper storey at all. The small surface corrections are not made on a ladder link (the
+// floor under it is not what the NPC stands on), and an NPC that stops on one stays where it is.
 // Returns true if dest_position was lowered.
-bool CMovementManager::ground_snap(CPHMovementControl* movement_control, Fvector& dest_position, float time_delta)
+bool CMovementManager::ground_snap(CPHMovementControl* movement_control, Fvector& dest_position, float time_delta,
+    float surface_offset, bool* surface_adjusted)
 {
     const float threshold = m_ground_snapping ? ground_snap_done : ai_npc_ground_snap_height;
     float floor_y;
@@ -629,23 +862,108 @@ bool CMovementManager::ground_snap(CPHMovementControl* movement_control, Fvector
     {
         PERF_INC(ai_npc_ground_no_floor);
         m_ground_snapping = false;
-        return false;
+        // The path step began on the AI plane. Without a destination floor there is no basis
+        // for changing the previously supported height, so retain its offset across this step.
+        dest_position.y += surface_offset;
+        if (surface_adjusted)
+            *surface_adjusted = surface_offset != 0.f;
+        return surface_offset != 0.f;
     }
-    if (dest_position.y - floor_y <= threshold)
+    // The NPC's own route, looked up once and only where it matters (near the floor or more than the threshold above)
+    bool route_known = false, on_route = false, ladder = false;
+    float route_y = floor_y;
+    const auto route = [&]() {
+        if (!route_known)
+        {
+            route_known = true;
+            on_route = move_along_path() && ground_route_y(dest_position, route_y, ladder);
+        }
+        return on_route;
+    };
+    // Kinematic walking has no gravity. Correct small float AND penetration against real nearby geometry;
+    // active physics, jumps, root-motion animations, ladders and standing on dynamic objects retain ownership.
+    float surface_position_y = dest_position.y + surface_offset;
+    const bool continuing = surface_offset != 0.f;
+    const float height_error = continuing ? npc_surface::continued_height_error : npc_surface::start_height_error;
+    if (time_delta > 0.f && !movement_control->IsCharacterEnabled() &&
+        _abs(dest_position.y - floor_y) <= height_error &&
+        _abs(surface_position_y - floor_y) <= height_error && move_along_path() &&
+        !ground_snap_excluded(movement_control) && !(route() && ladder))
+    {
+        float surface_y;
+        const bool has_support = ground_surface_y(dest_position, floor_y, surface_y) &&
+            (_abs(surface_position_y - floor_y) <= npc_surface::start_height_error ||
+                _abs(surface_position_y - surface_y) <= npc_surface::start_height_error);
+        if (has_support || continuing)
+        {
+            if (has_support)
+                npc_surface::align(floor_y, surface_y, time_delta, surface_position_y, continuing);
+            else
+                // At a tread edge the next AI cell can start just before its physical support.
+                surface_position_y -= npc_surface::correction(surface_offset, time_delta);
+
+            const bool adjusted = surface_position_y != dest_position.y;
+            dest_position.y = surface_position_y;
+            if (surface_adjusted)
+                *surface_adjusted = adjusted;
+            m_ground_snapping = false;
+            m_ground_ladder_hold = false;
+            return adjusted;
+        }
+    }
+    if (continuing && time_delta > 0.f)
+    {
+        // a surface correction is still applied, and the route has left its window (onto a ladder link, up a ledge of
+        // 0.75..1 m): it is let go at the correction rate, not in one frame
+        surface_position_y -= npc_surface::correction(surface_offset, time_delta);
+        const bool adjusted = surface_position_y != dest_position.y;
+        dest_position.y = surface_position_y;
+        if (surface_adjusted)
+            *surface_adjusted = adjusted;
+        m_ground_snapping = false;
+        m_ground_ladder_hold = false;
+        return adjusted;
+    }
+    float reference = floor_y;
+    if (dest_position.y - floor_y > threshold)
+    {
+        if (route())
+            reference = _max(floor_y, route_y);
+        else if (m_ground_ladder_hold &&
+            dest_position.distance_to_sqr(m_ground_ladder_position) <= _sqr(npc_surface::ladder_hold_error))
+        {
+            // stopped on a ladder link: it stays there until it moves on (or something else moves it)
+            m_ground_snapping = false;
+            return false;
+        }
+    }
+    if (dest_position.y - reference <= threshold)
     {
         m_ground_snapping = false;
+        m_ground_ladder_hold = on_route && ladder && dest_position.y > floor_y;
+        if (m_ground_ladder_hold)
+            m_ground_ladder_position = dest_position;
         return false;
     }
+    m_ground_ladder_hold = false;
     if (ground_snap_excluded(movement_control))
     {
         PERF_INC(ai_npc_ground_snap_excluded);
         m_ground_snapping = false;
         return false;
     }
+    float support_y = 0.f;
+    if (dest_position.y - reference > npc_surface::storey_gap &&
+        ground_surface_y(dest_position, dest_position.y, support_y) &&
+        _abs(dest_position.y - support_y) <= 0.45f)
+    {
+        m_ground_snapping = false;
+        return false;
+    }
     m_ground_snapping = true;
-    float y = floor_y;
+    float y = reference;
     if (ai_npc_ground_snap_speed > 0.f)
-        y = _max(floor_y, dest_position.y - ai_npc_ground_snap_speed * _max(time_delta, 0.f));
+        y = _max(reference, dest_position.y - ai_npc_ground_snap_speed * _max(time_delta, 0.f));
     dest_position.y = y;
     return true;
 }
@@ -662,7 +980,19 @@ void CMovementManager::ground_diag(CPHMovementControl* movement_control, const F
         m_ground_prev_valid = false;
         return;
     }
-    const float height = position.y - floor_y;
+    // the same reference as ground_snap(): an NPC on a ladder link of its route, or stopped on one, is not "lifted"
+    float reference = floor_y;
+    if (position.y - floor_y > ground_on_floor)
+    {
+        float route_y;
+        bool ladder;
+        if (move_along_path() && ground_route_y(position, route_y, ladder))
+            reference = _max(floor_y, route_y);
+        else if (m_ground_ladder_hold &&
+            position.distance_to_sqr(m_ground_ladder_position) <= _sqr(npc_surface::ladder_hold_error))
+            reference = position.y;
+    }
+    const float height = position.y - reference;
     const u8 kind = ground_branch_kind(branch);
     if (height > ground_on_floor)
     {
@@ -1860,6 +2190,8 @@ void CMovementManager::move_along_path_body(
 
     Fvector motion;
     dest_position = object().Position();
+    Fvector path_start = dest_position;
+    const float surface_offset = take_surface_route_offset(movement_control, path_start);
 
     float precision = 0.5f;
 
@@ -1953,44 +2285,47 @@ void CMovementManager::move_along_path_body(
     float dist_to_target;
     u32 current_travel_point = detail().m_current_travel_point;
     const npc_motion::Output* prepared = nullptr;
-    if (npc_motion::active && (npc_motion::world() || object().cast_stalker()))
+    if (surface_offset == 0.f)
     {
-        const auto& path = detail().path();
-        const u32 i = current_travel_point;
-        if (i < path.size() && i + 1 < path.size())
-            prepared = npc_motion::resolve(object().ID(), object().Position(), desirable_speed, time_delta,
-                i, path[i].position, path[i + 1].position, i + 2 == path.size());
-    }
-    if (npc_motion::positionEnabled() && object().cast_stalker())
-    {
-        ++npc_motion::positionFrame.movement;
-        const auto* plan = npc_motion::currentPlan(object());
-        if (plan && npc_motion::bufferedMovement())
+        if (npc_motion::active && (npc_motion::world() || object().cast_stalker()))
         {
-            u32 index;
-            if (!npc_motion::moveCommands.take(object().ID(), &object(), index) ||
-                index != npc_motion::positionFrame.slots[object().ID()].index)
-                plan = nullptr;
-        }
-        if (plan && plan->out.valid)
-        {
-            const auto& a = plan->in;
             const auto& path = detail().path();
             const u32 i = current_travel_point;
-            if (i == a.point && i < path.size() && i + 1 < path.size() &&
-                a.last == (i + 2 == path.size()) && a.speed == desirable_speed &&
-                time_delta == plan->out.delta && npc_motion::same(a.from, path[i].position) &&
-                npc_motion::same(a.to, path[i + 1].position))
+            if (i < path.size() && i + 1 < path.size())
+                prepared = npc_motion::resolve(object().ID(), path_start, desirable_speed, time_delta,
+                    i, path[i].position, path[i + 1].position, i + 2 == path.size());
+        }
+        if (npc_motion::positionEnabled() && object().cast_stalker())
+        {
+            ++npc_motion::positionFrame.movement;
+            const auto* plan = npc_motion::currentPlan(object());
+            if (plan && npc_motion::bufferedMovement())
             {
-                ++npc_motion::positionFrame.reused;
-                prepared = &plan->out;
+                u32 index;
+                if (!npc_motion::moveCommands.take(object().ID(), &object(), index) ||
+                    index != npc_motion::positionFrame.slots[object().ID()].index)
+                    plan = nullptr;
+            }
+            if (plan && plan->out.valid)
+            {
+                const auto& a = plan->in;
+                const auto& path = detail().path();
+                const u32 i = current_travel_point;
+                if (i == a.point && i < path.size() && i + 1 < path.size() &&
+                    a.last == (i + 2 == path.size()) && a.speed == desirable_speed &&
+                    time_delta == plan->out.delta && npc_motion::same(a.from, path[i].position) &&
+                    npc_motion::same(a.to, path[i + 1].position))
+                {
+                    ++npc_motion::positionFrame.reused;
+                    prepared = &plan->out;
+                }
             }
         }
     }
     const bool apply = prepared && !npc_motion::verify();
     if (apply)
     {
-        dest_position = object().Position();
+        dest_position = path_start;
         dist = prepared->distance;
         dist_to_target = prepared->length;
         dir_to_target = prepared->direction;
@@ -1999,10 +2334,10 @@ void CMovementManager::move_along_path_body(
     {
         UCL_PROFILE_SCOPE(Game, PathPosition);
         PERF_SCOPE(mv_path_position); // 28-updatecl-main.md: movement/path_position
-        dest_position = path_position(old_desirable_speed(), object().Position(), time_delta, current_travel_point,
+        dest_position = path_position(old_desirable_speed(), path_start, time_delta, current_travel_point,
             dist, dist_to_target, dir_to_target);
         if (prepared && (current_travel_point != detail().m_current_travel_point ||
-            !npc_motion::same(dest_position, object().Position()) || dist != prepared->distance ||
+            !npc_motion::same(dest_position, path_start) || dist != prepared->distance ||
             dist_to_target != prepared->length || !npc_motion::same(dir_to_target, prepared->direction)))
         {
             ++npc_motion::stats.errors;
@@ -2022,12 +2357,11 @@ void CMovementManager::move_along_path_body(
     // 	steer_offs.mul(time_delta*1000.f);
     // 	movement_control->AddControlVel(steer_offs);
 
-    if (detail().m_current_travel_point != current_travel_point)
-        on_travel_point_change(detail().m_current_travel_point);
-    detail().m_current_travel_point = current_travel_point;
-
     if (dist_to_target < EPS_L)
     {
+        if (detail().m_current_travel_point != current_travel_point)
+            on_travel_point_change(detail().m_current_travel_point);
+        detail().m_current_travel_point = current_travel_point;
 #pragma todo("Dima to ? : is this correct?")
         if (current_travel_point + 1 < detail().path().size())
             detail().m_current_travel_point = current_travel_point + 1;
@@ -2040,47 +2374,6 @@ void CMovementManager::move_along_path_body(
     }
     //	Msg					("[%6d][%s] curr_tp=%d",Device.dwFrame,*object().cName(),detail().m_current_travel_point);
 
-    // Физика устанавливает новую позицию
-    // получить физ. объекты в радиусе
-    m_nearest_objects.clear();
-    const bool forced_serial = should_force_far_kinematic(movement_control, dest_position);
-    bool forced_kinematic = forced_serial;
-    if (ucl_worker_active() && !forced_kinematic)
-    {
-        // 28-plan.md S5 fixes (-ucl_workers 1): the safety net of the worker movement gate. The gate
-        // (ucl_worker_frame_safe) let this object on a worker as the kinematic frame, but the serial decision at the
-        // moved destination says otherwise (the character was woken by a contact or an impulse after the gate, the
-        // render stamp of the unseen rule flipped, the frame outran the margin). The nearest query and TryPosition
-        // are main's: take the kinematic branch and count it, verify reports the count
-        ucl_worker_note_kick();
-        forced_kinematic = true;
-    }
-    if (!forced_kinematic)
-    {
-        NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementNearestQuery);
-        UCL_PROFILE_SCOPE(Game, Nearest);
-        PERF_SCOPE(mv_nearest); // 26-framemove-game-next.md, M3: movement/*
-        // With no skip budget try_position_skip returns before inspecting any bodies.
-        // Keep the full list for contact diagnostics and every potential skip decision.
-        const bool first_only = (!try_skip_on || !m_try_skip_left) && !npc_cpp_profile::enabled();
-        Level().ObjectSpace.GetNearestImpl(m_nearest_objects, dest_position,
-            DISTANCE_PHISICS_ENABLE_CHARACTERS + (movement_control->IsCharacterEnabled() ? 0.5f : 0.f), &object(),
-            first_only, nullptr, CObjectSpace::NearestSource::Movement);
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
-        if (npc_motion::moveShadow())
-            npc_motion::recordQuery(dest_position, DISTANCE_PHISICS_ENABLE_CHARACTERS +
-                (movement_control->IsCharacterEnabled() ? 0.5f : 0.f), object().ID(), false, first_only, m_nearest_objects);
-#endif
-    }
-    else
-    {
-        // Ф1: skip the neighbor query entirely - m_nearest_objects stays empty, which already routes into
-        // the existing kinematic branch below (SetPosition+DisableCharacter), same code path the engine
-        // already takes whenever no dynamic physics object is nearby. Ф3: or unseen, see unseen_kinematic().
-        count_forced_kinematic();
-    }
-
-    // установить позицию
     VERIFY(dist >= 0.f);
     VERIFY(dist_to_target >= 0.f);
     //	VERIFY				(dist <= dist_to_target);
@@ -2101,122 +2394,324 @@ void CMovementManager::move_along_path_body(
     }
     else
         motion.mul(dir_to_target, dist / dist_to_target);
-    dest_position.add(motion);
 
-    // Ground snap: every branch below but a failed TryPosition moves the NPC to this point without gravity
-    bool ground_snapped;
+    // Физика устанавливает новую позицию
+    // получить физ. объекты в радиусе
+    const bool large_time_step = time_delta > kMaxPhysicsStepSec;
+    m_nearest_objects.clear();
+    Fvector neighbor_probe = dest_position;
+    if (large_time_step)
+        neighbor_probe.add(motion);
+    neighbor_probe.y += surface_offset;
+    const bool forced_serial = should_force_far_kinematic(movement_control, neighbor_probe);
+    bool forced_kinematic = forced_serial;
+    if (ucl_worker_active() && !forced_kinematic)
     {
-        UCL_PROFILE_SCOPE(Game, Ground);
-        PERF_SCOPE(mv_ground);
-        ground_snapped = ground_snap(movement_control, dest_position, time_delta);
+        // 28-plan.md S5 fixes (-ucl_workers 1): the safety net of the worker movement gate. The gate
+        // (ucl_worker_frame_safe) let this object on a worker as the kinematic frame, but the serial decision at the
+        // moved destination says otherwise (the character was woken by a contact or an impulse after the gate, the
+        // render stamp of the unseen rule flipped, the frame outran the margin). The nearest query and TryPosition
+        // are main's: take the kinematic branch and count it, verify reports the count
+        ucl_worker_note_kick();
+        forced_kinematic = true;
     }
-
-    Fvector velocity = apply ? prepared->velocity : npc_motion::makeVelocity(dir_to_target, desirable_speed);
-    if (slow)
-        velocity.mul(0.5f);
-    if (prepared && !apply && (!npc_motion::same(motion, prepared->motion) ||
-        !npc_motion::same(velocity, prepared->velocity)))
+    if (!forced_kinematic)
     {
-        ++npc_motion::stats.errors;
-        Msg("! [npc_motion] mismatch motion id=%u", u32(object().ID()));
-    }
-
-    if (!movement_control->PhysicsOnlyMode())
-        movement_control->SetCharacterVelocity(velocity);
-
-    // -npc_cpp_profile only (stage 0 of plans/optimization_arch/NPC_UPDATECL_WORKERS_2026-10-08.md): does a
-    // neighbour with a body reach the destination this frame? Living ones: two character capsules (~0.4 m each);
-    // bodies with a physics shell: their bounding sphere. A margin on top: the estimate errs to "contact"
-    if (!m_nearest_objects.empty() && npc_cpp_profile::enabled())
-    {
-        constexpr float self_radius = 0.4f;
-        constexpr float margin = 0.2f;
-        const float reach_motion = motion.magnitude();
-        for (IGameObject* neighbour : m_nearest_objects)
+        NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementNearestQuery);
+        UCL_PROFILE_SCOPE(Game, Nearest);
+        PERF_SCOPE(mv_nearest); // 26-framemove-game-next.md, M3: movement/*
+        const float base_radius =
+            DISTANCE_PHISICS_ENABLE_CHARACTERS + (movement_control->IsCharacterEnabled() ? 0.5f : 0.f);
+        // With no skip budget try_position_skip returns before inspecting any bodies.
+        // Keep the full list for contact diagnostics and every potential skip decision.
+        const bool first_only = (!try_skip_on || !m_try_skip_left) && !npc_cpp_profile::enabled();
+        if (large_time_step)
         {
-            CEntityAlive* alive = smart_cast<CEntityAlive*>(neighbour);
-            CPhysicsShellHolder* holder = smart_cast<CPhysicsShellHolder*>(neighbour);
-            const bool character = alive && alive->g_Alive();
-            if (!character && !(holder && holder->PPhysicsShell()))
-                continue;
-            const float reach = self_radius + (character ? 0.4f : neighbour->Radius()) + reach_motion + margin;
-            const float dx = neighbour->Position().x - dest_position.x;
-            const float dz = neighbour->Position().z - dest_position.z;
-            if (dx * dx + dz * dz < reach * reach)
-            {
-                npc_cpp_profile::count(ENpcCppProfileStage::MovementNearestCloseContact);
-                break;
-            }
-        }
-    }
-
-    // Stage 4: a frame inside the TryPosition budget of this NPC moves it the way the "no neighbours" branch
-    // below does - the same state a successful TryPosition leaves (see try_position_skip for why that is safe)
-    if (!contested && try_skip_on && DBG_PH_MOVE_CONDITIONS(!ph_dbg_draw_mask.test(phDbgAlwaysUseAiPhMove) &&)
-        !m_nearest_objects.empty() && try_position_skip(movement_control, dest_position, motion.magnitude()))
-    {
-        movement_control->SetPosition(dest_position);
-        movement_control->DisableCharacter();
-        movement_control->b_exect_position = true;
-        branch = gb_try_skip;
-        PERF_INC(mv_try_skip);
-        if (ground_snapped)
-            PERF_INC(ai_npc_ground_snap_kinematic);
-    }
-    else if (DBG_PH_MOVE_CONDITIONS(ph_dbg_draw_mask.test(phDbgNeverUseAiPhMove) ||
-            !ph_dbg_draw_mask.test(phDbgAlwaysUseAiPhMove) &&) !(m_nearest_objects.empty()))
-    { //  физ. объект
-        // calls = the frames a physical object was near: the share of the query that pays off
-        NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementCollisionMove);
-        UCL_PROFILE_SCOPE(Game, Collision);
-        PERF_SCOPE(mv_collision_move); // TryPosition, and Calculate when it fails (movement/try_fail)
-
-        if (DBG_PH_MOVE_CONDITIONS(!ph_dbg_draw_mask.test(phDbgNeverUseAiPhMove) &&) !movement_control->TryPosition(
-                dest_position))
-        {
-            NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementTryPositionFail);
-            UCL_PROFILE_SCOPE(Game, Failed);
-            PERF_SCOPE(mv_try_fail);
-            branch = gb_physics;
-            if (try_skip_on)
-                try_position_skip_result(false);
-            movement_control->GetPosition(dest_position);
-            movement_control->Calculate(detail().path(), desirable_speed, detail().m_current_travel_point, precision);
-
-            // проверка на хит
-            apply_collision_hit(movement_control);
+            // Swept sphere covering the entire path arc [path_start .. neighbor_probe]: by triangle inequality,
+            // every point on a curve of arc length <= desirable_dist lies within 0.5 * max(chord, desirable_dist)
+            // of the chord midpoint.
+            Fvector start_probe = path_start;
+            start_probe.y += surface_offset;
+            Fvector sweep_center;
+            sweep_center.add(start_probe, neighbor_probe).mul(0.5f);
+            const float sweep_radius =
+                base_radius + 0.5f * _max(start_probe.distance_to(neighbor_probe), desirable_dist);
+            Level().ObjectSpace.GetNearestImpl(m_nearest_objects, sweep_center, sweep_radius, &object(),
+                first_only, nullptr, CObjectSpace::NearestSource::Movement);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+            if (npc_motion::moveShadow())
+                npc_motion::recordQuery(sweep_center, sweep_radius, object().ID(), false, first_only, m_nearest_objects);
+#endif
         }
         else
         {
-            DBG_PH_MOVE_CONDITIONS(if (ph_dbg_draw_mask.test(phDbgNeverUseAiPhMove)) {
-                movement_control->SetPosition(dest_position);
-                movement_control->DisableCharacter();
-            })
-            movement_control->b_exect_position = true;
-            branch = gb_try_ok;
-            if (ground_snapped)
-                PERF_INC(ai_npc_ground_snap_try);
-            if (try_skip_on)
-                try_position_skip_result(true);
+            Level().ObjectSpace.GetNearestImpl(m_nearest_objects, neighbor_probe, base_radius, &object(),
+                first_only, nullptr, CObjectSpace::NearestSource::Movement);
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+            if (npc_motion::moveShadow())
+                npc_motion::recordQuery(neighbor_probe, base_radius, object().ID(), false, first_only, m_nearest_objects);
+#endif
         }
-        movement_control->GetPosition(dest_position);
     }
     else
     {
-        NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementKinematic);
-        UCL_PROFILE_SCOPE(Game, Kinematic);
-        PERF_SCOPE(mv_kinematic); // 28-updatecl-main.md: the branch without neighbours (SetPosition, DisableCharacter)
-        if (try_skip_on)
-            try_position_skip_reset(); // no neighbours: the next frame with some is a full check
-        // DBG_PH_MOVE_CONDITIONS(
-        // if(ph_dbg_draw_mask.test(phDbgNeverUseAiPhMove)){movement_control->SetPosition(dest_position);movement_control->DisableCharacter();})
-        movement_control->SetPosition(dest_position);
-        movement_control->DisableCharacter();
-        movement_control->b_exect_position = true;
-        branch = forced_kinematic ? gb_kinematic_forced : gb_kinematic_free;
-        if (ground_snapped)
-            PERF_INC(ai_npc_ground_snap_kinematic);
+        // Ф1: skip the neighbor query entirely - m_nearest_objects stays empty, which already routes into
+        // the existing kinematic branch below (SetPosition+DisableCharacter), same code path the engine
+        // already takes whenever no dynamic physics object is nearby. Ф3: or unseen, see unseen_kinematic().
+        count_forced_kinematic();
     }
+
+    float real_motion = motion.magnitude() + desirable_dist - dist;
+    const bool substep_physics = large_time_step && !forced_kinematic && !m_nearest_objects.empty() &&
+        DBG_PH_MOVE_CONDITIONS(
+            !ph_dbg_draw_mask.test(phDbgAlwaysUseAiPhMove) && !ph_dbg_draw_mask.test(phDbgNeverUseAiPhMove) &&) true;
+
+    if (substep_physics)
+    {
+        // Large-delta NPC with nearby dynamic physics objects (e.g. after a LOD skip or scheduled wake):
+        // sub-step along detail().path() in <= 0.10 s chunks so CPHAICharacter::TryPosition never
+        // cuts corners or approaches its 15*FootRadius tunneling limit, and a collision stops cleanly at the contact
+        // waypoint before calling Calculate().
+        if (try_skip_on)
+            try_position_skip_reset();
+
+        const u32 substeps = compute_physics_substeps(time_delta);
+        const float step_dt = time_delta / float(substeps);
+        Fvector step_pos = path_start;
+        dest_position = object().Position();
+        float step_surface_offset = surface_offset;
+        float total_real_motion = 0.f;
+        bool any_ground_snapped = false;
+        bool collided = false;
+
+        for (u32 step = 0; step < substeps; ++step)
+        {
+            u32 step_travel_point = detail().m_current_travel_point;
+            if (step_travel_point + 1 >= detail().path().size())
+                break;
+
+            Fvector step_dir_to_target;
+            float step_dist = 0.f;
+            float step_dist_to_target = 0.f;
+            Fvector step_dest;
+            {
+                UCL_PROFILE_SCOPE(Game, PathPosition);
+                PERF_SCOPE(mv_path_position);
+                step_dest = path_position(desirable_speed, step_pos, step_dt, step_travel_point,
+                    step_dist, step_dist_to_target, step_dir_to_target);
+            }
+
+            if (step_dist_to_target < EPS_L)
+            {
+                if (detail().m_current_travel_point != step_travel_point)
+                    on_travel_point_change(detail().m_current_travel_point);
+                if (step_travel_point + 1 < detail().path().size())
+                    detail().m_current_travel_point = step_travel_point + 1;
+                else
+                    detail().m_current_travel_point = detail().path().size() - 1;
+                m_speed = 0.f;
+                return;
+            }
+
+            VERIFY(step_dist >= 0.f);
+            VERIFY(step_dist_to_target >= 0.f);
+            Fvector step_motion;
+            step_motion.mul(step_dir_to_target, step_dist / step_dist_to_target);
+            step_dest.add(step_motion);
+
+            const float step_path_y = step_dest.y;
+            bool step_surface_adjusted = false;
+            bool step_snapped;
+            {
+                UCL_PROFILE_SCOPE(Game, Ground);
+                PERF_SCOPE(mv_ground);
+                step_snapped = ground_snap(
+                    movement_control, step_dest, step_dt, step_surface_offset, &step_surface_adjusted);
+            }
+            any_ground_snapped = any_ground_snapped || step_snapped;
+
+            const Fvector step_velocity = npc_motion::makeVelocity(step_dir_to_target, desirable_speed);
+
+            if (!movement_control->PhysicsOnlyMode())
+                movement_control->SetCharacterVelocity(step_velocity);
+
+            NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementCollisionMove);
+            UCL_PROFILE_SCOPE(Game, Collision);
+            PERF_SCOPE(mv_collision_move);
+
+            if (!movement_control->TryPosition(step_dest))
+            {
+                NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementTryPositionFail);
+                UCL_PROFILE_SCOPE(Game, Failed);
+                PERF_SCOPE(mv_try_fail);
+                branch = gb_physics;
+                if (try_skip_on)
+                    try_position_skip_result(false);
+                movement_control->GetPosition(dest_position);
+                movement_control->Calculate(
+                    detail().path(), desirable_speed, detail().m_current_travel_point, precision);
+                apply_collision_hit(movement_control);
+                movement_control->GetPosition(dest_position);
+                collided = true;
+                break;
+            }
+
+            if (detail().m_current_travel_point != step_travel_point)
+                on_travel_point_change(detail().m_current_travel_point);
+            detail().m_current_travel_point = step_travel_point;
+            movement_control->b_exect_position = true;
+            branch = gb_try_ok;
+            movement_control->GetPosition(dest_position);
+            total_real_motion += step_motion.magnitude() + desirable_speed * step_dt - step_dist;
+            step_pos = dest_position;
+            if (step_surface_adjusted)
+            {
+                step_surface_offset = dest_position.y - step_path_y;
+                step_pos.y = step_path_y;
+            }
+            else
+            {
+                step_surface_offset = 0.f;
+            }
+
+            if (detail().completed(dest_position, true))
+                break;
+        }
+
+        if (!collided && any_ground_snapped)
+            PERF_INC(ai_npc_ground_snap_try);
+
+        real_motion = total_real_motion;
+    }
+    else
+    {
+        if (detail().m_current_travel_point != current_travel_point)
+            on_travel_point_change(detail().m_current_travel_point);
+        detail().m_current_travel_point = current_travel_point;
+
+        // установить позицию
+        dest_position.add(motion);
+
+        // Ground snap: every branch below but a failed TryPosition moves the NPC to this point without gravity
+        const float path_y = dest_position.y;
+        bool surface_adjusted = false;
+        bool ground_snapped;
+        {
+            UCL_PROFILE_SCOPE(Game, Ground);
+            PERF_SCOPE(mv_ground);
+            ground_snapped = ground_snap(movement_control, dest_position, time_delta, surface_offset, &surface_adjusted);
+        }
+
+        Fvector velocity = apply ? prepared->velocity : npc_motion::makeVelocity(dir_to_target, desirable_speed);
+        if (slow)
+            velocity.mul(0.5f);
+        if (prepared && !apply && (!npc_motion::same(motion, prepared->motion) ||
+            !npc_motion::same(velocity, prepared->velocity)))
+        {
+            ++npc_motion::stats.errors;
+            Msg("! [npc_motion] mismatch motion id=%u", u32(object().ID()));
+        }
+
+        if (!movement_control->PhysicsOnlyMode())
+            movement_control->SetCharacterVelocity(velocity);
+
+        // -npc_cpp_profile only (stage 0 of plans/optimization_arch/NPC_UPDATECL_WORKERS_2026-10-08.md): does a
+        // neighbour with a body reach the destination this frame? Living ones: two character capsules (~0.4 m each);
+        // bodies with a physics shell: their bounding sphere. A margin on top: the estimate errs to "contact"
+        if (!m_nearest_objects.empty() && npc_cpp_profile::enabled())
+        {
+            constexpr float self_radius = 0.4f;
+            constexpr float margin = 0.2f;
+            const float reach_motion = motion.magnitude();
+            for (IGameObject* neighbour : m_nearest_objects)
+            {
+                CEntityAlive* alive = smart_cast<CEntityAlive*>(neighbour);
+                CPhysicsShellHolder* holder = smart_cast<CPhysicsShellHolder*>(neighbour);
+                const bool character = alive && alive->g_Alive();
+                if (!character && !(holder && holder->PPhysicsShell()))
+                    continue;
+                const float reach = self_radius + (character ? 0.4f : neighbour->Radius()) + reach_motion + margin;
+                const float dx = neighbour->Position().x - dest_position.x;
+                const float dz = neighbour->Position().z - dest_position.z;
+                if (dx * dx + dz * dz < reach * reach)
+                {
+                    npc_cpp_profile::count(ENpcCppProfileStage::MovementNearestCloseContact);
+                    break;
+                }
+            }
+        }
+
+        // Stage 4: a frame inside the TryPosition budget of this NPC moves it the way the "no neighbours" branch
+        // below does - the same state a successful TryPosition leaves (see try_position_skip for why that is safe)
+        if (!contested && try_skip_on && DBG_PH_MOVE_CONDITIONS(!ph_dbg_draw_mask.test(phDbgAlwaysUseAiPhMove) &&)
+            !m_nearest_objects.empty() && try_position_skip(movement_control, dest_position, motion.magnitude()))
+        {
+            movement_control->SetPosition(dest_position);
+            movement_control->DisableCharacter();
+            movement_control->b_exect_position = true;
+            branch = gb_try_skip;
+            PERF_INC(mv_try_skip);
+            if (ground_snapped)
+                PERF_INC(ai_npc_ground_snap_kinematic);
+        }
+        else if (DBG_PH_MOVE_CONDITIONS(ph_dbg_draw_mask.test(phDbgNeverUseAiPhMove) ||
+                !ph_dbg_draw_mask.test(phDbgAlwaysUseAiPhMove) &&) !(m_nearest_objects.empty()))
+        { //  физ. объект
+            // calls = the frames a physical object was near: the share of the query that pays off
+            NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementCollisionMove);
+            UCL_PROFILE_SCOPE(Game, Collision);
+            PERF_SCOPE(mv_collision_move); // TryPosition, and Calculate when it fails (movement/try_fail)
+
+            if (DBG_PH_MOVE_CONDITIONS(!ph_dbg_draw_mask.test(phDbgNeverUseAiPhMove) &&) !movement_control->TryPosition(
+                    dest_position))
+            {
+                NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementTryPositionFail);
+                UCL_PROFILE_SCOPE(Game, Failed);
+                PERF_SCOPE(mv_try_fail);
+                branch = gb_physics;
+                if (try_skip_on)
+                    try_position_skip_result(false);
+                movement_control->GetPosition(dest_position);
+                movement_control->Calculate(detail().path(), desirable_speed, detail().m_current_travel_point, precision);
+
+                // проверка на хит
+                apply_collision_hit(movement_control);
+            }
+            else
+            {
+                DBG_PH_MOVE_CONDITIONS(if (ph_dbg_draw_mask.test(phDbgNeverUseAiPhMove)) {
+                    movement_control->SetPosition(dest_position);
+                    movement_control->DisableCharacter();
+                })
+                movement_control->b_exect_position = true;
+                branch = gb_try_ok;
+                if (ground_snapped)
+                    PERF_INC(ai_npc_ground_snap_try);
+                if (try_skip_on)
+                    try_position_skip_result(true);
+            }
+            movement_control->GetPosition(dest_position);
+        }
+        else
+        {
+            NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementKinematic);
+            UCL_PROFILE_SCOPE(Game, Kinematic);
+            PERF_SCOPE(mv_kinematic); // 28-updatecl-main.md: the branch without neighbours (SetPosition, DisableCharacter)
+            if (try_skip_on)
+                try_position_skip_reset(); // no neighbours: the next frame with some is a full check
+            // DBG_PH_MOVE_CONDITIONS(
+            // if(ph_dbg_draw_mask.test(phDbgNeverUseAiPhMove)){movement_control->SetPosition(dest_position);movement_control->DisableCharacter();})
+            movement_control->SetPosition(dest_position);
+            movement_control->DisableCharacter();
+            movement_control->b_exect_position = true;
+            branch = forced_kinematic ? gb_kinematic_forced : gb_kinematic_free;
+            if (ground_snapped)
+                PERF_INC(ai_npc_ground_snap_kinematic);
+        }
+        if (surface_adjusted && ground_branch_kind(branch) == 0)
+            m_surface_route = {dest_position, path_y, detail().time_path_built(), current_travel_point, true};
+    }
+
     /*
     } else { // есть физ. объекты
 
@@ -2230,7 +2725,6 @@ void CMovementManager::move_along_path_body(
         */
 
     // установить скорость
-    float real_motion = motion.magnitude() + desirable_dist - dist;
     float real_speed = real_motion / time_delta;
 
     m_speed = 0.5f * desirable_speed + 0.5f * real_speed;
@@ -2254,9 +2748,11 @@ bool CMovementManager::ucl_worker_frame_safe()
 {
     if (npc_motion::active || npc_motion::positionEnabled())
         return false;
-    // update_path() runs unless the path is verified / completed. An idle stalker without a path (ePathTypeNoPath) sits
-    // in ePathStateDummy: its update_path() only resets its own path managers and returns (no search, no builder).
-    const bool no_path_build = m_path_state == ePathStatePathVerification || m_path_state == ePathStatePathCompleted ||
+    // update_path() runs when !actual() or when the path is not verified / completed (see on_frame()). An idle stalker
+    // without a path (ePathTypeNoPath) sits in ePathStateDummy: its update_path() only resets its own path managers
+    // and returns (no search, no builder).
+    const bool no_path_build =
+        (actual() && (m_path_state == ePathStatePathVerification || m_path_state == ePathStatePathCompleted)) ||
         (m_path_state == ePathStateDummy && m_path_type == MovementManager::ePathTypeNoPath);
     if (enabled() && !no_path_build)
         return false; // update_path() would run: path builders, level graph searches, seqParallel

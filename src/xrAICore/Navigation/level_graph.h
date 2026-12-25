@@ -42,6 +42,19 @@ private:
 public:
     typedef LevelGraph::CPosition CPosition;
     typedef LevelGraph::CHeader CHeader;
+    struct SSheerClimable
+    {
+        Fvector pos;
+        float half_height;
+        float radius_xz;
+    };
+    struct SheerGGEdge
+    {
+        u32 from_lv;
+        u32 to_lv;
+        float dist;
+    };
+
     typedef LevelGraph::CLevelVertex CLevelVertex;
     typedef LevelGraph::SSegment SSegment;
     typedef LevelGraph::SContour SContour;
@@ -68,6 +81,8 @@ private:
     // the row x of the packed xz (the vertices are sorted by xz), one more entry for the end; built in Initialize, a few
     // KB. Empty = the vertices are not sorted: the row lookups are off and the old code works
     xr_vector<u32> m_row_start;
+    xr_vector<u8> m_sheer_blocked_links;
+    xr_vector<u8> m_sheer_island_mask;
 
 public:
     mutable CStatTimer NodeTime;
@@ -112,6 +127,13 @@ public:
     IC void clear_mask_no_check(u32 vertex_id);
 
     IC bool is_accessible(const u32 vertex_id) const;
+    void build_sheer_wall_filter(const xr_vector<SSheerClimable>& climables,
+        const xr_vector<u32>& protected_vertices,
+        const xr_vector<SheerGGEdge>& gg_edges = {},
+        float min_dy = 2.0f, float climable_margin_xz = 5.5f, float climable_margin_y = 2.5f);
+    IC bool is_sheer_link_blocked(u32 vertex_id, u32 link_index) const;
+    IC bool is_sheer_link_blocked_to(u32 from_vertex_id, u32 to_vertex_id) const;
+    IC bool is_sheer_island(u32 vertex_id) const;
     // sliced A*: the hash of the access mask (m_mask_signature) and the mix of one vertex id in it
     IC u64 mask_signature() const;
     static IC u64 mask_hash(u32 vertex_id);

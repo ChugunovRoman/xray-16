@@ -68,7 +68,7 @@ CScriptGameObject* actor::lua_game_object() const
 //Alundaio: END
 
 Fvector const& actor::get_position() const { return m_object.Position(); }
-bool actor::need_update() const { return !m_open_doors.empty() && !m_closed_doors.empty(); }
+bool actor::need_update() const { return !m_open_doors.empty() || !m_closed_doors.empty(); }
 class passed_doors_predicate
 {
 public:
@@ -234,35 +234,8 @@ bool actor::update_doors(doors_type const& detected_doors, float const average_s
     for (; i != e; ++i)
     {
         Fmatrix const& matrix = (*i)->get_matrix();
-        float const distance_to_open =
-            movement.is_going_through(matrix, (*i)->get_vector(door_state_open), check_distance);
         float const distance_to_closed =
             movement.is_going_through(matrix, (*i)->get_vector(door_state_closed), check_distance);
-        if (distance_to_open >= 0.f)
-        {
-            if (distance_to_closed >= 0.f)
-                if (distance_to_open < distance_to_closed)
-                {
-                    if (!add_new_door(
-                            average_speed, *i, m_open_doors, m_closed_doors, new_doors_to_open, door_state_open))
-                        return false;
-                }
-                else
-                {
-                    if (!add_new_door(
-                            average_speed, *i, m_closed_doors, m_open_doors, new_doors_to_close, door_state_closed))
-                        return false;
-                }
-            else
-            {
-                if (!add_new_door(
-                        average_speed, *i, m_closed_doors, m_open_doors, new_doors_to_close, door_state_closed))
-                    return false;
-            }
-
-            continue;
-        }
-
         if (distance_to_closed < 0.f)
             continue;
 

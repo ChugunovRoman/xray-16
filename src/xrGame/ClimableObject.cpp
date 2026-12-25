@@ -16,8 +16,8 @@
 #include "debug_renderer.h"
 #endif
 
-static const float down_leader_extension_tolerance = 0.2f;
-static const float up_leader_extension_tolerance = 0.0f;
+static const float down_leader_extension_tolerance = 0.85f;
+static const float up_leader_extension_tolerance = 0.20f;
 
 IC void OrientToNorm(const Fvector& normal, Fmatrix& form, Fobb& box)
 {
@@ -73,23 +73,25 @@ bool CClimableObject::net_Spawn(CSE_Abstract* DC)
     SORT(
         b._11, m_axis.set(XFORM().i); m_axis.mul(m_box.m_halfsize.x), m_side.set(XFORM().i);
         m_side.mul(m_box.m_halfsize.x), m_norm.set(XFORM().i); if (m_box.m_halfsize.x < f_min_width) {
+            const float old_h = m_box.m_halfsize.x;
             m_box.m_halfsize.x = f_min_width;
-            shift.set(1.f, 0.f, 0.f);
+            shift.set(f_min_width - (old_h > 0.f ? old_h : 0.f), 0.f, 0.f);
         };
         m_norm.mul(m_box.m_halfsize.x), b._22, m_axis.set(XFORM().j);
         m_axis.mul(m_box.m_halfsize.y), m_side.set(XFORM().j); m_side.mul(m_box.m_halfsize.y), m_norm.set(XFORM().j);
         if (m_box.m_halfsize.y < f_min_width) {
+            const float old_h = m_box.m_halfsize.y;
             m_box.m_halfsize.y = f_min_width;
-            shift.set(0.f, 1.f, 0.f);
+            shift.set(0.f, f_min_width - (old_h > 0.f ? old_h : 0.f), 0.f);
         };
         m_norm.mul(m_box.m_halfsize.y), b._33, m_axis.set(XFORM().k);
         m_axis.mul(m_box.m_halfsize.z), m_side.set(XFORM().k); m_side.mul(m_box.m_halfsize.z), m_norm.set(XFORM().k);
         if (m_box.m_halfsize.z < f_min_width) {
+            const float old_h = m_box.m_halfsize.z;
             m_box.m_halfsize.z = f_min_width;
-            shift.set(0.f, 0.f, 1.f);
+            shift.set(0.f, 0.f, f_min_width - (old_h > 0.f ? old_h : 0.f));
         };
         m_norm.mul(m_box.m_halfsize.z));
-    shift.mul(f_min_width);
 
     XFORM().transform_dir(shift);
     Position().sub(shift);
@@ -251,10 +253,10 @@ bool CClimableObject::InTouch(CPHCharacter* actor) const
 {
     VERIFY(actor);
     Fvector dir;
-    const float normal_tolerance = 0.05f;
+    const float normal_tolerance = 0.20f;
     float foot_radius = actor->FootRadius();
     return (DDToPlain(actor, dir) < foot_radius + m_norm.magnitude() + normal_tolerance &&
-               DDSideToAxis(actor, dir) < m_side.magnitude()) &&
+               DDSideToAxis(actor, dir) < _max(m_side.magnitude(), 0.40f) + foot_radius * 0.5f) &&
         InRange(actor);
 }
 

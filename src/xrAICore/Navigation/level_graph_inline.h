@@ -291,6 +291,36 @@ IC bool CLevelGraph::is_accessible(const u32 vertex_id) const
     return (valid_vertex_id(vertex_id) && m_access_mask[vertex_id]);
 }
 
+IC bool CLevelGraph::is_sheer_link_blocked(u32 vertex_id, u32 link_index) const
+{
+    if (link_index >= 4 || m_sheer_blocked_links.empty() || vertex_id >= m_sheer_blocked_links.size())
+        return false;
+    return (m_sheer_blocked_links[vertex_id] & (1u << link_index)) != 0;
+}
+
+IC bool CLevelGraph::is_sheer_link_blocked_to(u32 from_vertex_id, u32 to_vertex_id) const
+{
+    if (m_sheer_blocked_links.empty() || from_vertex_id >= m_sheer_blocked_links.size())
+        return false;
+    const u8 mask = m_sheer_blocked_links[from_vertex_id];
+    if (!mask)
+        return false;
+    const CLevelVertex* v = vertex(from_vertex_id);
+    for (u32 i = 0; i < 4; ++i)
+    {
+        if ((mask & (1u << i)) && v->link(i) == to_vertex_id)
+            return true;
+    }
+    return false;
+}
+
+IC bool CLevelGraph::is_sheer_island(u32 vertex_id) const
+{
+    if (m_sheer_island_mask.empty() || vertex_id >= m_sheer_island_mask.size())
+        return false;
+    return m_sheer_island_mask[vertex_id] != 0;
+}
+
 IC void CLevelGraph::set_invalid_vertex(u32& vertex_id, CLevelVertex** vertex) const
 {
     vertex_id = u32(-1);
@@ -357,6 +387,7 @@ IC bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& s
         return (true);
     }
 
+    const bool start_on_island = is_sheer_island(start_vertex_id);
     float cur_sqr = _sqr(temp.x - dest.x) + _sqr(temp.y - dest.y);
     for (;;)
     {
@@ -368,6 +399,11 @@ IC bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& s
             u32 next_vertex_id = value(cur_vertex_id, I);
             if ((next_vertex_id == prev_vertex_id) || !valid_vertex_id(next_vertex_id))
                 continue;
+            if (is_sheer_link_blocked(cur_vertex_id, I))
+            {
+                if (!start_on_island || vertex_plane_y(next_vertex_id) >= vertex_plane_y(cur_vertex_id))
+                    continue;
+            }
             CLevelVertex* v = vertex(next_vertex_id);
             unpack_xz(v, temp.x, temp.y);
             box.min = box.max = temp;
