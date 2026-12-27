@@ -141,6 +141,7 @@ void CCoverManager::clear()
     clear_covers(m_nearest);
     m_covers->clear();
     m_smart_covers.clear();
+    clear_covers(m_retired_static_covers);
     for (Cover* cover : m_retired_smart_covers)
         xr_delete(cover);
     m_retired_smart_covers.clear();
@@ -176,14 +177,17 @@ void CCoverManager::remove_nearby_covers(smart_cover::cover const& cover, smart_
 
         m_nearest.erase(
             std::remove_if(m_nearest.begin(), m_nearest.end(), smart_cover::predicate(object)), m_nearest.end());
+        std::sort(m_nearest.begin(), m_nearest.end());
+        m_nearest.erase(std::unique(m_nearest.begin(), m_nearest.end()), m_nearest.end());
 
-        typedef PointVector::const_iterator const_iterator;
-        const_iterator i = m_nearest.begin();
-        const_iterator e = m_nearest.end();
-        for (; i != e; ++i)
-            m_covers->remove(*i);
-
-        clear_covers(m_nearest);
+        // Stalker cover evaluators may retain raw static CCoverPoint* until level teardown.
+        // Remove them from the quadtree now and defer deletion to clear().
+        for (CCoverPoint* point : m_nearest)
+        {
+            m_covers->remove(point);
+            m_retired_static_covers.push_back(point);
+        }
+        m_nearest.clear();
     }
 }
 

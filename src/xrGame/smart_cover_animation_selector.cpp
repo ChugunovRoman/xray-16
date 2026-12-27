@@ -117,7 +117,13 @@ static void anchor_tree_animation(CAI_Stalker& npc, const shared_str& animation)
     if (!cover || !loophole)
         return;
 
-    const pcstr profile = cover->get_description()->table_id().c_str();
+    const auto& description = cover->get_description();
+    if (!description)
+        return;
+
+    const pcstr profile = description->table_id().c_str();
+    if (!profile)
+        return;
     const bool left = xr_strcmp(profile, "gw_tactical_tree_left") == 0;
     if (!left && xr_strcmp(profile, "gw_tactical_tree_right") != 0)
         return;
@@ -126,7 +132,7 @@ static void anchor_tree_animation(CAI_Stalker& npc, const shared_str& animation)
     anchor.rotation(cover->enter_direction(*loophole), Fvector().set(0.f, 1.f, 0.f));
     anchor.c = cover->fov_position(*loophole);
     const pcstr clip = animation.c_str();
-    if (strstr(clip, "_attack_") && !strstr(clip, "_attack_in_"))
+    if (clip && strstr(clip, "_attack_") && !strstr(clip, "_attack_in_"))
     {
         // Last root key of loophole_4_attack_in_0 / loophole_5_attack_in_0.
         Fmatrix step;

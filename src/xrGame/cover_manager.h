@@ -52,6 +52,7 @@ private:
     mutable SmartCovers m_smart_covers;
     // Cover evaluators may retain a CCoverPoint until the level ends. Keep retired points alive,
     // but remove them from both lookup indexes before their client object is destroyed.
+    mutable PointVector m_retired_static_covers;
     mutable SmartCovers m_retired_smart_covers;
     mutable bool m_smart_covers_actual;
 
