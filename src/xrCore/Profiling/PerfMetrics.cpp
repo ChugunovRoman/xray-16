@@ -28,16 +28,16 @@
 
 namespace xray::perf
 {
-XRCORE_API int  g_perf_metrics = 7;
+XRCORE_API int  g_perf_metrics = 0;
 XRCORE_API bool g_perf_metrics_active = false;
 XRCORE_API bool g_perf_hide_hot_zones = false;
 XRCORE_API std::atomic<std::thread::id> g_main_tid{};
 XRCORE_API std::atomic<std::thread::id> g_game_tid{};
 XRCORE_API std::atomic<std::thread::id> g_game_overlap_tid{};
 XRCORE_API int g_overlap_hazard_probe = 0;
-// 50n-frame-spike-report.md: on by default in the measurement builds (a call of a marked place longer than 50 ms goes to
-// the log with its object), off in the others (the marks are not compiled there)
-XRCORE_API int g_perf_spike_us = XR_PERF_METRICS ? 50000 : 0;
+// 50n-frame-spike-report.md: off by default so players incur zero spike-logger overhead and zero [perf-spike] log spam;
+// enable on demand via console command `perf_spike_us <us>` (e.g. 50000).
+XRCORE_API int g_perf_spike_us = 0;
 XRCORE_API int g_perf_spike_cpu = 0;
 XRCORE_API int g_perf_spike_lines = 40;
 XRCORE_API u64 g_perf_spike_ticks = 0;
@@ -289,6 +289,9 @@ XRCORE_API double TicksToMilliseconds(u64 ticks) noexcept { return TicksToMs(tic
 
 XRCORE_API void AddSlow(Metric m, u64 v) noexcept
 {
+    if (!g_perf_metrics_active)
+        return;
+
     const size_t idx = static_cast<size_t>(m);
     if (idx >= kNumMetrics)
         return;
@@ -330,6 +333,9 @@ XRCORE_API void SetGauge(Metric m, s64 v) noexcept
 
 XRCORE_API void UpdateMax(Metric m, s64 v) noexcept
 {
+    if (!g_perf_metrics_active)
+        return;
+
     const size_t idx = static_cast<size_t>(m);
     if (idx >= kNumMetrics)
         return;
@@ -551,15 +557,23 @@ void SpikeReport(const SpikeScope& scope, u64 wall, u64 cpu_ticks) noexcept
         scope.describe(scope.ctx, detail, sizeof(detail));
 
     // outer marked scopes of this thread, innermost first: "in=ucl<level/objects" etc.
-    string256 outer{};
+    string512 outer{};
+    size_t outer_len = 0;
     u32 depth = 0;
     for (const SpikeScope* p = scope.parent; p && depth < 6; p = p->parent, ++depth)
     {
         if (p->site >= kMaxSpikeSites)
             continue;
-        if (outer[0])
-            xr_strcat(outer, "<");
-        xr_strcat(outer, s_spike_sites[p->site].name);
+        const pcstr name = s_spike_sites[p->site].name;
+        const size_t name_len = xr_strlen(name);
+        const size_t sep_len = outer_len ? 1u : 0u;
+        if (outer_len + sep_len + name_len >= sizeof(outer))
+            break;
+        if (sep_len)
+            outer[outer_len++] = '<';
+        CopyMemory(outer + outer_len, name, name_len);
+        outer_len += name_len;
+        outer[outer_len] = 0;
     }
 
     Msg("! [perf-spike] %s %lluus cpu=%s %s%sthread=%s#%u frame=%u in=%s", s_spike_sites[scope.site].name,
@@ -1754,8 +1768,18 @@ XRCORE_API void Flush() noexcept
     const bool tracy_plots_enabled = (g_perf_metrics & 1) != 0;
     const bool logging_enabled = (g_perf_metrics & 2) != 0;
 
-    if (!g_perf_metrics_active && !was_active)
+    if (!g_perf_metrics_active)
+    {
+        if (was_active)
+        {
+            xray::ini_stats::WindowReport(false);
+            s_window_start_ms = 0;
+            s_window_frames = 0;
+            std::memset(s_window_deltas, 0, sizeof(s_window_deltas));
+            std::memset(s_window_max_frame, 0, sizeof(s_window_max_frame));
+        }
         return;
+    }
 
     UpdateTicksCalibration();
 

@@ -1380,6 +1380,8 @@ void CGameObject::update_ai_locations(bool decrement_reference)
         return;
 
 #if XR_PERF_METRICS
+    const bool active = xray::perf::g_perf_metrics_active;
+    if (active || xray::perf::SpikeActive())
     {
         // 34: cross_ms of the [perf-spike] go/ai_locations line; 35: by part, the same lookup as below. The read of
         // the cell is between two calls of Ticks() (opaque calls into xrCore: the load cannot move past them).
@@ -1387,7 +1389,6 @@ void CGameObject::update_ai_locations(bool decrement_reference)
         const CGameLevelCrossTable& cross_table = ai().cross_table();
         const u64 t1 = xray::perf::Ticks();
         const CGameLevelCrossTable::CCell& cell = cross_table.vertex(ai_location().level_vertex_id());
-        const bool active = xray::perf::g_perf_metrics_active;
         const int resident = active ? AiLocCrossPagesResident(&cell, sizeof(cell)) : -1;
         const u64 t2 = xray::perf::Ticks();
         const GameGraph::_GRAPH_ID game_vertex_id = cell.game_vertex_id();
@@ -1409,6 +1410,10 @@ void CGameObject::update_ai_locations(bool decrement_reference)
                 xray::perf::AddTimeSlow(xray::perf::Metric::ai_cross_slow, read_ticks);
             PERF_ADD_IF(resident == 0, ai_cross_ws_miss, 1);
         }
+    }
+    else
+    {
+        ai_location().game_vertex(ai().cross_table().vertex(ai_location().level_vertex_id()).game_vertex_id());
     }
 #else
     ai_location().game_vertex(ai().cross_table().vertex(ai_location().level_vertex_id()).game_vertex_id());

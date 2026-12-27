@@ -945,6 +945,9 @@ void GameEventFrameBegin()
 
 void GameEventFrameEnd()
 {
+    if (!xray::perf::g_perf_metrics_active)
+        return;
+
     using xray::perf::Metric;
     xray::perf::SetGauge(Metric::ge_max_event_us,
         static_cast<s64>(xray::perf::TicksToMilliseconds(s_ge_frame.max_ticks) * 1000.0));
@@ -3659,7 +3662,7 @@ void CLevel::script_gc()
     ZoneScoped;
     AIStats.LuaGC.Begin();
     lua_State* L = GEnv.ScriptEngine ? GEnv.ScriptEngine->lua() : nullptr;
-    if (L)
+    if (L && xray::perf::g_perf_metrics_active)
         xray::perf::SetGauge(xray::perf::Metric::lua_gc_kb, lua_gc(L, LUA_GCCOUNT, 0));
 #if XR_PERF_METRICS
     {

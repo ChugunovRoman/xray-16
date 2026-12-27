@@ -475,7 +475,7 @@ void CEntityAlive::BloodyWallmarks(float P, const Fvector& dir, s16 element, con
     IKinematics* V = smart_cast<IKinematics*>(Visual());
 
     Fvector start_pos = position_in_object_space;
-    if (V)
+    if (V && element >= 0 && static_cast<u32>(element) < V->LL_BoneCount())
     {
         Fmatrix& m_bone = (V->LL_GetBoneInstance(u16(element))).mTransform;
         m_bone.transform_tiny(start_pos);
