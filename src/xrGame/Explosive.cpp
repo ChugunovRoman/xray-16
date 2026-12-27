@@ -180,17 +180,30 @@ ICF static bool grenade_hit_callback(collide::rq_result& result, LPVOID params)
         IKinematics* V = 0;
         if (0 != (V = smart_cast<IKinematics*>(result.O->Visual())))
         {
-            CBoneData& B = V->LL_GetData((u16)result.element);
-            mtl_idx = B.game_mtl_idx;
+            if (result.element >= 0 && static_cast<u32>(result.element) < V->LL_BoneCount())
+            {
+                CBoneData& B = V->LL_GetData(static_cast<u16>(result.element));
+                mtl_idx = B.game_mtl_idx;
+            }
         }
     }
     else
     {
         //получить треугольник и узнать его материал
-        CDB::TRI* T = Level().ObjectSpace.GetStaticTris() + result.element;
-        mtl_idx = T->material;
+        const CDB::MODEL* model = Level().ObjectSpace.GetStaticModel();
+        const CDB::TRI* tris = Level().ObjectSpace.GetStaticTris();
+        const u32 count = model ? model->get_tris_count() : 0u;
+        if (tris && result.element >= 0 && static_cast<u32>(result.element) < count)
+        {
+            const CDB::TRI* T = tris + result.element;
+            mtl_idx = T->material;
+        }
     }
+    if (mtl_idx == GAMEMTL_NONE_IDX)
+        return true;
     SGameMtl* mtl = GMLib.GetMaterialByIdx(mtl_idx);
+    if (!mtl)
+        return true;
     float shoot_factor = 1.f - mtl->fShootFactor;
     ep.shoot_factor *= shoot_factor;
 #ifdef DEBUG

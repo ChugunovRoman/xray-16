@@ -19,6 +19,9 @@
 ENGINE_API IGame_Level* g_pGameLevel = NULL;
 extern bool g_bLoaded;
 void ReleasePrecacheLight(pcstr reason); // device.cpp
+#ifndef MASTER_GOLD
+int g_dump_level_textures = 0; // rs_dump_level_textures (default off; manual stat_textures / dump_resources stay active)
+#endif
 
 IGame_Level::IGame_Level()
     : ObjectSpace(&g_pGamePersistent->SpatialSpace)
@@ -34,7 +37,8 @@ IGame_Level::IGame_Level()
     Sound = GEnv.Sound->create_scene();
     DefaultSoundScene = Sound;
 #ifndef MASTER_GOLD
-    GEnv.Render->ResourcesDumpMemoryUsage();
+    if (g_dump_level_textures && GEnv.Render)
+        GEnv.Render->ResourcesDumpMemoryUsage();
 #endif
 }
 
@@ -60,7 +64,8 @@ IGame_Level::~IGame_Level()
     DefaultSoundScene = g_pGamePersistent->m_pSound;
     GEnv.Sound->destroy_scene(Sound);
 #ifndef MASTER_GOLD
-    GEnv.Render->ResourcesDumpMemoryUsage();
+    if (g_dump_level_textures && GEnv.Render)
+        GEnv.Render->ResourcesDumpMemoryUsage();
 #endif
 
     u64 m_base = 0, m_lmaps = 0;

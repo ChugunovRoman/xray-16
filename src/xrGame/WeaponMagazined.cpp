@@ -739,12 +739,16 @@ void CWeaponMagazined::state_Fire(float dt)
         }
 
         CInventoryOwner* io = smart_cast<CInventoryOwner*>(H_Parent());
-        if (nullptr == io->inventory().ActiveItem())
+        if (!io || nullptr == io->inventory().ActiveItem())
         {
-            Log("current_state", GetState());
-            Log("next_state", GetNextState());
-            Log("item_sect", cNameSect().c_str());
-            Log("H_Parent", H_Parent()->cNameSect().c_str());
+            if (!m_bLoggedNoActiveItem)
+            {
+                m_bLoggedNoActiveItem = true;
+                Msg("! [CWeaponMagazined::state_Fire] ActiveItem() == nullptr: id=%u sect=%s parent=%s state=%u next_state=%u",
+                    static_cast<unsigned>(ID()), cNameSect().size() ? cNameSect().c_str() : "<none>",
+                    H_Parent()->cNameSect().size() ? H_Parent()->cNameSect().c_str() : "<none>",
+                    static_cast<unsigned>(GetState()), static_cast<unsigned>(GetNextState()));
+            }
             StopShooting();
             return; //Alundaio: This is not supposed to happen but it does. GSC was aware but why no return here? Known to cause crash on game load if NPC immediately enters combat.
         }

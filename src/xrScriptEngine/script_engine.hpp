@@ -186,7 +186,7 @@ public:
             Log(logHeader, log);
             m_output.w(luaLogHeader, xr_strlen(luaLogHeader));
             m_output.w(log, xr_strlen(log));
-            m_output.w("\r\n", sizeof("\r\n"));
+            m_output.w("\r\n", 2);
         // }
 
         if (strstr(Core.Params, "-prtStk") && message == LuaMessageType::Error && !logReenterability)

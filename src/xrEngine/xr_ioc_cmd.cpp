@@ -856,6 +856,9 @@ ENGINE_API shared_str current_player_hud_sect{};
 extern int ps_fps_limit;
 extern int ps_fps_limit_in_menu;
 extern ENGINE_API int ps_online_npc_interval;
+#ifndef MASTER_GOLD
+extern int g_dump_level_textures;
+#endif
 
 void CCC_Register()
 {
@@ -926,6 +929,7 @@ void CCC_Register()
     CMD3(CCC_Mask, "rs_render_dynamics", &psDeviceFlags, rsDrawDynamic);
     CMD3(CCC_Mask, "rs_render_particles", &psDeviceFlags, rsDrawParticles);
     CMD3(CCC_Mask, "rs_wireframe", &psDeviceFlags, rsWireframe);
+    CMD4(CCC_IntegerNotSavedE, "rs_dump_level_textures", &g_dump_level_textures, 0, 1);
 #endif
 
     // Render device states

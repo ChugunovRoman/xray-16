@@ -170,12 +170,15 @@ CSoundRender_Source* CSoundRender_Core::i_create_source(pcstr name, bool deferre
     if (strext(id))
         * strext(id) = 0;
 
+    const xr_string key(id);
     CSoundRender_Source* found = nullptr;
     {
         ScopeLock scope(&s_sources_lock);
-        const auto it = s_sources.find(id);
+        const auto it = s_sources.find(key);
         if (it != s_sources.end())
             found = it->second;
+        else if (s_missing_sources.find(key) != s_missing_sources.end())
+            return nullptr;
     }
     if (found)
     {
@@ -201,17 +204,23 @@ CSoundRender_Source* CSoundRender_Core::i_create_source(pcstr name, bool deferre
         PERF_SCOPE_IF(xray::perf::TlGameEvent() != 0, ge_cold_sound_load); // 30-game-events.md
         GW_FRAME_EVENT_IF(xray::perf::CurrentThreadKind() != xray::perf::ThreadKind::Worker, SoundCold); // 50n: the frame spike report
         if (!source.load(id))
+        {
+            ScopeLock scope(&s_sources_lock);
+            if (s_sources.find(key) == s_sources.end())
+                s_missing_sources.insert(key);
             return nullptr;
+        }
     }
     {
         if (!prepared)
             prefetch_after_cold_load(source); // 34-sound-cold-load.md: counters, read its folder ahead
 
         ScopeLock scope(&s_sources_lock);
+        s_missing_sources.erase(key);
         // Two threads may load the same id at once (main and the Game thread): the first one in keeps its source, a
         // later copy is freed with `source` (its PCM budget given back) instead of being returned unregistered and
         // leaked.
-        const auto [it, inserted] = s_sources.try_emplace(id, nullptr);
+        const auto [it, inserted] = s_sources.try_emplace(key, nullptr);
         if (inserted)
             it->second = xr_new<CSoundRender_Source>(std::move(source));
         else
@@ -239,13 +248,21 @@ CSoundRender_Source* CSoundRender_Core::i_create_deferred_source(pcstr id)
     if (!source->prepare_deferred(id))
     {
         xr_delete(source);
+        {
+            ScopeLock scope(&s_sources_lock);
+            const xr_string key(id);
+            if (s_sources.find(key) == s_sources.end())
+                s_missing_sources.insert(key);
+        }
         return nullptr; // no such file, as a load
     }
 
     CSoundRender_Source* result;
     {
         ScopeLock scope(&s_sources_lock);
-        const auto [it, inserted] = s_sources.try_emplace(id, source);
+        const xr_string key(id);
+        s_missing_sources.erase(key);
+        const auto [it, inserted] = s_sources.try_emplace(key, source);
         result = it->second;
         // Queued under s_sources_lock: _clear and refresh_sources stop the thread under it, so the thread never gets a
         // source they free or reload

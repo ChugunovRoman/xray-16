@@ -266,7 +266,7 @@ void CConsole::OnFrame()
     {
         ImGui::SetCursorPosY(padding.y); // since we have disabled padding
 
-        const size_t amount = LogFile.size();
+        size_t amount = 0;
         const float footer_height_to_reserve = ImGui::GetStyle().ItemSpacing.y + ImGui::GetFrameHeightWithSpacing();
 
         static float prev_scroll_max = ImGui::GetScrollMaxY();
@@ -274,6 +274,8 @@ void CConsole::OnFrame()
         // Log subwindow
         if (ImGui::BeginChild("Log", { 0, -footer_height_to_reserve }))
         {
+            LogScopeLock log_lock;
+            amount = LogFile.size();
             ImGuiListClipper clipper;
             clipper.Begin(static_cast<int>(amount));
             while (clipper.Step())
@@ -281,7 +283,7 @@ void CConsole::OnFrame()
                 for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
                 {
                     const auto& line = LogFile[i];
-                    if (!line.c_str())
+                    if (line.empty())
                         continue;
                     const auto& color = get_mark_color(static_cast<Console_mark>(line[0]));
                     ImGui::PushStyleColor(ImGuiCol_Text, reinterpret_cast<const ImVec4&>(color));
@@ -291,6 +293,11 @@ void CConsole::OnFrame()
             }
             if (ImGui::GetScrollY() >= prev_scroll_max)
                 ImGui::SetScrollHereY();
+        }
+        else
+        {
+            LogScopeLock log_lock;
+            amount = LogFile.size();
         }
         prev_scroll_max = ImGui::GetScrollMaxY();
         ImGui::EndChild();

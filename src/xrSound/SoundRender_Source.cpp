@@ -585,17 +585,19 @@ bool CSoundRender_Source::resolve_path(pcstr name, string_path& fn)
     if (!FS.exist("$level$", fn))
         FS.update_path(fn, "$game_sounds$", fn);
 
+    bool exists = FS.exist(fn);
 #ifndef MASTER_GOLD
-    if (!FS.exist(fn))
+    if (!exists)
     {
         Msg("~ %s: Can't find sound '%s'", __FUNCTION__, name);
 #   ifdef _EDITOR
         FS.update_path(fn, "$game_sounds$", "$no_sound.ogg");
+        exists = FS.exist(fn);
 #   endif
     }
 #endif
 
-    return FS.exist(fn);
+    return exists;
 }
 
 // plans/optimization_mt/50j-slow-disk-async-sound.md. The source is not in s_sources yet: the thread that inserts it

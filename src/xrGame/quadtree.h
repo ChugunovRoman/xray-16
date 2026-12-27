@@ -64,6 +64,7 @@ public:
         void clear()
         {
             m_blocks.clear();
+            m_free = nullptr;
         }
 
         void remove(T*& node)

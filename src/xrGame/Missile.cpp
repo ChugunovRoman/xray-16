@@ -450,13 +450,18 @@ void CMissile::setup_throw_params()
     if (this == inventory_owner->inventory().ActiveItem())
     {
         CInventoryOwner* io = smart_cast<CInventoryOwner*>(H_Parent());
-        if (NULL == io->inventory().ActiveItem())
+        if (io && NULL == io->inventory().ActiveItem())
         {
-            Log("current_state", GetState());
-            Log("next_state", GetNextState());
-            Log("state_time", m_dwStateTime);
-            Log("item_sect", cNameSect().c_str());
-            Log("H_Parent", H_Parent()->cNameSect().c_str());
+            static bool s_logged_no_active_item = false;
+            if (!s_logged_no_active_item)
+            {
+                s_logged_no_active_item = true;
+                Msg("! [CMissile::setup_throw_params] ActiveItem() == nullptr: id=%u sect=%s parent=%s state=%u next_state=%u state_time=%u",
+                    static_cast<unsigned>(ID()), cNameSect().size() ? cNameSect().c_str() : "<none>",
+                    H_Parent()->cNameSect().size() ? H_Parent()->cNameSect().c_str() : "<none>",
+                    static_cast<unsigned>(GetState()), static_cast<unsigned>(GetNextState()),
+                    static_cast<unsigned>(m_dwStateTime));
+            }
         }
 
         entity->g_fireParams(this, FirePos, FireDir);
