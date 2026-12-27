@@ -102,6 +102,7 @@ CUIListBoxItem* CUIComboBox::AddItem_(LPCSTR str, int _data)
 {
     R_ASSERT2(m_bInited, "Can't add item to ComboBox before Initialization");
     CUIListBoxItem* itm = m_list_box.AddTextItem(str);
+    itm->SetTAG(_data);
     itm->SetData((void*)(__int64)_data);
     return itm;
 }
@@ -158,14 +159,36 @@ void CUIComboBox::SetCurrentOptValue()
         tok++;
     }
 
-    cpcstr cur_val = StringTable().translate(GetOptTokenValue()).c_str();
+    pcstr opt_val = GetOptTokenValue();
+    cpcstr cur_val = StringTable().translate(opt_val).c_str();
     m_text.SetText(cur_val);
     m_list_box.SetSelectedText(cur_val);
 
     if (CUIListBoxItem* itm = m_list_box.GetSelectedItem())
         m_itoken_id = (int)(__int64)itm->GetData();
     else
-        m_itoken_id = 1; // first
+    {
+        bool matched = false;
+        if (opt_val && opt_val[0])
+        {
+            for (const xr_token* t = GetOptToken(); t && t->name; ++t)
+            {
+                if (xr_stricmp(t->name, opt_val) == 0)
+                {
+                    m_itoken_id = t->id;
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if (!matched)
+        {
+            if (CUIListBoxItem* first = m_list_box.GetItemByIDX(0))
+                m_itoken_id = (int)(__int64)first->GetData();
+            else
+                m_itoken_id = 0;
+        }
+    }
 }
 
 void CUIComboBox::SaveBackUpOptValue()
@@ -207,6 +230,8 @@ void CUIComboBox::SetItemIDX(int idx)
 {
     m_list_box.SetSelectedIDX(idx);
     CUIListBoxItem* itm = m_list_box.GetSelectedItem();
+    if (!itm)
+        return;
     m_itoken_id = (int)(__int64)itm->GetData();
 
     m_text.SetText(m_list_box.GetSelectedText());
@@ -217,7 +242,8 @@ void CUIComboBox::SetItemIDX(int idx)
 void CUIComboBox::SetItemToken(int tok_id)
 {
     const int idx = m_list_box.GetIdxByTAG(tok_id);
-    SetItemIDX(idx);
+    if (idx >= 0)
+        SetItemIDX(idx);
 }
 
 bool CUIComboBox::SetNextItemSelected(bool next, bool loop)

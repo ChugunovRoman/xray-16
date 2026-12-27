@@ -28,6 +28,12 @@
 
 #include "xrCore/xr_token.h"
 
+#include <cctype>
+#include <cerrno>
+#include <climits>
+#include <cmath>
+#include <cstdlib>
+
 extern ENGINE_API bool renderer_allow_override; // allows to change renderer setting
 
 class ENGINE_API IConsole_Command
@@ -55,6 +61,46 @@ protected:
 
     IC bool EQ(pcstr S1, pcstr S2) { return xr_strcmp(S1, S2) == 0; }
     static bool IsAutoArg(pcstr args) { return args && xr_stricmp(args, "auto") == 0; }
+    static bool ParseStrictInt(pcstr args, int& out)
+    {
+        if (!args)
+            return false;
+        while (*args && std::isspace(static_cast<unsigned char>(*args)))
+            ++args;
+        if (!*args)
+            return false;
+        errno = 0;
+        char* end = nullptr;
+        const long v = std::strtol(args, &end, 10);
+        if (end == args || errno == ERANGE || v < INT_MIN || v > INT_MAX)
+            return false;
+        while (*end && std::isspace(static_cast<unsigned char>(*end)))
+            ++end;
+        if (*end != '\0')
+            return false;
+        out = static_cast<int>(v);
+        return true;
+    }
+    static bool ParseStrictFloat(pcstr args, float& out)
+    {
+        if (!args)
+            return false;
+        while (*args && std::isspace(static_cast<unsigned char>(*args)))
+            ++args;
+        if (!*args)
+            return false;
+        errno = 0;
+        char* end = nullptr;
+        const float v = std::strtof(args, &end);
+        if (end == args || errno == ERANGE || !std::isfinite(v))
+            return false;
+        while (*end && std::isspace(static_cast<unsigned char>(*end)))
+            ++end;
+        if (*end != '\0')
+            return false;
+        out = v;
+        return true;
+    }
 
 public:
     IConsole_Command(pcstr N)
@@ -198,6 +244,23 @@ public:
         if (!autoResolver(id) || !tok || !get_token_name(tok, int(id))[0])
             id = autoDefault;
         *value = id;
+    }
+
+    // Validates args against GetToken() without mutating *value or emitting InvalidSyntax.
+    bool IsValidArg(pcstr args)
+    {
+        if (autoResolver && IsAutoArg(args))
+            return true;
+        const xr_token* tok = GetToken();
+        if (!tok || !args)
+            return false;
+        while (tok->name)
+        {
+            if (xr_stricmp(tok->name, args) == 0)
+                return true;
+            tok++;
+        }
+        return false;
     }
 
     virtual void Execute(pcstr args)
@@ -371,8 +434,8 @@ public:
             ResolveAuto();
             return;
         }
-        float v = float(atof(args));
-        if (v < (min - EPS) || v > (max + EPS))
+        float v = 0.f;
+        if (!ParseStrictFloat(args, v) || v < (min - EPS) || v > (max + EPS))
             InvalidSyntax();
         else
         {
@@ -585,8 +648,8 @@ public:
             ResolveAuto();
             return;
         }
-        int v = atoi(args);
-        if (v < min || v > max)
+        int v = 0;
+        if (!ParseStrictInt(args, v) || v < min || v > max)
             InvalidSyntax();
         else
         {

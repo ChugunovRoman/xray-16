@@ -626,6 +626,11 @@ public:
                 "brings it", args, args);
             return;
         }
+        if (!IsValidArg(args))
+        {
+            CCC_Token::Execute(args);
+            return;
+        }
         StringTable().SetPendingLanguage(nullptr);
 
         const shared_str before = StringTable().GetCurrentLanguage();
