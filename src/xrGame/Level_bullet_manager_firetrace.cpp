@@ -321,7 +321,7 @@ void CBulletManager::DynamicObjectHit(CBulletManager::_event& E)
     // bone-space
     IKinematics* V = smart_cast<IKinematics*>(E.R.O->Visual());
 
-    if (V)
+    if (V && E.R.element >= 0 && static_cast<u32>(E.R.element) < V->LL_BoneCount())
     {
         VERIFY3(V->LL_GetBoneVisible(u16(E.R.element)), E.R.O->cNameVisual().c_str(), V->LL_BoneName_dbg(u16(E.R.element)));
         Fmatrix& m_bone = (V->LL_GetBoneInstance(u16(E.R.element))).mTransform;

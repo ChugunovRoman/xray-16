@@ -34,11 +34,7 @@ MotionID CStalkerAnimationManager::aim_animation(
 
     if (animation[6].A.size() < 7)
     {
-		//Alundaio: No need for message as many npcs have special danger move and very few don't
-#ifndef MASTER_GOLD
-        Msg("! cannot find special danger animations for object with visual %s", object().cNameVisual().c_str());
-#endif
-		//-Alundaio
+        // Alundaio: No need for message as many npcs have special danger move and very few don't
         return (animation[6].A[index]);
     }
 

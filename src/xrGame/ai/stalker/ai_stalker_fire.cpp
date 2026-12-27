@@ -804,8 +804,11 @@ IC bool ray_query_callback(collide::rq_result& result, LPVOID params)
     }
     else if (IKinematics* V = smart_cast<IKinematics*>(result.O->Visual()))
     {
-        const CBoneData& B = V->LL_GetData(static_cast<u16>(result.element));
-        mtl = GMLib.GetMaterialByIdx(B.game_mtl_idx);
+        if (result.element >= 0 && static_cast<u32>(result.element) < V->LL_BoneCount())
+        {
+            const CBoneData& B = V->LL_GetData(static_cast<u16>(result.element));
+            mtl = GMLib.GetMaterialByIdx(B.game_mtl_idx);
+        }
     }
 
     static_assert(game_mtl_ray::kFlagPassable == SGameMtl::flPassable, "GameMtlRayFilter passable bit mismatch");

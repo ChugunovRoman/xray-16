@@ -707,9 +707,9 @@ float CVisualMemoryManager::feel_vision_mtl_transp(IGameObject* O, u32 element)
     if (O)
     {
         IKinematics* V = smart_cast<IKinematics*>(O->Visual());
-        if (0 != V)
+        if (0 != V && element < V->LL_BoneCount())
         {
-            CBoneData& B = V->LL_GetData((u16)element);
+            CBoneData& B = V->LL_GetData(static_cast<u16>(element));
             vis = GMLib.GetMaterialByIdx(B.game_mtl_idx)->fVisTransparencyFactor;
         }
     }
