@@ -333,7 +333,8 @@ float stalker_movement_manager_obstacles::is_going_through(
     for (; i != e; ++i)
     {
         float const seg_y = 0.5f * ((*(i - 1)).position.y + (*i).position.y);
-        if (_abs(seg_y - start_position.y) <= 2.2f)
+        float const dy = seg_y - start_position.y;
+        if (dy >= -3.1f && dy <= 1.8f)
         {
             float const distance = get_distance((*(i - 1)).position, (*i).position, start_position, stop_position, .35f);
             min_distance = distance > -1.f ? std::min(min_distance, distance) : min_distance;

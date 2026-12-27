@@ -638,9 +638,12 @@ IC CDetailPathManager::STravelPoint CDetailPathManager::compute_better_key_point
     direction20 = direction21;
     direction20.mul(-1.f);
     float a = 0.f, b = 1.f, c = 1.f, d = dist12 - dist02 / cos_alpha * .5f;
+    if (!_valid(d) || !_valid(direction20.x) || !_valid(direction20.y))
+        return (point1);
     u32 vertex_id;
     u32 const expected_target_vid = !reverse_order ? point2.vertex_id : point0.vertex_id;
 
+    u32 iter = 0;
     do
     {
         direction21 = direction20;
@@ -678,7 +681,7 @@ IC CDetailPathManager::STravelPoint CDetailPathManager::compute_better_key_point
         else
             b = c;
         c = (a + b) * .5f;
-    } while (!fsimilar(a, b, .01f));
+    } while (!fsimilar(a, b, .01f) && ++iter < 64u);
 
     if (a > 0.f && result.vertex_id != point1.vertex_id)
     {
@@ -759,15 +762,26 @@ void CDetailPathManager::build_path_via_key_points(STrajectoryPoint& start, STra
 
         s = d;
         VERIFY(m_path.size() > 1);
+        if (m_path.size() < 2)
+        {
+            m_path.clear();
+            return;
+        }
         s.direction.sub(ai().level_graph().v2d(m_path[m_path.size() - 1].position),
             ai().level_graph().v2d(m_path[m_path.size() - 2].position));
 
-        while (fis_zero(s.direction.magnitude()))
+        while (m_path.size() > 2 && fis_zero(s.direction.magnitude()))
         {
             m_path.pop_back();
             VERIFY(m_path.size() > 1);
             s.direction.sub(ai().level_graph().v2d(m_path[m_path.size() - 1].position),
                 ai().level_graph().v2d(m_path[m_path.size() - 2].position));
+        }
+
+        if (fis_zero(s.direction.magnitude()))
+        {
+            m_path.clear();
+            return;
         }
 
         VERIFY(!fis_zero(s.direction.magnitude()));

@@ -99,6 +99,7 @@ public:
     virtual ICollisionHitCallback* get_collision_hit_callback();
     virtual void set_collision_hit_callback(ICollisionHitCallback* cc);
     virtual bool is_ai_obstacle() const;
+    void set_ai_obstacle(bool value) { m_is_ai_obstacle = value ? 1 : 0; }
 
     virtual void net_Export(NET_Packet& P);
     virtual void net_Import(NET_Packet& P);

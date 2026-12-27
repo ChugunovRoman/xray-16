@@ -111,12 +111,18 @@ void CLevelGraph::choose_point(const Fvector& start_point, const Fvector& finish
 float CLevelGraph::check_position_in_direction(
     u32 start_vertex_id, const Fvector& start_position, const Fvector& finish_position, const float max_distance) const
 {
+    if (!valid_vertex_id(start_vertex_id))
+        return (max_distance);
+
     SContour _contour;
     const_iterator I, E;
-    int saved_index, iPrevIndex = -1, iNextNode;
+    int saved_index;
     Fvector start_point = start_position, temp_point = start_position, finish_point = finish_position;
     float fCurDistance = 0.f, fDistance = start_position.distance_to_xz(finish_position);
+    if (!_valid(fDistance) || fDistance < 0.f)
+        return (max_distance);
     u32 dwCurNode = start_vertex_id;
+    LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
 
     while (!inside(vertex(dwCurNode), finish_position) && (fCurDistance < (fDistance + EPS_L)))
     {
@@ -125,16 +131,18 @@ float CLevelGraph::check_position_in_direction(
         contour(_contour, dwCurNode);
         for (; I != E; ++I)
         {
-            iNextNode = value(dwCurNode, I);
-            if (valid_vertex_id(iNextNode) && (iPrevIndex != iNextNode))
-                choose_point(start_point, finish_point, _contour, iNextNode, temp_point, saved_index);
+            const u32 next_node = value(dwCurNode, I);
+            if (valid_vertex_id(next_node) && !guard.visited(next_node))
+                choose_point(start_point, finish_point, _contour, static_cast<int>(next_node), temp_point, saved_index);
         }
 
         if (saved_index > -1)
         {
+            const u32 next_vertex_id = static_cast<u32>(saved_index);
+            if (!guard.try_advance(next_vertex_id))
+                return (max_distance);
             fCurDistance = start_point.distance_to_xz(temp_point);
-            iPrevIndex = dwCurNode;
-            dwCurNode = saved_index;
+            dwCurNode = next_vertex_id;
         }
         else
             return (max_distance);
@@ -167,13 +175,19 @@ float CLevelGraph::mark_nodes_in_direction(u32 start_vertex_id, const Fvector& s
 float CLevelGraph::mark_nodes_in_direction(u32 start_vertex_id, const Fvector& start_point, const Fvector& finish_point,
     xr_vector<u32>& tpaStack, xr_vector<bool>* tpaMarks) const
 {
+    if (!valid_vertex_id(start_vertex_id))
+        return (0.f);
+
     SContour _contour;
     const_iterator I, E;
-    int saved_index, iPrevIndex = -1, iNextNode;
+    int saved_index;
     Fvector temp_point = start_point;
-    float fDistance = start_point.distance_to(finish_point), fCurDistance = 0.f;
+    float fDistance = start_point.distance_to_xz(finish_point), fCurDistance = 0.f;
+    if (!_valid(fDistance) || fDistance < 0.f)
+        return (0.f);
     u32 dwCurNode = start_vertex_id;
     const bool start_on_island = is_sheer_island(start_vertex_id);
+    LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
 
     while (!inside(vertex(dwCurNode), finish_point) && (fCurDistance < (fDistance + EPS_L)))
     {
@@ -182,22 +196,24 @@ float CLevelGraph::mark_nodes_in_direction(u32 start_vertex_id, const Fvector& s
         contour(_contour, dwCurNode);
         for (; I != E; ++I)
         {
-            iNextNode = value(dwCurNode, I);
+            const u32 next_node = value(dwCurNode, I);
             if (is_sheer_link_blocked(dwCurNode, I))
             {
-                if (!start_on_island || !valid_vertex_id(iNextNode) ||
-                    vertex_plane_y(iNextNode) >= vertex_plane_y(dwCurNode))
+                if (!start_on_island || !valid_vertex_id(next_node) ||
+                    vertex_plane_y(next_node) >= vertex_plane_y(dwCurNode))
                     continue;
             }
-            if (valid_vertex_id(iNextNode) && (iPrevIndex != iNextNode))
-                choose_point(start_point, finish_point, _contour, iNextNode, temp_point, saved_index);
+            if (valid_vertex_id(next_node) && !guard.visited(next_node))
+                choose_point(start_point, finish_point, _contour, static_cast<int>(next_node), temp_point, saved_index);
         }
 
         if (saved_index > -1)
         {
+            const u32 next_vertex_id = static_cast<u32>(saved_index);
+            if (!guard.try_advance(next_vertex_id))
+                return (fCurDistance);
             fCurDistance = start_point.distance_to_xz(temp_point);
-            iPrevIndex = dwCurNode;
-            dwCurNode = saved_index;
+            dwCurNode = next_vertex_id;
         }
         else
             return (fCurDistance);
@@ -213,13 +229,19 @@ float CLevelGraph::mark_nodes_in_direction(u32 start_vertex_id, const Fvector& s
 float CLevelGraph::farthest_vertex_in_direction(u32 start_vertex_id, const Fvector& start_point,
     const Fvector& finish_point, u32& finish_vertex_id, xr_vector<bool>* tpaMarks, bool check_accessability) const
 {
+    if (!valid_vertex_id(start_vertex_id))
+        return (0.f);
+
     SContour _contour;
     const_iterator I, E;
-    int saved_index, iPrevIndex = -1, iNextNode;
+    int saved_index;
     Fvector temp_point = start_point;
-    float fDistance = start_point.distance_to(finish_point), fCurDistance = 0.f;
+    float fDistance = start_point.distance_to_xz(finish_point), fCurDistance = 0.f;
+    if (!_valid(fDistance) || fDistance < 0.f)
+        return (0.f);
     u32 dwCurNode = start_vertex_id;
     const bool start_on_island = is_sheer_island(start_vertex_id);
+    LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
 
     while (!inside(vertex(dwCurNode), finish_point) && (fCurDistance < (fDistance + EPS_L)))
     {
@@ -228,25 +250,28 @@ float CLevelGraph::farthest_vertex_in_direction(u32 start_vertex_id, const Fvect
         contour(_contour, dwCurNode);
         for (; I != E; ++I)
         {
-            iNextNode = value(dwCurNode, I);
+            const u32 next_node = value(dwCurNode, I);
             if (is_sheer_link_blocked(dwCurNode, I))
             {
-                if (!start_on_island || !valid_vertex_id(iNextNode) ||
-                    vertex_plane_y(iNextNode) >= vertex_plane_y(dwCurNode))
+                if (!start_on_island || !valid_vertex_id(next_node) ||
+                    vertex_plane_y(next_node) >= vertex_plane_y(dwCurNode))
                     continue;
             }
-            if (valid_vertex_id(iNextNode) && (iPrevIndex != iNextNode))
-                choose_point(start_point, finish_point, _contour, iNextNode, temp_point, saved_index);
+            if (valid_vertex_id(next_node) && !guard.visited(next_node))
+                choose_point(start_point, finish_point, _contour, static_cast<int>(next_node), temp_point, saved_index);
         }
 
         if (saved_index > -1)
         {
-            if (check_accessability && !is_accessible(saved_index))
+            const u32 next_vertex_id = static_cast<u32>(saved_index);
+            if (check_accessability && !is_accessible(next_vertex_id))
+                return (fCurDistance);
+
+            if (!guard.try_advance(next_vertex_id))
                 return (fCurDistance);
 
             fCurDistance = start_point.distance_to_xz(temp_point);
-            iPrevIndex = dwCurNode;
-            dwCurNode = saved_index;
+            dwCurNode = next_vertex_id;
         }
         else
             return (fCurDistance);
@@ -268,10 +293,10 @@ bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector& start
 u32 CLevelGraph::check_position_in_direction_slow(
     u32 start_vertex_id, const Fvector2& start_position, const Fvector2& finish_position) const
 {
-    if (!valid_vertex_position(v3d(finish_position)))
+    if (!valid_vertex_id(start_vertex_id) || !valid_vertex_position(v3d(finish_position)))
         return (u32(-1));
 
-    u32 cur_vertex_id = start_vertex_id, prev_vertex_id = u32(-1);
+    u32 cur_vertex_id = start_vertex_id;
     Fbox2 box;
     Fvector2 identity, start, dest, dir;
 
@@ -279,11 +304,15 @@ u32 CLevelGraph::check_position_in_direction_slow(
     start = start_position;
     dest = finish_position;
     dir.sub(dest, start);
+    const float fDistance = start.distance_to(dest);
+    if (!_valid(fDistance) || fDistance < 0.f)
+        return (u32(-1));
     u32 dest_xz = vertex_position(v3d(dest)).xz();
     Fvector2 temp;
     unpack_xz(vertex(start_vertex_id), temp.x, temp.y);
 
     const bool start_on_island = is_sheer_island(start_vertex_id);
+    LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
     float cur_sqr = _sqr(temp.x - dest.x) + _sqr(temp.y - dest.y);
     for (;;)
     {
@@ -293,7 +322,7 @@ u32 CLevelGraph::check_position_in_direction_slow(
         for (; I != E; ++I)
         {
             u32 next_vertex_id = value(cur_vertex_id, I);
-            if ((next_vertex_id == prev_vertex_id) || !valid_vertex_id(next_vertex_id))
+            if (!valid_vertex_id(next_vertex_id) || guard.visited(next_vertex_id))
                 continue;
             if (is_sheer_link_blocked(cur_vertex_id, I))
             {
@@ -320,9 +349,11 @@ u32 CLevelGraph::check_position_in_direction_slow(
                 if (!is_accessible(next_vertex_id))
                     return (u32(-1));
 
+                if (!guard.try_advance(next_vertex_id))
+                    return (u32(-1));
+
                 cur_sqr = dist;
                 found = true;
-                prev_vertex_id = cur_vertex_id;
                 cur_vertex_id = next_vertex_id;
                 break;
             }
@@ -337,8 +368,11 @@ u32 CLevelGraph::check_position_in_direction_slow(
 bool CLevelGraph::check_vertex_in_direction_slow(
     u32 start_vertex_id, const Fvector2& start_position, u32 finish_vertex_id) const
 {
+    if (!valid_vertex_id(start_vertex_id) || !valid_vertex_id(finish_vertex_id))
+        return (false);
+
     Fvector finish_position = vertex_position(finish_vertex_id);
-    u32 cur_vertex_id = start_vertex_id, prev_vertex_id = u32(-1);
+    u32 cur_vertex_id = start_vertex_id;
     Fbox2 box;
     Fvector2 identity, start, dest, dir;
 
@@ -346,10 +380,14 @@ bool CLevelGraph::check_vertex_in_direction_slow(
     start = start_position;
     dest.set(finish_position.x, finish_position.z);
     dir.sub(dest, start);
+    const float fDistance = start.distance_to(dest);
+    if (!_valid(fDistance) || fDistance < 0.f)
+        return (false);
     Fvector2 temp;
     unpack_xz(vertex(start_vertex_id), temp.x, temp.y);
 
     const bool start_on_island = is_sheer_island(start_vertex_id);
+    LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
     float cur_sqr = _sqr(temp.x - dest.x) + _sqr(temp.y - dest.y);
     for (;;)
     {
@@ -359,7 +397,7 @@ bool CLevelGraph::check_vertex_in_direction_slow(
         for (; I != E; ++I)
         {
             u32 next_vertex_id = value(cur_vertex_id, I);
-            if ((next_vertex_id == prev_vertex_id) || !valid_vertex_id(next_vertex_id))
+            if (!valid_vertex_id(next_vertex_id) || guard.visited(next_vertex_id))
                 continue;
             if (is_sheer_link_blocked(cur_vertex_id, I))
             {
@@ -385,9 +423,11 @@ bool CLevelGraph::check_vertex_in_direction_slow(
                 if (!is_accessible(next_vertex_id))
                     return (false);
 
+                if (!guard.try_advance(next_vertex_id))
+                    return (false);
+
                 cur_sqr = dist;
                 found = true;
-                prev_vertex_id = cur_vertex_id;
                 cur_vertex_id = next_vertex_id;
                 break;
             }
@@ -404,10 +444,10 @@ IC Fvector2 v2d(const Fvector& vector3d) { return (Fvector2().set(vector3d.x, ve
 bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& start_point, const Fvector2& finish_point,
     xr_vector<Fvector>& tpaOutputPoints, xr_vector<u32>& tpaOutputNodes, bool bAddFirstPoint, bool bClearPath) const
 {
-    if (!valid_vertex_position(v3d(finish_point)))
+    if (!valid_vertex_id(start_vertex_id) || !valid_vertex_position(v3d(finish_point)))
         return (false);
 
-    u32 cur_vertex_id = start_vertex_id, prev_vertex_id = start_vertex_id;
+    u32 cur_vertex_id = start_vertex_id;
     Fbox2 box;
     Fvector2 identity, start, dest, dir;
 
@@ -415,6 +455,9 @@ bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& star
     start = start_point;
     dest = finish_point;
     dir.sub(dest, start);
+    const float fDistance = start.distance_to(dest);
+    if (!_valid(fDistance) || fDistance < 0.f)
+        return (false);
     u32 dest_xz = vertex_position(v3d(dest)).xz();
     Fvector2 temp;
     Fvector pos3d;
@@ -434,6 +477,7 @@ bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& star
     }
 
     const bool start_on_island = is_sheer_island(start_vertex_id);
+    LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
     float cur_sqr = _sqr(temp.x - dest.x) + _sqr(temp.y - dest.y);
     for (;;)
     {
@@ -443,7 +487,7 @@ bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& star
         for (; I != E; ++I)
         {
             u32 next_vertex_id = value(cur_vertex_id, I);
-            if ((next_vertex_id == prev_vertex_id) || !valid_vertex_id(next_vertex_id))
+            if (!valid_vertex_id(next_vertex_id) || guard.visited(next_vertex_id))
                 continue;
             if (is_sheer_link_blocked(cur_vertex_id, I))
             {
@@ -503,6 +547,8 @@ bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& star
                     next1.y, next2.x, next2.y, &tIntersectPoint.x, &tIntersectPoint.z);
                 if (!dwIntersect)
                     continue;
+                if (!guard.try_advance(next_vertex_id))
+                    return (false);
                 tIntersectPoint.y = vertex_plane_y(vertex(cur_vertex_id), tIntersectPoint.x, tIntersectPoint.z);
 
                 tpaOutputPoints.push_back(tIntersectPoint);
@@ -513,7 +559,6 @@ bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& star
 
                 cur_sqr = dist;
                 found = true;
-                prev_vertex_id = cur_vertex_id;
                 cur_vertex_id = next_vertex_id;
                 break;
             }

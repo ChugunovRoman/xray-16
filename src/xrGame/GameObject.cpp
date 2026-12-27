@@ -2571,7 +2571,7 @@ bool CGameObject::use(IGameObject* obj)
     if (auto *actor = smart_cast<CActor *>(obj); actor && command_mode::anchor(*actor))
         return false;
     CScriptGameObject* scriptObj = lua_game_object();
-    if (scriptObj && scriptObj->m_door)
+    if (scriptObj && scriptObj->m_door && !obj->cast_actor())
     {
         doors::door* door = scriptObj->m_door;
         if (door->is_blocked(doors::door_state_open) || door->is_blocked(doors::door_state_closed))

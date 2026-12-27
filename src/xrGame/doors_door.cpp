@@ -48,11 +48,18 @@ door::door(CPhysicObject* object)
     : m_object(*object), m_state(door_state_open), m_previous_state(door_state_open), m_target_state(door_state_open),
       m_registered_position(object->Position()), m_locked(false)
 {
+    if (object->Visual())
+        object->Center(m_registered_position);
+
     VERIFY(valid(m_state));
     VERIFY(valid(m_target_state));
     VERIFY(valid(m_previous_state));
 
-    R_ASSERT(m_object.get_door_vectors(m_closed_vector, m_open_vector));
+    if (!m_object.get_door_vectors(m_closed_vector, m_open_vector))
+    {
+        m_closed_vector.set(1.f, 0.f, 0.f);
+        m_open_vector.set(0.f, 0.f, 1.f);
+    }
 
     Fmatrix invert;
     invert.invert(m_object.XFORM());
@@ -63,6 +70,7 @@ door::door(CPhysicObject* object)
     m_open_vector.mul(length);
     m_closed_vector.mul(length);
 
+    m_object.set_ai_obstacle(false);
     m_object.spatial.type |= STYPE_VISIBLEFORAI;
 }
 
@@ -144,7 +152,8 @@ void door::lock()
     VERIFY(valid(m_target_state));
     VERIFY(valid(m_previous_state));
 
-    VERIFY(!m_locked);
+    if (m_locked)
+        return;
     m_locked = true;
 #ifdef DEBUG
     if (g_debug_doors)
@@ -158,7 +167,8 @@ void door::unlock()
     VERIFY(valid(m_target_state));
     VERIFY(valid(m_previous_state));
 
-    VERIFY(m_locked);
+    if (!m_locked)
+        return;
     m_locked = false;
 #ifdef DEBUG
     if (g_debug_doors)
@@ -207,6 +217,24 @@ void door::change_state(actor* const initiator, door_state const start_state, do
     VERIFY(valid(m_target_state));
     VERIFY(valid(m_previous_state));
 
+    if (start_state == door_state_closed)
+    {
+        actors_type::iterator const found = std::find(m_initiators.begin(), m_initiators.end(), initiator);
+        if (found != m_initiators.end())
+        {
+#ifdef DEBUG
+            if (g_debug_doors)
+                Msg("door[%s] removed initiator[%s] to keep door %s", m_object.cName().c_str(), initiator->get_name(),
+                    m_target_state == door_state_open ? "open" : "closed");
+#endif // #ifdef DEBUG
+            m_initiators.erase(found);
+        }
+
+        if (m_initiators.empty())
+            m_target_state = m_state;
+        return;
+    }
+
     if (m_initiators.empty())
     {
         m_initiators.push_back(initiator);
@@ -216,10 +244,8 @@ void door::change_state(actor* const initiator, door_state const start_state, do
             Msg("door[%s] added initiator[%s] to keep door %s", m_object.cName().c_str(), initiator->get_name(),
                 m_target_state == door_state_open ? "open" : "closed");
 #endif // #ifdef DEBUG
-        //		if ( !xr_strcmp( "sim_default_duty_28212", initiator->get_name()) ) {
-        //			int i=0; (void)i;
-        //		}
-        change_state(initiator); //Alundaio: Pass the initiator! We need to know who is trying to open door!
+        if (start_state == door_state_open && m_state != door_state_open)
+            change_state(initiator); //Alundaio: Pass the initiator! We need to know who is trying to open door!
         return;
     }
 
@@ -230,17 +256,12 @@ void door::change_state(actor* const initiator, door_state const start_state, do
             Msg("door[%s] added initiator[%s] to keep door %s", m_object.cName().c_str(), initiator->get_name(),
                 m_target_state == door_state_open ? "open" : "closed");
 #endif // #ifdef DEBUG
-        //		if ( !xr_strcmp( "sim_default_duty_28212", initiator->get_name()) ) {
-        //			int i=0; (void)i;
-        //		}
-        VERIFY(std::find(m_initiators.begin(), m_initiators.end(), initiator) == m_initiators.end());
-        m_initiators.push_back(initiator);
+        if (std::find(m_initiators.begin(), m_initiators.end(), initiator) == m_initiators.end())
+            m_initiators.push_back(initiator);
         return;
     }
 
-    VERIFY(m_target_state == stop_state);
     actors_type::iterator const found = std::find(m_initiators.begin(), m_initiators.end(), initiator);
-    VERIFY2(found != m_initiators.end(), make_string("cannot find initiator %s", initiator->get_name()));
     if (found != m_initiators.end())
     {
 #ifdef DEBUG
@@ -248,30 +269,13 @@ void door::change_state(actor* const initiator, door_state const start_state, do
             Msg("door[%s] removed initiator[%s] to keep door %s", m_object.cName().c_str(), initiator->get_name(),
                 m_target_state == door_state_open ? "open" : "closed");
 #endif // #ifdef DEBUG
-        //		if ( !xr_strcmp( "sim_default_duty_28212", initiator->get_name()) ) {
-        //			int i=0; (void)i;
-        //		}
         m_initiators.erase(found);
     }
 
     if (!m_initiators.empty())
         return;
 
-    if (m_previous_state != stop_state)
-    {
-        m_target_state = m_previous_state;
-#ifdef DEBUG
-        if (g_debug_doors)
-            Msg("door[%s] restores its state to %s", m_object.cName().c_str(),
-                m_target_state == door_state_open ? "open" : "closed");
-#endif // #ifdef DEBUG
-        //		if ( !xr_strcmp( "sim_default_duty_28212", initiator->get_name()) ) {
-        //			int i=0; (void)i;
-        //		}
-        change_state(initiator); //Alundaio: Pass the initiator! We need to know who is trying to open door!
-    }
-    else
-        VERIFY(m_previous_state == stop_state);
+    m_target_state = m_state;
 }
 
 void door::change_state(actor* const initiator, doors::door_state const state)
@@ -296,12 +300,7 @@ void door::on_change_state(door_state const state)
     m_state = state;
 
     if (m_initiators.empty())
-    {
         m_previous_state = state;
-        return;
-    }
-
-    change_state(nullptr); //Alundaio: NULL - no need to know who
 }
 
 #ifdef DEBUG
