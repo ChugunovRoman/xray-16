@@ -21,10 +21,25 @@
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
     <Import Project="..\xray.props" />
   </ImportGroup>
-  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Label="UserMacros">
+    <WebPSource>$(ProjectDir)..\..\cmake\WebPDecoder</WebPSource>
+    <WebPBuild>$(IntDir)webp</WebPBuild>
+    <WebPGenerator Condition="'$(WebPGenerator)'=='' and '$(VisualStudioVersion)'=='16.0'">Visual Studio 16 2019</WebPGenerator>
+    <WebPGenerator Condition="'$(WebPGenerator)'==''">Visual Studio 17 2022</WebPGenerator>
+    <WebPArch>$(Platform)</WebPArch>
+    <WebPArch Condition="'$(xrPlatform)'=='x86'">Win32</WebPArch>
+    <WebPConfig>Release</WebPConfig>
+    <WebPConfig Condition="$(Configuration.Contains('Debug'))">Debug</WebPConfig>
+    <WebPLib>$(WebPBuild)\lib\$(WebPConfig)\gw_webpdecoder.lib</WebPLib>
+  </PropertyGroup>
+  <Target Name="BuildWebPDecoder" BeforeTargets="PrepareForBuild"
+          Inputs="$(WebPSource)\CMakeLists.txt" Outputs="$(WebPLib);$(WebPBuild)\include\webp\decode.h">
+    <Exec Command="cmake -S &quot;$(WebPSource)&quot; -B &quot;$(WebPBuild)&quot; -G &quot;$(WebPGenerator)&quot; -A $(WebPArch) -T $(PlatformToolset)" />
+    <Exec Command="cmake --build &quot;$(WebPBuild)&quot; --config $(WebPConfig) --target webpdecoder --parallel 4" />
+  </Target>
   <ItemDefinitionGroup>
     <ClCompile>
-      <AdditionalIncludeDirectories>$(SolutionDir)xrServerEntities;$(xrExternals)ode/include;$(xrExternals)GameSpy\src;$(xrExternals)OpenAutomate\inc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(WebPBuild)\include;$(SolutionDir)xrServerEntities;$(xrExternals)ode/include;$(xrExternals)GameSpy\src;$(xrExternals)OpenAutomate\inc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>_USRDLL;XRGAME_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <DisableSpecificWarnings>4237;4250;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
@@ -34,11 +49,11 @@
     </ClCompile>
     <Link>
       <DelayLoadDLLs>AnselSDK$(PlatformArchitecture).dll;</DelayLoadDLLs>
-      <AdditionalDependencies>AnselSDK$(PlatformArchitecture).lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>$(WebPLib);AnselSDK$(PlatformArchitecture).lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <Lib>
       <DelayLoadDLLs>AnselSDK$(PlatformArchitecture).dll;</DelayLoadDLLs>
-      <AdditionalDependencies>AnselSDK$(PlatformArchitecture).lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>$(WebPLib);AnselSDK$(PlatformArchitecture).lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Lib>
   </ItemDefinitionGroup>
   <ItemGroup>

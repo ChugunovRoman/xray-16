@@ -16,9 +16,11 @@
 #include "xrScriptEngine/script_engine.hpp"
 
 #include <filesystem>
+#include <webp/decode.h>
 
-// stb_image: the icon of a location pack (catalog\icon.png of an addon) is baked into a DDS of the preview cache here
+// Keep stb_image for packs published before WebP icons were introduced
 // (BakePackIcon). The vendored code is not ours to warn about; STBI_NO_STDIO - only the decode from memory
+#define STBI_ONLY_PNG
 #define STBI_NO_STDIO
 #define STBI_NO_SIMD // the SSE2 / NEON paths of the vendored stb use SDL_SSE2_INTRINSICS / SDL_HasNEON
 #define STB_IMAGE_IMPLEMENTATION
@@ -48,10 +50,11 @@ constexpr pcstr kNamePrefix = "st_level_pack_"; // the default name of a pack: s
 
 constexpr pcstr kUserLayerFolder = "level_packs"; // $app_data_root$level_packs\<id>\gamedata\: the writes of a pack
 
-// The icon of a pack: <pack folder>\catalog\icon.png baked into an uncompressed DDS of the preview cache
+// The icon of a pack: <pack folder>\catalog\icon.webp baked into an uncompressed DDS of the preview cache
 // (appdata\cached_dyn_textures\addon_icons\<id>.dds). The loaders take the name "addon_icons\<id>" from
 // $preview_cache$ on every render (Texture.cpp / dx11Texture.cpp / glTexture.cpp), whatever pack is active now
-constexpr pcstr kIconSource = "catalog\\icon.png"; // in the folder of the pack
+constexpr pcstr kIconSource = "catalog\\icon.webp"; // in the folder of the pack
+constexpr pcstr kLegacyIconSource = "catalog\\icon.png";
 constexpr pcstr kIconCacheDir = "addon_icons"; // under $preview_cache$
 
 #pragma pack(push, 1)
@@ -88,37 +91,67 @@ struct SDDSFileHeader // an uncompressed DDS: the magic, DDS_HEADER and the pixe
 // The icon of the pack baked as a DDS of the preview cache; false - the pack has no icon (or it does not decode)
 bool BakePackIcon(const LevelPackInfo& pack)
 {
-    string_path source;
+    string_path root;
     if (pack.builtin())
     {
-        // the built-in pack is the game itself: <game root>\catalog\icon.png
         string_path appdata;
         FS.update_path(appdata, "$app_data_root$", "");
-        strconcat(sizeof source, source, appdata, "..", DELIMITER, kIconSource);
+        strconcat(sizeof root, root, appdata, "..", DELIMITER);
     }
     else
-        strconcat(sizeof source, source, pack.dir.c_str(), kIconSource);
+        xr_strcpy(root, pack.dir.c_str());
 
+    string_path source;
+    strconcat(sizeof source, source, root, kIconSource);
     IReader* file = FS.r_open(source);
-    if (!file)
-        return false;
-    int width = 0, height = 0, channels = 0;
-    stbi_uc* pixels = stbi_load_from_memory(
-        static_cast<const stbi_uc*>(file->pointer()), static_cast<int>(file->length()), &width, &height, &channels, 4);
-    FS.r_close(file);
-    if (!pixels || width <= 0 || height <= 0)
+    const bool legacy = !file;
+    if (legacy)
     {
-        Msg("! [level_pack] '%s': %s does not decode as an image", pack.id.c_str(), kIconSource);
-        stbi_image_free(pixels);
+        strconcat(sizeof source, source, root, kLegacyIconSource);
+        file = FS.r_open(source);
+        if (!file)
+            return false;
+    }
+
+    constexpr int side = 256;
+    int width = 0, height = 0;
+    const auto* data = static_cast<const u8*>(file->pointer());
+    const size_t size = file->length();
+    xr_vector<u32> converted;
+    if (size && size <= 256 * 1024)
+    {
+        if (!legacy && WebPGetInfo(data, size, &width, &height) && width == side && height == side)
+        {
+            // The uncompressed DDS stores BGRA, so the decoder writes directly into its pixel buffer.
+            converted.resize(side * side);
+            if (!WebPDecodeBGRAInto(data, size, reinterpret_cast<u8*>(converted.data()), converted.size() * sizeof(u32), side * 4))
+                converted.clear();
+        }
+        else if (legacy && stbi_info_from_memory(data, static_cast<int>(size), &width, &height, nullptr) &&
+            width == side && height == side)
+        {
+            if (auto* rgba = stbi_load_from_memory(data, static_cast<int>(size), &width, &height, nullptr, 4))
+            {
+                converted.resize(side * side);
+                for (size_t i = 0; i < converted.size(); ++i)
+                {
+                    const u8* p = rgba + i * 4;
+                    converted[i] = (u32(p[3]) << 24) | (u32(p[0]) << 16) | (u32(p[1]) << 8) | u32(p[2]);
+                }
+                stbi_image_free(rgba);
+            }
+        }
+    }
+    FS.r_close(file);
+    if (converted.empty())
+    {
+        Msg("! [level_pack] '%s': invalid 256x256 icon %s", pack.id.c_str(), source);
         return false;
     }
 
     string_path cache_dir;
     if (!FS.update_path(cache_dir, "$preview_cache$", kIconCacheDir, false))
-    {
-        stbi_image_free(pixels);
         return false;
-    }
     std::filesystem::create_directories(addons::PathFromUtf8(cache_dir));
 
     SDDSFileHeader header{};
@@ -136,16 +169,6 @@ bool BakePackIcon(const LevelPackInfo& pack)
     header.pixel_format.b_mask = 0x000000ff;
     header.pixel_format.a_mask = 0xff000000;
     header.caps = 0x1000; // TEXTURE
-
-    // RGBA of stb into the dwords the masks above describe
-    const size_t count = size_t(width) * size_t(height);
-    xr_vector<u32> converted(count);
-    for (size_t i = 0; i < count; ++i)
-    {
-        const u8* p = pixels + i * 4;
-        converted[i] = (u32(p[3]) << 24) | (u32(p[0]) << 16) | (u32(p[1]) << 8) | u32(p[2]);
-    }
-    stbi_image_free(pixels);
 
     string_path cache_name, target;
     strconcat(sizeof cache_name, cache_name, kIconCacheDir, DELIMITER, pack.id.c_str(), ".dds");
@@ -400,7 +423,7 @@ void InitLevelPacks()
             g_packs.emplace_back(std::move(pack));
     }
 
-    // The icons of the packs (catalog\icon.png of each, baked into the preview cache): the window of the pack
+    // The icons of the packs (catalog\icon.webp of each, baked into the preview cache): the window of the pack
     // choice shows them whatever pack is active now
     for (LevelPackInfo& pack : g_packs)
     {

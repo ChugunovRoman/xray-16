@@ -2612,8 +2612,10 @@ target_include_directories(xrGame
     "${CMAKE_SOURCE_DIR}/sdk/include"
 )
 
+add_subdirectory("../../cmake/WebPDecoder" "WebPDecoder" EXCLUDE_FROM_ALL)
 target_link_libraries(xrGame
     PRIVATE
+    webpdecoder
     xrCore
     xrEngine
     xrMaterialSystem

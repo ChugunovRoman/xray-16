@@ -289,7 +289,7 @@ void CSavedGameWrapper::script_register(lua_State* luaState)
     [
         // list(): { {id, version, save_compat, name, description, preview, icon, builtin, active, gamedata}, ... } -
         // the built-in pack first; name / description are string table ids; icon - the texture of the baked
-        // catalog\icon.png of the pack (addon_icons\<id>, InitTexture takes it whatever pack is active); gamedata -
+        // catalog\icon.webp of the pack (addon_icons\<id>, InitTexture takes it whatever pack is active); gamedata -
         // the physical folder of the pack (UTF-8, the trailing delimiter): the faction editor reads and writes the
         // files of a pack by it (10-location-packs.md, P6 - the population of a location pack)
         def("list", +[](lua_State* L) -> luabind::object
@@ -308,7 +308,7 @@ void CSavedGameWrapper::script_register(lua_State* luaState)
                 item["name"] = pack.name.c_str();
                 item["description"] = pack.description.c_str();
                 item["preview"] = pack.preview.c_str();
-                item["icon"] = pack.icon.c_str(); // the baked catalog\icon.png, "" - no icon
+                item["icon"] = pack.icon.c_str(); // the baked catalog\icon.webp, "" - no icon
                 item["builtin"] = pack.builtin();
                 item["active"] = &pack == &active;
                 const xr_string gamedata =

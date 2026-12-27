@@ -61,9 +61,8 @@ target_sources_grouped(
     Compression/miniz/miniz.h
 )
 
-# stb_image: vendored header-only PNG (and more) decoder - the faction editor bakes the icon of a location pack
-# (catalog/icon.png of an addon) into a DDS of the preview cache (level_pack.cpp). Warnings of the vendored code are
-# not ours to fix.
+# stb_image decodes legacy PNG previews in level_pack.cpp. New pack icons use libwebp.
+# Warnings of the vendored code are not ours to fix.
 target_sources_grouped(
     TARGET xrCore
     NAME "Compression\\stb"
