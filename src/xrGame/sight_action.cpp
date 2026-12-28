@@ -343,6 +343,9 @@ void CSightAction::predict_object_position(bool use_exact_position)
     if (!m_object->feel_vision_contains(m_object_to_look))
     {
         m_vector3d = m_object->sight().object_position();
+        // Visibility can be delayed by the staged vision update. Apply this fallback too: otherwise the
+        // previous pitch (including a higher suppression point) survives while the target has moved.
+        execute_position(m_object->eye_matrix.c);
         return;
     }
 

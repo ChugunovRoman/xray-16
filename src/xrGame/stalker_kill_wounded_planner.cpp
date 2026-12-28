@@ -105,7 +105,7 @@ void CStalkerKillWoundedPlanner::add_actions()
     add_condition(action, eWorldPropertyWoundedEnemyAimed, false);
     add_effect(action, eWorldPropertyWoundedEnemyAimed, true);
     add_operator(eWorldOperatorAimWoundedEnemy, action);
-    action->set_inertia_time(1000);
+    action->set_inertia_time(300);
 
     action = xr_new<CStalkerActionPrepareWounded>(m_object, "prepare wounded enemy");
     add_condition(action, eWorldPropertyPausedAfterKill, false);

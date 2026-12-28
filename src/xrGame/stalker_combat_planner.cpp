@@ -22,6 +22,7 @@
 #include "stalker_movement_restriction.h"
 #include "memory_manager.h"
 #include "visual_memory_manager.h"
+#include "hit_memory_manager.h"
 #include "enemy_manager.h"
 #include "danger_manager.h"
 #include "sound_player.h"
@@ -86,6 +87,10 @@ xray::perf::Metric stalker_combat_action_perf_metric(u32 action_id)
 
 CStalkerCombatPlanner::CStalkerCombatPlanner(CAI_Stalker* object, LPCSTR action_name) : inherited(object, action_name)
 {
+    m_move_stall_pos.set(0.f, 0.f, 0.f);
+    m_move_stall_since = 0;
+    m_move_stall_seen = 0;
+    m_move_stall_hold_until = 0;
 }
 
 CStalkerCombatPlanner::~CStalkerCombatPlanner()
@@ -130,6 +135,10 @@ void CStalkerCombatPlanner::setup(CAI_Stalker* object, CPropertyStorage* storage
     this->object().subscribe_on_best_cover_changed(temp);
 
     object->movement().property_storage(storage);
+    m_move_stall_pos.set(0.f, 0.f, 0.f);
+    m_move_stall_since = 0;
+    m_move_stall_seen = 0;
+    m_move_stall_hold_until = 0;
 }
 
 void CStalkerCombatPlanner::execute()
@@ -178,6 +187,50 @@ void CStalkerCombatPlanner::update()
 
         object().movement().clear_path();
         return;
+    }
+
+    if (object().movement().target_movement_type() == MonsterSpace::eMovementTypeStand ||
+        object().movement().in_smart_cover() ||
+        object().movement().path_completed())
+    {
+        m_move_stall_since = 0;
+    }
+    else
+    {
+        u32 const now = Device.dwTimeGlobal;
+        if (now < m_move_stall_hold_until)
+        {
+            object().movement().set_movement_type(MonsterSpace::eMovementTypeStand);
+            object().movement().set_nearest_accessible_position();
+            m_move_stall_since = 0;
+        }
+        else
+        {
+            Fvector const& pos = object().Position();
+            float const dx = pos.x - m_move_stall_pos.x;
+            float const dz = pos.z - m_move_stall_pos.z;
+            if (m_move_stall_since == 0 || dx * dx + dz * dz >= _sqr(0.35f) ||
+                (m_move_stall_seen != 0 && now > m_move_stall_seen && now - m_move_stall_seen > 1500))
+            {
+                m_move_stall_pos = pos;
+                m_move_stall_since = now;
+                m_move_stall_seen = now;
+            }
+            else
+            {
+                m_move_stall_seen = now;
+                if (now > m_move_stall_since && now - m_move_stall_since >= 2500)
+                {
+                    m_move_stall_hold_until = now + 3500;
+                    m_move_stall_since = 0;
+                    object().movement().set_movement_type(MonsterSpace::eMovementTypeStand);
+                    object().movement().set_nearest_accessible_position();
+                    object().best_cover_invalidate();
+                    CScriptActionPlanner::m_storage.set_property(eWorldPropertyUseSuddenness, false);
+                    CScriptActionPlanner::m_storage.set_property(eWorldPropertyEnemyDetoured, true);
+                }
+            }
+        }
     }
 
     PERF_SCOPE(stk_combat_react);
@@ -230,6 +283,10 @@ void CStalkerCombatPlanner::initialize()
     m_last_enemy_id = u16(-1);
     m_last_level_time = 0;
     m_last_wounded = false;
+    m_move_stall_pos.set(0.f, 0.f, 0.f);
+    m_move_stall_since = 0;
+    m_move_stall_seen = 0;
+    m_move_stall_hold_until = 0;
 
     if (!m_loaded && object().memory().enemy().selected())
     {
@@ -241,7 +298,20 @@ void CStalkerCombatPlanner::initialize()
 
     m_loaded = false;
 
-    if (!object().agent_manager().member().combat_members().empty())
+    const CEntityAlive* const selected_enemy = object().memory().enemy().selected();
+    CWeapon* const best_weapon = smart_cast<CWeapon*>(object().best_weapon());
+    const bool has_loaded_firearm =
+        best_weapon && best_weapon->GetAmmoMagSize() > 0 && best_weapon->GetAmmoElapsed() > 0;
+    const u32 last_hit_time = object().memory().hit().last_hit_time();
+    const bool recent_hit = last_hit_time != 0 && Device.dwTimeGlobal >= last_hit_time &&
+        (Device.dwTimeGlobal - last_hit_time) <= 10000u;
+    const bool alerted = recent_hit || (object().memory().danger().selected() != nullptr);
+
+    if (!object().agent_manager().member().combat_members().empty() ||
+        alerted ||
+        (selected_enemy && has_loaded_firearm && m_object->memory().visual().visible_now(selected_enemy)) ||
+        (object().inventory().ItemFromSlot(GRENADE_SLOT) && selected_enemy &&
+            !m_object->memory().visual().visible_now(selected_enemy)))
         CScriptActionPlanner::m_storage.set_property(eWorldPropertyUseSuddenness, false);
 
     //  this is possible when i enter combat when it is wait after combat stage

@@ -12,6 +12,9 @@
     <ClInclude Include="GameMtlLib.h">
       <Filter>Kernel</Filter>
     </ClInclude>
+    <ClInclude Include="GameMtlRayFilter.h">
+      <Filter>Kernel</Filter>
+    </ClInclude>
     <ClInclude Include="stdafx.h">
       <Filter>PCH</Filter>
     </ClInclude>

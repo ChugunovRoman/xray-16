@@ -7,6 +7,7 @@ target_sources_grouped(
     GameMtlLib.cpp
     GameMtlLib.h
     GameMtlLib_Engine.cpp
+    GameMtlRayFilter.h
 )
 
 target_include_directories(xrMaterialSystem

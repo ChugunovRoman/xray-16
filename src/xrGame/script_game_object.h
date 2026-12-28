@@ -682,6 +682,7 @@ public:
     bool inside(const Fvector& position) const;
 
     Fvector head_orientation() const;
+    Fvector head_target_orientation() const;
     u32 vertex_in_direction(u32 level_vertex_id, Fvector direction, float max_distance) const;
 
     void info_add(LPCSTR text);

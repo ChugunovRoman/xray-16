@@ -59,7 +59,7 @@ int npc_agent_distribute_min_ms = 250; // a tunable, not saved (the default sinc
 // of each shared visual memory and ORs the squad masks of the rest into the same record: the same writes in the same
 // order, so the same eviction of the visual memory (a record is only added by the first member, as before)
 
-/** Max enabled visual-memory slots per NPC considered in squad fill_enemies (nearest by remembered pos vs NPC). */
+/** Max living hostile visual-memory candidates per NPC considered in squad fill_enemies (nearest by remembered pos vs NPC). */
 constexpr u32 AGENT_FILL_ENEMIES_MAX_VISIBLE_CHECKS = 16;
 
 namespace
@@ -205,7 +205,7 @@ struct CEnemyFiller
 IC void process_visible_for_squad_enemy_filler(
     const CVisualMemoryManager::CVisibleObject& vo, const CMemoryManager& mem, const CEnemyFiller& filler)
 {
-    if (!vo.m_enabled)
+    if (!vo.m_enabled || !vo.m_object)
         return;
     const CEntityAlive* enemy = smart_cast<const CEntityAlive*>(vo.m_object);
     if (enemy && mem.enemy().useful(enemy))
@@ -214,6 +214,19 @@ IC void process_visible_for_squad_enemy_filler(
 
 namespace
 {
+IC bool is_hostile_visual_candidate(
+    const CCustomMonster& self, u16 my_id, const CVisualMemoryManager::CVisibleObject& vo)
+{
+    if (!vo.m_enabled || !vo.m_object)
+        return false;
+    const CEntityAlive* entity = smart_cast<const CEntityAlive*>(vo.m_object);
+    if (!entity || !entity->g_Alive())
+        return false;
+    if ((entity->spatial.type & STYPE_VISIBLEFORAI) != STYPE_VISIBLEFORAI)
+        return false;
+    return my_id != entity->ID() && self.is_relation_enemy(entity);
+}
+
 struct CandidateDistance
 {
     float distance;
@@ -298,8 +311,10 @@ public:
         job.observer = memory.object().Position();
         job.fpControl = _mm_getcsr() & 0xffc0u;
         job.records.reserve(objects.size());
+        const CCustomMonster& self = memory.object();
+        const u16 my_id = self.ID();
         for (const auto& object : objects)
-            job.records.push_back({object.m_object_params.m_position, object.m_enabled});
+            job.records.push_back({object.m_object_params.m_position, is_hostile_visual_candidate(self, my_id, object)});
 
         entry.task = &TaskScheduler->AddTask([work = &job]
         {
@@ -330,10 +345,13 @@ public:
                 continue;
             const auto& job = entry.job;
             const auto& objects = memory.visual().objects();
-            const auto sameRecord = [](const MemoryRankJob::Record& input,
+            const CCustomMonster& self = memory.object();
+            const u16 my_id = self.ID();
+            const auto sameRecord = [&self, my_id](const MemoryRankJob::Record& input,
                                        const CVisualMemoryManager::CVisibleObject& live)
             {
-                return input.enabled == live.m_enabled &&
+                const bool eligible = is_hostile_visual_candidate(self, my_id, live);
+                return input.enabled == eligible &&
                     (!input.enabled || memcmp(&input.position, &live.m_object_params.m_position, sizeof(Fvector)) == 0);
             };
             // Earlier Lua filters can change the next member's inputs.
@@ -376,7 +394,7 @@ public:
 #endif
 } // namespace
 
-/** Only the K nearest enabled visibles (by distance to remembered position) get useful() and filler. */
+/** Only the K nearest living hostile visibles (by distance to remembered position) get useful() and filler. */
 IC void fill_enemies_visual_nearest_capped(const CMemoryManager& mem, const CEnemyFiller& filler, u32 max_checks
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
     , const MemoryRankBatch& batch, ALife::_OBJECT_ID member
@@ -404,12 +422,14 @@ IC void fill_enemies_visual_nearest_capped(const CMemoryManager& mem, const CEne
 #endif
 
     xr_vector<CandidateDistance> candidates;
-    candidates.reserve(objects.size());
-    const Fvector& my_pos = mem.object().Position();
+    candidates.reserve(_min<size_t>(objects.size(), 32));
+    const CCustomMonster& self = mem.object();
+    const Fvector& my_pos = self.Position();
+    const u16 my_id = self.ID();
     for (u32 i = 0; i < u32(objects.size()); ++i)
     {
         const auto& object = objects[i];
-        if (object.m_enabled)
+        if (is_hostile_visual_candidate(self, my_id, object))
             candidates.push_back({memory_candidate_distance(my_pos, object.m_object_params.m_position), i});
     }
 

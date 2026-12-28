@@ -420,7 +420,7 @@ float CVisualMemoryManager::get_visible_value(const CGameObject* game_object,
 {
     float always_visible_distance = current_state().m_always_visible_distance;
 
-    if (distance <= always_visible_distance + EPS_L)
+    if (object_distance <= always_visible_distance + EPS_L || distance <= always_visible_distance + EPS_L)
         return (current_state().m_visibility_threshold);
 
     // gwd_skills (spec.md A17): how fast NPCs notice the actor (its visibility multiplier); the "always visible"
@@ -707,9 +707,9 @@ float CVisualMemoryManager::feel_vision_mtl_transp(IGameObject* O, u32 element)
     if (O)
     {
         IKinematics* V = smart_cast<IKinematics*>(O->Visual());
-        if (0 != V)
+        if (0 != V && element < V->LL_BoneCount())
         {
-            CBoneData& B = V->LL_GetData((u16)element);
+            CBoneData& B = V->LL_GetData(static_cast<u16>(element));
             vis = GMLib.GetMaterialByIdx(B.game_mtl_idx)->fVisTransparencyFactor;
         }
     }

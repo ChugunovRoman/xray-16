@@ -27,6 +27,10 @@ private:
     u32 m_last_level_time;
     u16 m_last_enemy_id;
     bool m_last_wounded;
+    Fvector m_move_stall_pos;
+    u32 m_move_stall_since;
+    u32 m_move_stall_seen;
+    u32 m_move_stall_hold_until;
 
 protected:
     void add_evaluators();

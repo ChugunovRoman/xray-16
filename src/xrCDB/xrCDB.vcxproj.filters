@@ -68,6 +68,9 @@
     <ClInclude Include="xrCDB.h">
       <Filter>Kernel</Filter>
     </ClInclude>
+    <ClInclude Include="xrCDB_ray_filter.h">
+      <Filter>Kernel</Filter>
+    </ClInclude>
     <ClInclude Include="ISpatial.h">
       <Filter>engine</Filter>
     </ClInclude>

@@ -6,6 +6,9 @@
 #include "IGame_Level.h"
 #include "IGame_Persistent.h"
 #include "xrCDB/Intersect.hpp"
+#include "xrCDB/xrCDB_ray_filter.h"
+#include "xrMaterialSystem/GameMtlLib.h"
+#include "xrMaterialSystem/GameMtlRayFilter.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #include "xrCore/Threading/TaskManager.hpp"
 #include <memory>
@@ -515,25 +518,15 @@ void Vision::o_trace(Fvector& P, float dt, float vis_threshold, u32 trace_pass_c
     if (budget == 0)
         return;
 
-    u32 start_index = 0;
-    if (total > budget)
+    auto trace_item = [&](const u32 idx)
     {
-        if (m_trace_cursor >= total)
-            m_trace_cursor = 0;
-
-        start_index = m_trace_cursor;
-        m_trace_cursor = (m_trace_cursor + budget) % total;
-    }
-
-    for (u32 trace_idx = 0; trace_idx < budget; ++trace_idx)
-    {
-        feel_visible_Item& item = feel_visible[(start_index + trace_idx) % total];
+        feel_visible_Item& item = feel_visible[idx];
         feel_visible_Item* I = &item;
 
-        if (0 == I->O->GetCForm())
+        if (!I->O || 0 == I->O->GetCForm())
         {
             I->fuzzy = -1;
-            continue;
+            return;
         }
 
         // verify relation
@@ -553,16 +546,14 @@ void Vision::o_trace(Fvector& P, float dt, float vis_threshold, u32 trace_pass_c
         if (fis_zero(D.magnitude()))
         {
             I->fuzzy = 1.f;
-            continue;
+            return;
         }
 
         float f = D.magnitude() + .2f;
         if (f > fuzzy_guaranteed)
         {
             D.div(f);
-            // setup ray defs & feel params
-            collide::ray_defs RD(P, D, f, CDB::OPT_CULL,
-                collide::rq_target(collide::rqtStatic | collide::rqtObject | collide::rqtObstacle));
+            // setup feel params
             SFeelParam feel_params(this, &*I, vis_threshold);
             // check cache
             if (feel_vision_ray_cache_reuse(I->Cache, P, D, f, npc_perf_vision_cache_pos_slack_m))
@@ -595,19 +586,61 @@ void Vision::o_trace(Fvector& P, float dt, float vis_threshold, u32 trace_pass_c
                 else
                 {
                     // cache outdated. real query.
-                    VERIFY(!fis_zero(RD.dir.magnitude()));
+                    VERIFY(!fis_zero(D.magnitude()));
 
-                    if (g_pGameLevel->ObjectSpace.RayQuery(RQR, RD, feel_vision_callback, &feel_params, NULL, NULL))
+                    bool hit_opaque = false;
+                    const CDB::MODEL* static_model = g_pGameLevel->ObjectSpace.GetStaticModel();
+                    const CDB::TRI* static_tris = g_pGameLevel->ObjectSpace.GetStaticTris();
+                    const Fvector* static_verts = g_pGameLevel->ObjectSpace.GetStaticVerts();
+                    const u32 static_count = static_model ? static_model->get_tris_count() : 0u;
+                    if (static_model && static_tris && static_verts && static_count)
                     {
-                        I->Cache_vis = feel_params.vis;
-                        I->Cache.set(P, D, f, true);
+                        struct FeelVisionStaticCtx
+                        {
+                            const CDB::TRI* tris;
+                            const Fvector* verts;
+                            u32 count;
+                            Fvector dir;
+                            Feel::Vision::feel_visible_Item* item;
+                            float vis;
+                            bool hit_opaque;
+                        };
+                        FeelVisionStaticCtx sctx{static_tris, static_verts, static_count, D, I, 1.f, false};
+                        const auto filter_static = [](u32 prim_id, float /*hit_range*/, void* raw_ctx) -> bool
+                        {
+                            auto& c = *static_cast<FeelVisionStaticCtx*>(raw_ctx);
+                            if (prim_id >= c.count)
+                                return false;
+                            const CDB::TRI& T = c.tris[prim_id];
+                            const SGameMtl* mtl = GMLib.GetMaterialByIdx(T.material);
+                            const auto res = game_mtl_ray::apply_static_vision_hit(
+                                c.verts[T.verts[0]], c.verts[T.verts[1]], c.verts[T.verts[2]],
+                                c.dir, mtl->Flags.get(), mtl->fShootFactor, mtl->fVisTransparencyFactor, c.vis);
+                            if (res.hit_opaque)
+                            {
+                                c.hit_opaque = true;
+                                c.item->Cache.verts[0].set(c.verts[T.verts[0]]);
+                                c.item->Cache.verts[1].set(c.verts[T.verts[1]]);
+                                c.item->Cache.verts[2].set(c.verts[T.verts[2]]);
+                            }
+                            return res.stop_ray;
+                        };
+                        static thread_local CDB::COLLIDER s_feel_vision_static_collider;
+                        CDB::ray_query_filtered(s_feel_vision_static_collider, CDB::OPT_ONLYFIRST,
+                            static_model, P, D, f, filter_static, &sctx);
+                        feel_params.vis = sctx.vis;
+                        hit_opaque = sctx.hit_opaque;
                     }
-                    else
+
+                    if (feel_params.vis > feel_params.vis_threshold)
                     {
-                        // No static hits: fully visible. Cache the miss so unobstructed rays are reused.
-                        I->Cache_vis = feel_params.vis;
-                        I->Cache.set(P, D, f, false);
+                        collide::ray_defs RD_dyn(P, D, f, CDB::OPT_CULL,
+                            collide::rq_target(collide::rqtObject | collide::rqtObstacle));
+                        g_pGameLevel->ObjectSpace.RayQuery(RQR, RD_dyn, feel_vision_callback, &feel_params, NULL, NULL);
                     }
+
+                    I->Cache_vis = feel_params.vis;
+                    I->Cache.set(P, D, f, hit_opaque);
                     // Log("query");
                 }
             }
@@ -633,6 +666,57 @@ void Vision::o_trace(Fvector& P, float dt, float vis_threshold, u32 trace_pass_c
             I->fuzzy += fuzzy_update_vis * dt;
             clamp(I->fuzzy, -.5f, 1.f);
         }
+    };
+
+    if (total <= budget)
+    {
+        for (u32 idx = 0; idx < total; ++idx)
+            trace_item(idx);
+        return;
+    }
+
+    // Prioritize newly-entered frustum items (mesh_point_pending) so fresh objects aren't starved at the back
+    // of feel_visible waiting for m_trace_cursor to wrap.
+    constexpr u32 MAX_NEW_TRACE = 32u;
+    const u32 new_cap = _min(budget, MAX_NEW_TRACE);
+    u32 traced_new[MAX_NEW_TRACE];
+    u32 traced_new_cnt = 0;
+    u32 traced_count = 0;
+
+    for (u32 idx = 0; idx < total && traced_new_cnt < new_cap; ++idx)
+    {
+        if (feel_visible[idx].mesh_point_pending)
+        {
+            traced_new[traced_new_cnt++] = idx;
+            trace_item(idx);
+            ++traced_count;
+        }
+    }
+
+    if (m_trace_cursor >= total)
+        m_trace_cursor = 0;
+
+    u32 scanned = 0;
+    while (traced_count < budget && scanned < total)
+    {
+        const u32 idx = m_trace_cursor;
+        m_trace_cursor = (m_trace_cursor + 1u) % total;
+        ++scanned;
+
+        bool already_traced = false;
+        for (u32 p = 0; p < traced_new_cnt; ++p)
+        {
+            if (traced_new[p] == idx)
+            {
+                already_traced = true;
+                break;
+            }
+        }
+        if (already_traced)
+            continue;
+
+        trace_item(idx);
+        ++traced_count;
     }
 }
 };

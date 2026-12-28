@@ -519,6 +519,7 @@ void CAI_Stalker::reload(LPCSTR section)
     m_disp_stand_crouch = pSettings->r_float(section, "disp_stand_crouch");
     m_disp_stand_stand_zoom = pSettings->r_float(section, "disp_stand_stand_zoom");
     m_disp_stand_crouch_zoom = pSettings->r_float(section, "disp_stand_crouch_zoom");
+    m_disp_scope_k = READ_IF_EXISTS(pSettings, r_float, section, "disp_scope_k", 1.f);
 
     m_can_select_weapon = true;
 
@@ -711,6 +712,14 @@ void CAI_Stalker::Die(IGameObject* who)
     if (!active_item)
         return;
 
+    if (CWeapon* weapon = active_item->cast_weapon())
+    {
+        inventory().Action(kWPN_FIRE, CMD_STOP);
+        if (weapon->GetState() == CWeapon::eFire || weapon->GetState() == CWeapon::eFire2 ||
+            weapon->GetNextState() == CWeapon::eFire || weapon->GetNextState() == CWeapon::eFire2)
+            weapon->SwitchState(CWeapon::eIdle);
+    }
+
     // CWeapon* weapon = smart_cast<CWeapon*>(active_item);
     // if (!weapon)
     //     return;
@@ -838,6 +847,21 @@ bool CAI_Stalker::net_Spawn(CSE_Abstract* DC)
     m_fRankVisibility = novice_rank_visibility + (expirienced_rank_visibility - novice_rank_visibility) * rank_k;
     m_fRankDisperison =
         expirienced_rank_dispersion + (novice_rank_dispersion - expirienced_rank_dispersion) * (1 - rank_k);
+
+    // Global War: ranks of the mod go up to ~15000 (game_relations.ltx [rating]), and the clamp to 0..100 above gave
+    // every NPC from rank 100 up the same accuracy. With [ranks_properties] rank_scale the dispersion goes from
+    // dispersion_low_rank_k (rank 0) to dispersion_high_rank_k (rank_scale and above); without it - as before.
+    static const float rank_scale = READ_IF_EXISTS(pSettings, r_float, "ranks_properties", "rank_scale", 0.f);
+    static const float low_rank_dispersion =
+        READ_IF_EXISTS(pSettings, r_float, "ranks_properties", "dispersion_low_rank_k", novice_rank_dispersion);
+    static const float high_rank_dispersion =
+        READ_IF_EXISTS(pSettings, r_float, "ranks_properties", "dispersion_high_rank_k", expirienced_rank_dispersion);
+    if (rank_scale > 0.f)
+    {
+        float scaled_rank_k = float(Rank()) / rank_scale;
+        clamp(scaled_rank_k, 0.f, 1.f);
+        m_fRankDisperison = low_rank_dispersion + (high_rank_dispersion - low_rank_dispersion) * scaled_rank_k;
+    }
 
     apply_faction_editor_immunities();
 
@@ -1868,6 +1892,16 @@ bool CAI_Stalker::TrySkipUpdateCLLod()
     //  - a busy weapon (see above; not in the combat tier: the weapon runs its own UpdateCL every frame anyway)
     const auto needs_every_frame = [this]() {
         UCL_PROFILE_SCOPE(Game, LodGuards);
+        CInventoryItem* active_item = inventory().ActiveItem();
+        CWeapon* weapon = active_item ? active_item->cast_weapon() : nullptr;
+        if (weapon)
+        {
+            const u32 wstate = weapon->GetState();
+            const u32 wnext = weapon->GetNextState();
+            if (wstate == CWeapon::eFire || wstate == CWeapon::eFire2 ||
+                wnext == CWeapon::eFire || wnext == CWeapon::eFire2)
+                return true;
+        }
         CPHMovementControl* movement_control = character_physics_support()->movement();
         return this == Level().CurrentEntity() || this == Level().CurrentViewEntity() ||
             Device.m_SecondViewport.IsSVPActive() || Device.dwFrame - spawn_time() < UCL_LOD_SPAWN_FRAMES ||
@@ -2276,7 +2310,12 @@ bool CAI_Stalker::can_kill_pick_lod_reuse() const
         return false;
     if (this == Level().CurrentEntity() || this == Level().CurrentViewEntity())
         return false;
+    if (angle_difference(movement().m_body.current.yaw, movement().m_body.target.yaw) > 0.02f ||
+        angle_difference(movement().m_head.current.yaw, movement().m_head.target.yaw) > 0.02f)
+        return false;
     const CEntityAlive* enemy = memory().enemy().selected();
+    if (enemy && Position().distance_to_sqr(enemy->Position()) < _sqr(10.f))
+        return false;
     const CActor* actor = Actor();
     if (enemy && actor && enemy->ID() == actor->ID())
         return false;

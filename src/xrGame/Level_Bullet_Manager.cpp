@@ -73,12 +73,12 @@ SBullet::SBullet(const Fvector& position, const Fvector& direction, float starti
     bullet_material_idx = cartridge.bullet_material_idx;
     VERIFY(u16(-1) != bullet_material_idx);
 
+    flags.allow_tracer = !!cartridge.m_flags.test(CCartridge::cfTracer);
     //Alundaio: Tracer for every 5th bullet
     if (flags.allow_tracer && cartridge.m_flags.test(CCartridge::cf4to1Tracer) && iShotNum % 5 != 0)
         flags.allow_tracer = false;
     //-Alundaio
 
-    flags.allow_tracer = !!cartridge.m_flags.test(CCartridge::cfTracer);
     flags.allow_ricochet = !!cartridge.m_flags.test(CCartridge::cfRicochet);
     flags.explosive = !!cartridge.m_flags.test(CCartridge::cfExplosive);
     flags.magnetic_beam = !!cartridge.m_flags.test(CCartridge::cfMagneticBeam);
@@ -701,7 +701,12 @@ bool CBulletManager::firetrace_callback(collide::rq_result& result, LPVOID param
     //статический объект
     if (!result.O)
     {
-        CDB::TRI const& triangle = *(Level().ObjectSpace.GetStaticTris() + result.element);
+        const CDB::MODEL* const model = Level().ObjectSpace.GetStaticModel();
+        const CDB::TRI* const tris = Level().ObjectSpace.GetStaticTris();
+        const u32 count = model ? model->get_tris_count() : 0u;
+        if (!tris || result.element < 0 || static_cast<u32>(result.element) >= count)
+            return (FALSE);
+        CDB::TRI const& triangle = *(tris + result.element);
         bullet_manager.RegisterEvent(EVENT_HIT, FALSE, &bullet, collide_position, result, triangle.material);
         return (FALSE);
     }
@@ -709,10 +714,10 @@ bool CBulletManager::firetrace_callback(collide::rq_result& result, LPVOID param
     //динамический объект
     VERIFY(!(result.O->ID() == bullet.parent_id && bullet.fly_dist < parent_ignore_distance));
     IKinematics* const kinematics = smart_cast<IKinematics*>(result.O->Visual());
-    if (!kinematics)
+    if (!kinematics || result.element < 0 || static_cast<u32>(result.element) >= kinematics->LL_BoneCount())
         return (FALSE);
 
-    CBoneData const& bone_data = kinematics->LL_GetData((u16)result.element);
+    CBoneData const& bone_data = kinematics->LL_GetData(static_cast<u16>(result.element));
     bullet_manager.RegisterEvent(EVENT_HIT, TRUE, &bullet, collide_position, result, bone_data.game_mtl_idx);
     return (FALSE);
 }

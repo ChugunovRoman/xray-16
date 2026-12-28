@@ -160,22 +160,27 @@ void CSightManager::Exec_Look(float time_delta)
             body.current.yaw, body.target.yaw, head.current.yaw, head.target.yaw);
 #endif // #ifdef DEBUG
 
+    const bool combat_aim = object().movement().mental_state() != MonsterSpace::eMentalStateFree;
+    const float eff_min_speed = combat_aim ? _max(g_ai_aim_min_speed, 1.4f) : g_ai_aim_min_speed;
+    const float eff_min_angle = combat_aim ? _min(g_ai_aim_min_angle, 0.0872665f) : g_ai_aim_min_angle;
+    const float eff_max_angle = _max(g_ai_aim_max_angle, eff_min_angle + 0.05f);
+
     m_object->angle_lerp_bounds(body.current.yaw, body.target.yaw,
-        select_speed(angle_difference(body.current.yaw, body.target.yaw), body_speed, g_ai_aim_min_speed,
-            g_ai_aim_min_angle, g_ai_aim_max_angle),
+        select_speed(angle_difference(body.current.yaw, body.target.yaw), body_speed, eff_min_speed,
+            eff_min_angle, eff_max_angle),
         time_delta);
     m_object->angle_lerp_bounds(body.current.pitch, body.target.pitch,
-        select_speed(angle_difference(body.current.pitch, body.target.pitch), body_speed, g_ai_aim_min_speed,
-            g_ai_aim_min_angle, g_ai_aim_max_angle),
+        select_speed(angle_difference(body.current.pitch, body.target.pitch), body_speed, eff_min_speed,
+            eff_min_angle, eff_max_angle),
         time_delta);
 
     m_object->angle_lerp_bounds(head.current.yaw, head.target.yaw,
-        select_speed(angle_difference(head.current.yaw, head.target.yaw), head_speed, g_ai_aim_min_speed,
-            g_ai_aim_min_angle, g_ai_aim_max_angle),
+        select_speed(angle_difference(head.current.yaw, head.target.yaw), head_speed, eff_min_speed,
+            eff_min_angle, eff_max_angle),
         time_delta);
     m_object->angle_lerp_bounds(head.current.pitch, head.target.pitch,
-        select_speed(angle_difference(head.current.pitch, head.target.pitch), head_speed, g_ai_aim_min_speed,
-            g_ai_aim_min_angle, g_ai_aim_max_angle),
+        select_speed(angle_difference(head.current.pitch, head.target.pitch), head_speed, eff_min_speed,
+            eff_min_angle, eff_max_angle),
         time_delta);
 
 #ifdef DEBUG

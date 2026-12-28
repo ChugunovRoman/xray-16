@@ -51,8 +51,9 @@ private:
     CSoundPlayer* m_sound_player;
 
 private:
-    u32 m_client_update_delta;
-    u32 m_last_client_update_time;
+    u32 m_client_update_delta{0};
+    u32 m_last_client_update_time{0};
+    u32 m_last_client_update_frame{0};
 
 protected:
     struct SAnimState

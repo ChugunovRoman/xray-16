@@ -372,6 +372,10 @@ void CScriptGameObject::SetHealthEx(float hp)
 {
     CEntity* obj = smart_cast<CEntity*>(&object());
     if (!obj) return;
+    // A stalker's death tears down its movement and squad registration.
+    // A late scripted heal cannot reconstruct either of them.
+    if (hp > 0.f && obj->cast_stalker() && (!obj->g_Alive() || obj->AlreadyDie()))
+        return;
     clamp(hp, -0.01f, 1.0f);
     obj->SetfHealth(hp);
 }

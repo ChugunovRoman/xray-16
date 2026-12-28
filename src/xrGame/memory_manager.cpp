@@ -754,6 +754,24 @@ IC bool should_force_full_memory_collect(const CAI_Stalker* stalker, const bool 
 
     return stalker->Position().distance_to_sqr(actor->Position()) <= STALKER_MEMORY_FULL_COLLECT_NEAR_DIST_SQR;
 }
+
+IC const CEntityAlive* living_hostile_entity(const CCustomMonster& self, const IGameObject* obj)
+{
+    if (!obj)
+        return nullptr;
+
+    const CEntityAlive* entity_alive = smart_cast<const CEntityAlive*>(obj);
+    if (!entity_alive || !entity_alive->g_Alive())
+        return nullptr;
+
+    if ((entity_alive->spatial.type & STYPE_VISIBLEFORAI) != STYPE_VISIBLEFORAI)
+        return nullptr;
+
+    if (self.ID() == entity_alive->ID() || !self.is_relation_enemy(entity_alive))
+        return nullptr;
+
+    return entity_alive;
+}
 } // namespace
 
 void CMemoryManager::update_enemies(const bool& registered_in_combat)
@@ -914,25 +932,27 @@ void CMemoryManager::update(const xr_vector<T>& objects, bool add_enemies, bool 
     if (cursor >= object_count)
         cursor %= object_count;
 
+    const u32 slot_budget = _min(budget, object_count);
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
     EnemyBatch batch;
     MemoryPreview* slot = nullptr;
-    if (m_stalker && add_enemies && use_enemy_conditions() && budget >= 16)
+    if (m_stalker && add_enemies && use_enemy_conditions() && slot_budget >= 16)
     {
         slot = prepared_memory(*m_stalker);
         if (!slot)
-            batch.start(*m_stalker, objects, cursor, budget, mask);
+            batch.start(*m_stalker, objects, cursor, slot_budget, mask);
     }
 #endif
     u32 index = cursor;
+    u32 enemy_checks = 0;
     const bool skip_stalker_items = add_items && !!m_stalker;
-    for (u32 i = 0; i < budget; ++i)
+    for (u32 i = 0; i < slot_budget; ++i)
     {
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
         auto& plan = batch.candidates;
         if (plan.available(i, batch.ready, objects.size() == object_count))
         {
-            const u32 offset = plan.next < plan.offsets.size() ? plan.offsets[plan.next] : budget;
+            const u32 offset = plan.next < plan.offsets.size() ? plan.offsets[plan.next] : slot_budget;
             if (plan.verify)
             {
                 if (offset < i || CandidateList::advance(index, offset - i, object_count) !=
@@ -951,7 +971,7 @@ void CMemoryManager::update(const xr_vector<T>& objects, bool add_enemies, bool 
                 // Both the offset and cursor count skipped records, including
                 // the trailing gap after the last accepted observation.
                 index = CandidateList::advance(index, offset - i, object_count);
-                if (offset == budget)
+                if (offset == slot_budget)
                     break;
                 i = offset;
                 ++plan.next;
@@ -990,9 +1010,10 @@ void CMemoryManager::update(const xr_vector<T>& objects, bool add_enemies, bool 
 
         if (add_enemies)
         {
-            const CEntityAlive* entity_alive = smart_cast<const CEntityAlive*>(object.m_object);
+            const CEntityAlive* entity_alive = living_hostile_entity(*m_object, object.m_object);
             if (entity_alive)
             {
+                ++enemy_checks;
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
                 EnemyScope scope(batch, i, m_stalker, entity_alive, slot);
 #endif
@@ -1042,10 +1063,64 @@ advance_cursor:
 
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
     if (!batch.candidates.masks.empty() && !batch.candidates.invalid &&
-        index != (u64(cursor) + budget) % object_count)
+        index != (u64(cursor) + slot_budget) % object_count)
         Msg("! [memory_candidates] final cursor mismatch");
 #endif
     cursor = index;
+
+    // When a combat budget truncates a crowded memory list (friendlies, corpses, weapons),
+    // continue scanning the remaining slots for living hostile entities up to `slot_budget`
+    // enemy checks so surviving enemies are never starved behind friendlies/items.
+    if (add_enemies && slot_budget < object_count && enemy_checks < slot_budget)
+    {
+        for (u32 i = slot_budget; i < object_count && enemy_checks < slot_budget; ++i)
+        {
+            if (index >= objects.size())
+            {
+                if (objects.empty())
+                    break;
+                index %= u32(objects.size());
+            }
+            const T& object = objects[index];
+            if (object.m_enabled && (!m_stalker || object.m_squad_mask.test(mask)))
+            {
+                const CEntityAlive* entity_alive = living_hostile_entity(*m_object, object.m_object);
+                if (entity_alive)
+                {
+                    ++enemy_checks;
+                    auto call_add_enemy = [&]()
+                    {
+                        if (profile_enabled)
+                        {
+                            const u64 start_qpc = CPU::QPC();
+                            enemy().add(entity_alive);
+                            npc_cpp_profile::add(
+                                ENpcCppProfileStage::StalkerMemoryCollectEnemyAdd, CPU::QPC() - start_qpc);
+                        }
+                        else
+                        {
+                            enemy().add(entity_alive);
+                        }
+                    };
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+                    if (slot)
+                    {
+                        EnemyScope scope(batch, 0u, m_stalker, entity_alive, slot);
+                        call_add_enemy();
+                    }
+                    else
+#endif
+                    {
+                        call_add_enemy();
+                    }
+                }
+            }
+
+            ++index;
+            if (index == object_count)
+                index = 0;
+        }
+    }
     add_profile_counter(collect_stage, total_start_qpc);
 }
 

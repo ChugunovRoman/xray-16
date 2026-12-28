@@ -363,6 +363,7 @@ void CStalkerActionGetReadyToKill::execute()
             if (object().movement().path_completed() || object().Position().distance_to(point->position()) < 1.f)
             {
                 //			object().movement().set_body_state	(eBodyStateCrouch);
+                object().movement().set_movement_type(eMovementTypeStand);
                 object().brain().affect_cover(true);
             }
             else
@@ -565,11 +566,13 @@ void CStalkerActionTakeCover::execute()
         else
         {
             object().movement().set_nearest_accessible_position();
+            object().movement().set_movement_type(eMovementTypeStand);
             object().brain().affect_cover(true);
         }
 
         if (object().movement().path_completed()) // && (object().memory().enemy().selected()->Position().distance_to_sqr(object().Position()) >= 10.f))
         {
+            object().movement().set_movement_type(eMovementTypeStand);
             object().best_cover_can_try_advance();
             m_storage->set_property(eWorldPropertyInCover, true);
         }
@@ -721,27 +724,33 @@ void CStalkerActionLookOut::execute()
     const CCoverPoint* point = nullptr;
     {
         ZoneNamedN(___tracy_look_out_cm10, "combat_act/look_out/cover_close_r10", true);
-        object().m_ce_close->setup(position, 0.f, 170.f, 10.f);
+        object().m_ce_close->setup(position, 6.f, 170.f, 10.f);
         point = ai().cover_manager().best_cover(
             object().Position(), 10.f, *object().m_ce_close); //,CStalkerMovementRestrictor(m_object,true,false));
     }
     if (!point || (point->position().similar(object().Position()) && object().movement().path_completed()))
     {
         ZoneNamedN(___tracy_look_out_cm30, "combat_act/look_out/cover_close_r30", true);
-        object().m_ce_close->setup(position, 0.f, 170.f, 10.f);
+        object().m_ce_close->setup(position, 6.f, 170.f, 10.f);
         point = ai().cover_manager().best_cover(
             object().Position(), 30.f, *object().m_ce_close); //,CStalkerMovementRestrictor(m_object,true,false));
     }
 
     {
         ZoneNamedN(___tracy_look_out_move, "combat_act/look_out/movement_dest", true);
-        if (point)
+        const bool at_point = !point || object().movement().path_completed();
+        if (!at_point)
         {
             object().movement().set_level_dest_vertex(point->level_vertex_id());
             object().movement().set_desired_position(&point->position());
         }
         else
+        {
             object().movement().set_nearest_accessible_position();
+            object().movement().set_movement_type(eMovementTypeStand);
+            if (completed())
+                m_storage->set_property(eWorldPropertyLookedOut, true);
+        }
     }
 
     //	if (point && point->position().similar(object().Position(),.5f) && object().movement().path_completed()) {
@@ -930,7 +939,10 @@ void CStalkerActionDetourEnemy::execute()
             object().movement().set_nearest_accessible_position();
 
         if (object().movement().path_completed())
+        {
+            object().movement().set_movement_type(eMovementTypeStand);
             m_storage->set_property(eWorldPropertyEnemyDetoured, true);
+        }
     }
 
     //Alundaio: Prevent stalkers from staring at floor or ceiling for this action
@@ -966,7 +978,8 @@ void CStalkerActionPostCombatWait::initialize()
     if (object().movement().current_params().cover())
         return;
 
-    object().movement().set_movement_type(eMovementTypeRun); //Alundaio: Changed from walk to run. (eMovementTypeStand)
+    object().movement().set_movement_type(
+        object().movement().path_completed() ? eMovementTypeStand : eMovementTypeRun); //Alundaio: Changed from walk to run. (eMovementTypeStand)
     EObjectAction action = eObjectActionAimReady1;
     if (m_storage->property(eWorldPropertyKilledWounded))
         action = eObjectActionIdle;
@@ -994,7 +1007,12 @@ void CStalkerActionPostCombatWait::initialize()
         object().sight().setup(CSightAction(object().memory().enemy().last_enemy(), true, true));
 }
 
-void CStalkerActionPostCombatWait::execute() { inherited::execute(); }
+void CStalkerActionPostCombatWait::execute()
+{
+    inherited::execute();
+    if (!object().movement().current_params().cover() && object().movement().path_completed())
+        object().movement().set_movement_type(eMovementTypeStand);
+}
 void CStalkerActionPostCombatWait::finalize() { inherited::finalize(); }
 //////////////////////////////////////////////////////////////////////////
 // CStalkerActionHideFromGrenade
@@ -1081,7 +1099,10 @@ void CStalkerActionHideFromGrenade::execute()
     }
 
     if (object().movement().path_completed())
+    {
+        object().movement().set_movement_type(eMovementTypeStand);
         object().movement().set_body_state(eBodyStateCrouch);
+    }
 }
 
 void CStalkerActionHideFromGrenade::finalize() { inherited::finalize(); }
@@ -1118,10 +1139,20 @@ void CStalkerActionSuddenAttack::execute()
 
     inherited::execute();
 
-    //Alundaio: Removed check to allow stalkers to sneak up on enemy even if they are in a group.
-    //if (object().agent_manager().member().combat_members().size() > 1)
-    //    m_storage->set_property(eWorldPropertyUseSuddenness,false);
-    //Alundaio: END
+    if (object().agent_manager().member().combat_members().size() > 1)
+    {
+        m_storage->set_property(eWorldPropertyUseSuddenness, false);
+        return;
+    }
+
+    const u32 last_hit_time = object().memory().hit().last_hit_time();
+    const bool recent_hit = last_hit_time != 0 && Device.dwTimeGlobal >= last_hit_time &&
+        (Device.dwTimeGlobal - last_hit_time) <= 10000u;
+    if (recent_hit || object().memory().danger().selected() != nullptr)
+    {
+        m_storage->set_property(eWorldPropertyUseSuddenness, false);
+        return;
+    }
 
     const CEntityAlive* enemy = object().memory().enemy().selected();
     if (!enemy)
@@ -1160,6 +1191,22 @@ void CStalkerActionSuddenAttack::execute()
             object().sight().setup(CSightAction(SightManager::eSightTypePosition,
                                                 mem_object.m_object_params.m_position, true));
         //-Alundaio
+    }
+
+    // Armed stalkers with a loaded firearm should engage immediately once the enemy is visible,
+    // never silently walk/crouch-run to < 4m without firing.
+    if (visible_now)
+    {
+        CWeapon* const best_weapon = smart_cast<CWeapon*>(object().best_weapon());
+        const bool has_loaded_firearm =
+            best_weapon && best_weapon->GetAmmoMagSize() > 0 && best_weapon->GetAmmoElapsed() > 0;
+        if (has_loaded_firearm)
+        {
+            m_storage->set_property(eWorldPropertyUseSuddenness, false);
+            object().movement().set_movement_type(eMovementTypeStand);
+            fire();
+            return;
+        }
     }
 
     if (object().movement().accessible(mem_object.m_object_params.m_level_vertex_id))
@@ -1216,6 +1263,15 @@ void CStalkerActionSuddenAttack::execute()
                     fire();
                 }
             }
+        }
+    }
+    if (object().movement().path_completed())
+    {
+        object().movement().set_movement_type(eMovementTypeStand);
+        if (!visible_now)
+        {
+            m_storage->set_property(eWorldPropertyUseSuddenness, false);
+            return;
         }
     }
 
@@ -1412,7 +1468,8 @@ void CStalkerCombatActionThrowGrenade::execute()
     Fvector const enemy_direction = Fvector().sub(enemy_position, object().Position()).normalize_safe();
     Fvector const head_direction =
         Fvector().setHP(-object().movement().m_head.current.yaw, -object().movement().m_head.current.pitch);
-    float const cos_alpha = head_direction.dotproduct(enemy_direction);
+    float cos_alpha = head_direction.dotproduct(enemy_direction);
+    clamp(cos_alpha, -1.f, 1.f);
 
     if (_abs(acosf(cos_alpha)) >= PI_DIV_8)
         return;

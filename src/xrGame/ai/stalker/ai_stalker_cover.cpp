@@ -31,7 +31,7 @@
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #include <tracy/Tracy.hpp>
 
-extern const float MIN_SUITABLE_ENEMY_DISTANCE = 3.f;
+extern const float MIN_SUITABLE_ENEMY_DISTANCE = 5.f;
 
 // K7 (plans/optimization_mt/26-framemove-game-next.md, 1-C). The inertia of m_ce_best works (vanilla broke it):
 // best_cover_value uses its own evaluator (it no longer resets the pick of the last scan), the inertia radius is that
@@ -163,11 +163,13 @@ void CAI_Stalker::compute_enemy_distances(
     switch (StalkerSpace::convert_weapon_type(weapon_type))
     {
     case StalkerSpace::WeaponTypes::Pistol:
-        maximum_enemy_distance = 10.f;
+        minimum_enemy_distance = 6.f;
+        maximum_enemy_distance = 18.f;
         break;
 
     case StalkerSpace::WeaponTypes::Shotgun:
-        maximum_enemy_distance = 5.f;
+        minimum_enemy_distance = 5.f;
+        maximum_enemy_distance = 16.f;
         break;
 
     case StalkerSpace::WeaponTypes::SniperRifle:
@@ -175,7 +177,8 @@ void CAI_Stalker::compute_enemy_distances(
         break;
 
     default:
-        maximum_enemy_distance = 20.f;
+        minimum_enemy_distance = 8.f;
+        maximum_enemy_distance = 30.f;
         break;
     }
 
