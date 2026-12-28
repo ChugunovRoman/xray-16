@@ -12,8 +12,10 @@
 #include "ai_space.h"
 #include "moving_objects.h"
 #include "stalker_movement_manager_obstacles.h"
+#include "detail_path_manager.h"
 #include "ai/stalker/ai_stalker.h"
 #include "moving_object.h"
+#include <algorithm>
 
 const CAI_Stalker& static_obstacles_avoider::object() const { return (movement_manager().object()); }
 void static_obstacles_avoider::query(const Fvector& start_position, const Fvector& dest_position)
@@ -25,7 +27,17 @@ void static_obstacles_avoider::query(const Fvector& start_position, const Fvecto
 
 void static_obstacles_avoider::query()
 {
-    ai().get_moving_objects().query_action_static(object().get_moving_object());
+    // Match simulate_path_navigation_impl()'s 1.0 m/s step so running (3.0-3.6 m/s) or panic (7.0 m/s) does not
+    // inflate the static-obstacle query sphere to 1.5-3.5m (+ 2.0m additional_radius) and trigger synchronous
+    // rebuild_path() loops on roadside props the simulated path already cleared.
+    static constexpr float max_static_query_speed = 1.f;
+    const auto& detail_mgr = movement_manager().detail();
+    u32 travel_point = detail_mgr.path().empty() ? 0u : detail_mgr.curr_travel_point_index();
+    const float speed = std::clamp(movement_manager().prediction_speed(), 0.f, max_static_query_speed);
+    const Fvector dest_position =
+        movement_manager().predict_position(1.f, object().Position(), travel_point, speed);
+    ai().get_moving_objects().query_action_static(
+        object().get_moving_object(), object().get_moving_object()->position(), dest_position);
 
     m_current_iteration.swap(object().get_moving_object()->static_query());
 }

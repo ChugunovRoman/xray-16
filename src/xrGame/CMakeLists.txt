@@ -929,6 +929,7 @@ target_sources(xrGame PRIVATE
     movement_manager_patrol.cpp
     movement_manager_physic.cpp
     movement_manager_space.h
+    npc_surface_alignment.h
     moving_bones_snd_player.cpp
     moving_bones_snd_player.h
     moving_object.cpp

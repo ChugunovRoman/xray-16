@@ -223,7 +223,8 @@ u32 CPatrolPoint::level_vertex_id() const
     // the first remap of a session is logged unconditionally: it is the main diagnostic
     // for a level.ai / all.spawn mismatch after a mod update
     static std::atomic<bool> s_firstRemapLogged{false};
-    if (ps_ai_patrol_remap_log || !s_firstRemapLogged.exchange(true))
+    if ((m_level_vertex_id != u32(-1) || newVertexId != u32(-1)) &&
+        (ps_ai_patrol_remap_log || !s_firstRemapLogged.exchange(true)))
         Msg("~ [GW] patrol point remap: point[%s] position[%f][%f][%f] level_vertex_id[%u] -> [%u]", m_name.c_str(),
             VPUSH(m_position), m_level_vertex_id, newVertexId);
 
@@ -238,10 +239,16 @@ const GameGraph::_GRAPH_ID& CPatrolPoint::game_vertex_id() const
     // an id beyond the current game graph, which would read garbage memory on dereference
     if (!gameGraph.valid_vertex_id(m_game_vertex_id))
     {
-        static std::atomic<u32> s_invalidGameVertexIdLogs{0};
-        if (s_invalidGameVertexIdLogs.fetch_add(1) < 16)
-            Msg("! [GW] patrol point[%s] position[%f][%f][%f] has invalid game_vertex_id[%u] for the loaded game graph",
-                m_name.c_str(), VPUSH(m_position), u32(u16(m_game_vertex_id)));
+        const u32 lvid = level_vertex_id();
+        if (levelGraph.valid_vertex_id(lvid))
+            return game_vertex_id(&levelGraph, &gameGraph.cross_table(), &gameGraph);
+        if (m_level_vertex_id != u32(-1))
+        {
+            static std::atomic<u32> s_invalidGameVertexIdLogs{0};
+            if (s_invalidGameVertexIdLogs.fetch_add(1) < 16)
+                Msg("! [GW] patrol point[%s] position[%f][%f][%f] has invalid game_vertex_id[%u] for the loaded game graph",
+                    m_name.c_str(), VPUSH(m_position), u32(u16(m_game_vertex_id)));
+        }
         return m_game_vertex_id;
     }
     const CGameGraph::CGameVertex* vertex = gameGraph.vertex(m_game_vertex_id);

@@ -25,6 +25,7 @@ IC void CLevelPathManager::setup(const _Graph* _graph, _DataStorage* _data_stora
     inherited::setup(_graph, _data_storage, _path, _start_node_index, _goal_node_index, parameters);
     m_distance_xz = this->graph->header().cell_size();
     m_sqr_distance_xz = _sqr(this->graph->header().cell_size());
+    m_start_on_sheer_island = this->graph->is_sheer_island(_start_node_index);
     //		square_size_y			= _sqr((float)(graph->header().factor_y()/32767.0));
     //		size_y					= (float)(graph->header().factor_y()/32767.0);
 }
@@ -95,7 +96,8 @@ IC bool CLevelPathManager::is_accessible(const _index_type& vertex_id) const
 {
     VERIFY(this->graph);
     //	return					(graph->valid_vertex_id(vertex_id));
-    return (this->graph->is_accessible(vertex_id));
+    return (this->graph->is_accessible(vertex_id) &&
+        (m_start_on_sheer_island || !this->graph->is_sheer_island(vertex_id)));
 }
 
 TEMPLATE_SPECIALIZATION
@@ -105,6 +107,19 @@ IC void CLevelPathManager::begin(const _index_type& vertex_id, const_iterator& b
 }
 
 TEMPLATE_SPECIALIZATION
-IC const _index_type CLevelPathManager::get_value(const_iterator& i) const { return this->graph->value(best_node, i); }
+IC const _index_type CLevelPathManager::get_value(const_iterator& i) const
+{
+    const _index_type next_id = this->graph->value(best_node, i);
+    const _index_type cur_id = this->graph->vertex_id(best_node);
+    if (this->graph->is_sheer_link_blocked(cur_id, i))
+    {
+        if (!m_start_on_sheer_island || !this->graph->valid_vertex_id(next_id) ||
+            this->graph->vertex_plane_y(next_id) >= this->graph->vertex_plane_y(cur_id))
+        {
+            return _index_type(-1);
+        }
+    }
+    return next_id;
+}
 #undef TEMPLATE_SPECIALIZATION
 #undef CLevelPathManager

@@ -68,7 +68,7 @@ CScriptGameObject* actor::lua_game_object() const
 //Alundaio: END
 
 Fvector const& actor::get_position() const { return m_object.Position(); }
-bool actor::need_update() const { return !m_open_doors.empty() && !m_closed_doors.empty(); }
+bool actor::need_update() const { return !m_open_doors.empty() || !m_closed_doors.empty(); }
 class passed_doors_predicate
 {
 public:
@@ -147,34 +147,24 @@ bool actor::add_new_door(float const average_speed, door* const door, doors_type
         if (g_debug_doors)
             Msg("actor[%s] is waiting for the locked door[%s]", get_name(), door->get_name());
 #endif // #ifdef DEBUG
-        return false;
+        return true;
     }
 
     if (door->is_blocked(state))
     {
         doors_type::iterator const i = std::find(locked_doors.begin(), locked_doors.end(), door);
-        if (i == locked_doors.end())
+        if (i != locked_doors.end())
         {
-#ifdef DEBUG
-            if (g_debug_doors)
-                Msg("actor[%s] is waiting for the door[%s] blocked by %s", get_name(), door->get_name(),
-                    door->get_initiators_ids().c_str());
-#endif // #ifdef DEBUG
-            return false;
+            VERIFY(std::find(processed_doors.begin(), processed_doors.end(), door) == processed_doors.end());
+            locked_doors.erase(i);
+            door->change_state(this, state);
         }
-
-        VERIFY(std::find(processed_doors.begin(), processed_doors.end(), door) == processed_doors.end());
-        locked_doors.erase(i);
-        door->change_state(this, state);
-        if (door->is_blocked(state))
-        {
 #ifdef DEBUG
-            if (g_debug_doors)
-                Msg("actor[%s] is waiting for the door[%s] blocked by %s", get_name(), door->get_name(),
-                    door->get_initiators_ids().c_str());
+        if (g_debug_doors && door->is_blocked(state))
+            Msg("actor[%s] is skipping door[%s] blocked by %s", get_name(), door->get_name(),
+                door->get_initiators_ids().c_str());
 #endif // #ifdef DEBUG
-            return false;
-        }
+        return true;
     }
 
     if (std::find(processed_doors.begin(), processed_doors.end(), door) != processed_doors.end())
@@ -233,41 +223,16 @@ bool actor::update_doors(doors_type const& detected_doors, float const average_s
     doors_type::const_iterator e = detected_doors.end();
     for (; i != e; ++i)
     {
+        if ((*i)->is_locked(door_state_open))
+            continue;
+
         Fmatrix const& matrix = (*i)->get_matrix();
-        float const distance_to_open =
-            movement.is_going_through(matrix, (*i)->get_vector(door_state_open), check_distance);
         float const distance_to_closed =
             movement.is_going_through(matrix, (*i)->get_vector(door_state_closed), check_distance);
-        if (distance_to_open >= 0.f)
-        {
-            if (distance_to_closed >= 0.f)
-                if (distance_to_open < distance_to_closed)
-                {
-                    if (!add_new_door(
-                            average_speed, *i, m_open_doors, m_closed_doors, new_doors_to_open, door_state_open))
-                        return false;
-                }
-                else
-                {
-                    if (!add_new_door(
-                            average_speed, *i, m_closed_doors, m_open_doors, new_doors_to_close, door_state_closed))
-                        return false;
-                }
-            else
-            {
-                if (!add_new_door(
-                        average_speed, *i, m_closed_doors, m_open_doors, new_doors_to_close, door_state_closed))
-                    return false;
-            }
-
-            continue;
-        }
-
         if (distance_to_closed < 0.f)
             continue;
 
-        if (!add_new_door(average_speed, *i, m_open_doors, m_closed_doors, new_doors_to_open, door_state_open))
-            return false;
+        add_new_door(average_speed, *i, m_open_doors, m_closed_doors, new_doors_to_open, door_state_open);
     }
 
     process_doors(average_speed, m_open_doors, new_doors_to_open, door_state_open, door_state_closed);

@@ -9,6 +9,7 @@
 #include "GameObject.h"
 #include "doors_door.h"
 #include "doors_actor.h"
+#include "PhysicObject.h"
 
 using doors::actor;
 using doors::manager;
@@ -44,6 +45,9 @@ manager::~manager() { VERIFY2(m_doors.empty(), make_string("there are %d still r
 //
 door* manager::register_door(CPhysicObject& object)
 {
+    Fvector closed_vec, open_vec;
+    if (!object.get_door_vectors(closed_vec, open_vec))
+        return nullptr;
     door* const result = xr_new<door>(&object);
     // if ( !xr_strcmp(result->get_name(),"shkaf_work_01_door_0000") ) {
     //	Msg					( "registering door[\"shkaf_work_01_door_0000\"][%f][%f][%f]", VPUSH(result->position()) );

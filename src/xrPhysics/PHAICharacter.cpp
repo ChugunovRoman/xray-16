@@ -121,13 +121,16 @@ bool CPHAICharacter::TryPosition(Fvector pos, bool exact_state)
         }
     }
 
-    vel.mul(displace, rest / fixed_step / disp_mag);
-    SetVelocity(vel);
-    Enable();
-    ++step_single_calls;
-    ret = step_single(fixed_step);
-    if (!ret)
-        PERF_INC(ph_try_final_fail);
+    if (ret && rest > EPS_L)
+    {
+        vel.mul(displace, rest / fixed_step / disp_mag);
+        SetVelocity(vel);
+        Enable();
+        ++step_single_calls;
+        ret = step_single(fixed_step);
+        if (!ret)
+            PERF_INC(ph_try_final_fail);
+    }
     PERF_ADD(ph_try_position_steps, step_single_calls);
 
     dBodySetGravityMode(m_body, save_gm);
@@ -266,6 +269,7 @@ void CPHAICharacter::InitContact(dContact* c, bool& do_collide, u16 material_idx
         D2->ph_object->CastType() == tpCharacter)
     {
         b_on_object = true;
+        b_on_character = true;
         b_valide_wall_contact = false;
     }
 #ifdef DEBUG

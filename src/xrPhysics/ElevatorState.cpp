@@ -15,7 +15,7 @@ static const float getting_on_dist = 0.3f;
 static const float stop_climbing_dist = 0.1f;
 static const float out_dist = 1.5f;
 
-static const float look_angle_cosine = 0.9238795f; // 22.5
+static const float look_angle_cosine = 0.70710678f; // 45
 static const float lookup_angle_sine = 0.34202014f; // 20
 extern class CPHWorld* ph_world;
 CElevatorState::CElevatorState()
@@ -60,6 +60,8 @@ void CElevatorState::SetElevator(IClimableObject* climable)
     Fvector d;
     float dist = climable->DDToAxis(m_character, d);
     if (m_ladder == climable || dist > out_dist)
+        return;
+    if (m_ladder && ClimbingState() && m_ladder->InTouch(m_character))
         return;
     if (m_ladder && m_ladder->DDToAxis(m_character, d) < dist)
         return;
@@ -109,7 +111,7 @@ void CElevatorState::UpdateStNone()
         {
             SwitchState(clbClimbingUp);
         }
-        else
+        else if (ClimbDirection() < 0.f)
         {
             SwitchState(clbClimbingDown);
         }
@@ -140,7 +142,7 @@ void CElevatorState::UpdateStNearUp()
         // d.dotproduct(m_character->ControlAccel())<0.f&&
         // ClimbDirection()<0.f&&
         m_ladder->DDToPlain(m_character, d) > m_character->FootRadius() / 3.f &&
-        m_ladder->BeforeLadder(m_character, 0.1f))
+        m_ladder->BeforeLadder(m_character, 0.0f))
         SwitchState(clbClimbingDown);
     float dist = m_ladder->DDUpperP(m_character, d);
     if (dist - m_character->FootRadius() > out_dist)
@@ -150,9 +152,10 @@ void CElevatorState::UpdateStNearUp()
 void CElevatorState::UpdateStNearDown()
 {
     VERIFY(m_ladder && m_character);
-    Fvector d;
+    Fvector d, d_plain;
     float dist = m_ladder->DDLowerP(m_character, d);
-    if (m_ladder->InTouch(m_character) && dXZDotNormalized(d, m_character->CamDir()) > look_angle_cosine &&
+    m_ladder->DToPlain(m_character, d_plain);
+    if (m_ladder->InTouch(m_character) && dXZDotNormalized(d_plain, m_character->CamDir()) > look_angle_cosine &&
         d.dotproduct(m_character->ControlAccel()) > 0.f && ClimbDirection() > 0.f &&
         m_ladder->BeforeLadder(m_character))
         SwitchState(clbClimbingUp);

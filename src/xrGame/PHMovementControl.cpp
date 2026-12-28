@@ -931,6 +931,7 @@ void CPHMovementControl::PathDIrPoint(const xr_vector<DetailPathManager::STravel
         dir.normalize_safe();
         dir.add(corrected_path_dir);
         dir.normalize_safe();
+        return;
     }
     to_path_point.mul(1.f / mag);
     if (m_path_size - 1 == index) // on_path_edge
@@ -943,6 +944,14 @@ void CPHMovementControl::PathDIrPoint(const xr_vector<DetailPathManager::STravel
     {
         dir.set(corrected_path_dir);
         return; // mean dir
+    }
+
+    if (mag <= FootRadius())
+    {
+        to_path_point.mul(mag * precesition);
+        dir.add(corrected_path_dir, to_path_point);
+        dir.normalize_safe();
+        return;
     }
 
     Fvector tangent;
@@ -961,10 +970,7 @@ void CPHMovementControl::PathDIrPoint(const xr_vector<DetailPathManager::STravel
             tangent.invert();
     }
 
-    if (mag > FootRadius())
-        to_path_point.mul(precesition);
-    else
-        to_path_point.mul(mag * precesition);
+    to_path_point.mul(precesition);
     dir.add(tangent, to_path_point);
     dir.normalize_safe();
 }

@@ -7,7 +7,73 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #pragma once
+#include <algorithm>
+#include <cmath>
 #include "xrCore/_fbox2.h"
+
+namespace LevelGraph::detail
+{
+// Cycle + step-count guard for straight-line level-graph walkers.
+// Keeps choose_point()'s +EPS_L untouched (needed for exact 45-degree diagonal corner steps)
+// while breaking 2..32-vertex cycles (e.g. stacked-XZ twin sheets with asymmetric back-links)
+// on the first revisit and bounding any longer cycle or degenerate input with zero heap alloc.
+struct DirectionWalkGuard
+{
+    static constexpr u32 kRecentCapacity = 32u;
+
+    u32 recent[kRecentCapacity]{};
+    u32 recent_count{0u};
+    u32 recent_pos{0u};
+    u32 steps{0u};
+    u32 max_steps{0u};
+
+    DirectionWalkGuard(u32 start_vertex_id, float distance_xz, float cell_size, u32 vertex_count) noexcept
+    {
+        recent[0] = start_vertex_id;
+        recent_count = 1u;
+        recent_pos = 1u;
+        max_steps = compute_max_steps(distance_xz, cell_size, vertex_count);
+    }
+
+    static u32 compute_max_steps(float distance_xz, float cell_size, u32 vertex_count) noexcept
+    {
+        if (vertex_count == 0u || !std::isfinite(distance_xz) || distance_xz < 0.f)
+            return 0u;
+        const float safe_cell = (std::isfinite(cell_size) && cell_size > EPS_L) ? cell_size : EPS_L;
+        const double scaled = static_cast<double>(distance_xz) / static_cast<double>(safe_cell) * 4.0 + 64.0;
+        const double limit = static_cast<double>(vertex_count);
+        if (!(scaled > 0.0))
+            return 0u;
+        if (scaled >= limit)
+            return vertex_count;
+        const u32 computed = static_cast<u32>(scaled);
+        const u32 floored = computed < 64u ? 64u : computed;
+        return floored < vertex_count ? floored : vertex_count;
+    }
+
+    IC bool visited(u32 vertex_id) const noexcept
+    {
+        for (u32 i = 0u; i < recent_count; ++i)
+        {
+            if (recent[i] == vertex_id)
+                return true;
+        }
+        return false;
+    }
+
+    IC bool try_advance(u32 next_vertex_id) noexcept
+    {
+        if (steps >= max_steps)
+            return false;
+        ++steps;
+        recent[recent_pos] = next_vertex_id;
+        recent_pos = (recent_pos + 1u) & (kRecentCapacity - 1u);
+        if (recent_count < kRecentCapacity)
+            ++recent_count;
+        return true;
+    }
+};
+} // namespace LevelGraph::detail
 
 IC CLevelGraph::const_vertex_iterator CLevelGraph::begin() const { return (m_nodes->begin()); }
 IC CLevelGraph::const_vertex_iterator CLevelGraph::end() const { return (m_nodes->end()); }
@@ -291,6 +357,36 @@ IC bool CLevelGraph::is_accessible(const u32 vertex_id) const
     return (valid_vertex_id(vertex_id) && m_access_mask[vertex_id]);
 }
 
+IC bool CLevelGraph::is_sheer_link_blocked(u32 vertex_id, u32 link_index) const
+{
+    if (link_index >= 4 || m_sheer_blocked_links.empty() || vertex_id >= m_sheer_blocked_links.size())
+        return false;
+    return (m_sheer_blocked_links[vertex_id] & (1u << link_index)) != 0;
+}
+
+IC bool CLevelGraph::is_sheer_link_blocked_to(u32 from_vertex_id, u32 to_vertex_id) const
+{
+    if (m_sheer_blocked_links.empty() || from_vertex_id >= m_sheer_blocked_links.size())
+        return false;
+    const u8 mask = m_sheer_blocked_links[from_vertex_id];
+    if (!mask)
+        return false;
+    const CLevelVertex* v = vertex(from_vertex_id);
+    for (u32 i = 0; i < 4; ++i)
+    {
+        if ((mask & (1u << i)) && v->link(i) == to_vertex_id)
+            return true;
+    }
+    return false;
+}
+
+IC bool CLevelGraph::is_sheer_island(u32 vertex_id) const
+{
+    if (m_sheer_island_mask.empty() || vertex_id >= m_sheer_island_mask.size())
+        return false;
+    return m_sheer_island_mask[vertex_id] != 0;
+}
+
 IC void CLevelGraph::set_invalid_vertex(u32& vertex_id, CLevelVertex** vertex) const
 {
     vertex_id = u32(-1);
@@ -312,10 +408,10 @@ IC bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& s
     const Fvector2& finish_point, xr_vector<T>& tpaOutputPoints, const T& example, bool bAddFirstPoint,
     bool bClearPath) const
 {
-    if (!valid_vertex_position(v3d(finish_point)))
+    if (!valid_vertex_id(start_vertex_id) || !valid_vertex_position(v3d(finish_point)))
         return (false);
 
-    u32 cur_vertex_id = start_vertex_id, prev_vertex_id = start_vertex_id;
+    u32 cur_vertex_id = start_vertex_id;
     Fbox2 box;
     Fvector2 identity, start, dest, dir;
     T path_node = example;
@@ -324,6 +420,9 @@ IC bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& s
     start = start_point;
     dest = finish_point;
     dir.sub(dest, start);
+    const float fDistance = start.distance_to(dest);
+    if (!_valid(fDistance) || fDistance < 0.f)
+        return (false);
     u32 dest_xz = vertex_position(v3d(dest)).xz();
     Fvector2 temp;
     Fvector pos3d;
@@ -357,6 +456,8 @@ IC bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& s
         return (true);
     }
 
+    const bool start_on_island = is_sheer_island(start_vertex_id);
+    LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
     float cur_sqr = _sqr(temp.x - dest.x) + _sqr(temp.y - dest.y);
     for (;;)
     {
@@ -366,8 +467,13 @@ IC bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& s
         for (; I != E; ++I)
         {
             u32 next_vertex_id = value(cur_vertex_id, I);
-            if ((next_vertex_id == prev_vertex_id) || !valid_vertex_id(next_vertex_id))
+            if (!valid_vertex_id(next_vertex_id) || guard.visited(next_vertex_id))
                 continue;
+            if (is_sheer_link_blocked(cur_vertex_id, I))
+            {
+                if (!start_on_island || vertex_plane_y(next_vertex_id) >= vertex_plane_y(cur_vertex_id))
+                    continue;
+            }
             CLevelVertex* v = vertex(next_vertex_id);
             unpack_xz(v, temp.x, temp.y);
             box.min = box.max = temp;
@@ -459,8 +565,9 @@ IC bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& s
                     tpaOutputPoints.push_back(path_node);
                     return (true);
                 }
+                if (!guard.try_advance(next_vertex_id))
+                    return (false);
                 found = true;
-                prev_vertex_id = cur_vertex_id;
                 cur_vertex_id = next_vertex_id;
 #ifdef DEBUG
                 if (tpaOutputPoints.size() > 100000)
