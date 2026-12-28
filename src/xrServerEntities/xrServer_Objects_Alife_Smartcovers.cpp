@@ -74,7 +74,14 @@ CSE_SmartCover::~CSE_SmartCover()
 
 IServerEntityShape* CSE_SmartCover::shape() { return this; }
 bool CSE_SmartCover::used_ai_locations() const /* noexcept */ { return true; }
-bool CSE_SmartCover::can_save() const /* noexcept */ { return true; }
+bool CSE_SmartCover::can_save() const /* noexcept */
+{
+    // Temporary tactical covers spawned at runtime by gw_smart_cover.script are never reused
+    // across loads; omitting them from .scop keeps saves compatible with vanilla Global War.
+    if (s_name.c_str() && 0 == xr_strcmp(s_name.c_str(), "gw_tactical_smart_cover"))
+        return false;
+    return true;
+}
 bool CSE_SmartCover::can_switch_online() const /* noexcept */ { return true; }
 bool CSE_SmartCover::can_switch_offline() const /* noexcept */ { return false; }
 bool CSE_SmartCover::interactive() const /* noexcept */ { return false; }

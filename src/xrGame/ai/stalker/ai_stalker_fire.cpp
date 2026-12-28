@@ -5052,7 +5052,10 @@ void CAI_Stalker::wounded(bool value)
         return;
 
     if (value)
+    {
         notify_on_wounded_or_killed();
+        movement().abort_smart_cover();
+    }
 
     m_wounded = value;
 

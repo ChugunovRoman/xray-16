@@ -101,7 +101,7 @@ void description::load_loopholes(shared_str const& table_id)
     luabind::iterator it(loopholes), end;
     const size_t count = luabind_it_distance(it, end);
     m_loopholes.reserve(count);
-    while (it != end)
+    for (; it != end; ++it)
     {
         const luabind::object& table = *it;
         if (luabind::type(table) != LUA_TTABLE)
@@ -115,7 +115,6 @@ void description::load_loopholes(shared_str const& table_id)
             [=](smart_cover::loophole* const lh) { return loophole->id()._get() == lh->id()._get(); }));
 
         m_loopholes.push_back(loophole);
-        ++it;
     }
 
     VERIFY2(!m_loopholes.empty(), make_string("smart_cover [%s] doesn't have loopholes", m_table_id.c_str()));

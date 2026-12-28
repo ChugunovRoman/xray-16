@@ -35,9 +35,14 @@ private:
     float m_previous_time{ flt_max };
     bool m_first_time{ true };
     bool m_callback_called{};
+    bool m_mark_active{ false };
+    int m_mark_start_ammo{ 0 };
+    u16 m_mark_weapon_id{ u16(-1) };
+    u32 m_mark_start_time{ 0 };
 
 private:
     action_base* current_operator() const;
+    void reset_mark_tracking();
 
 public:
     animation_selector(CAI_Stalker* object);

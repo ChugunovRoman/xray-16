@@ -57,7 +57,7 @@ void smart_cover::action::add_animation(LPCSTR type, luabind::object const& tabl
     luabind::iterator it(table), end;
     const size_t count = luabind_it_distance(it, end);
     animations->reserve(count);
-    while (it != end)
+    for (; it != end; ++it)
     {
         const luabind::object& string = *it;
         if (luabind::type(string) != LUA_TSTRING)
@@ -70,7 +70,6 @@ void smart_cover::action::add_animation(LPCSTR type, luabind::object const& tabl
         VERIFY2(std::find(animations->begin(), animations->end(), animation) == animations->end(),
             make_string("duplicated_animation found: %s", animation.c_str()));
         animations->push_back(animation);
-        ++it;
     }
 
     m_animations.emplace(type, animations);
