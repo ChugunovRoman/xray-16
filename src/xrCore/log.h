@@ -43,6 +43,17 @@ LogCallback XRCORE_API SetLogCB(const LogCallback& cb);
 void XRCORE_API CreateLog(bool no_log = false);
 void CloseLog();
 void XRCORE_API FlushLog();
+void XRCORE_API ClearLog();
+void XRCORE_API LockLog();
+void XRCORE_API UnlockLog();
+
+struct LogScopeLock
+{
+    LogScopeLock() { LockLog(); }
+    ~LogScopeLock() { UnlockLog(); }
+    LogScopeLock(const LogScopeLock&) = delete;
+    LogScopeLock& operator=(const LogScopeLock&) = delete;
+};
 
 extern XRCORE_API xr_vector<xr_string> LogFile;
 extern XRCORE_API bool LogExecCB;

@@ -310,13 +310,24 @@ u32 CScriptGameObject::get_current_patrol_point_index()
 
 Fvector CScriptGameObject::bone_position(LPCSTR bone_name) const
 {
-    u16 bone_id;
-    if (xr_strlen(bone_name))
-        bone_id = smart_cast<IKinematics*>(object().Visual())->LL_BoneID(bone_name);
-    else
-        bone_id = smart_cast<IKinematics*>(object().Visual())->LL_GetBoneRoot();
-
     IKinematics* kinematics = smart_cast<IKinematics*>(object().Visual());
+    if (!kinematics)
+        return (object().Position());
+
+    u16 bone_id;
+    if (bone_name && xr_strlen(bone_name))
+        bone_id = kinematics->LL_BoneID(bone_name);
+    else
+        bone_id = kinematics->LL_GetBoneRoot();
+
+    const u32 bone_count = kinematics->LL_BoneCount();
+    if (bone_id == BI_NONE || static_cast<u32>(bone_id) >= bone_count)
+    {
+        bone_id = kinematics->LL_GetBoneRoot();
+        if (bone_id == BI_NONE || static_cast<u32>(bone_id) >= bone_count)
+            return (object().Position());
+    }
+
     // Early kick of the bones prepass (Level.cpp): Lua of the UI / the actor binder may run
     // while a worker computes this model - read the matrix under its bone lock then (waits for that model only; declined
     // in a blend callback, as before). Otherwise unchanged.

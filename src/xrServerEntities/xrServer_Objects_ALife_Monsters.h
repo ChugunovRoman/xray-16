@@ -762,6 +762,7 @@ public:
     virtual CSE_ALifeDynamicObject* tpfGetBestDetector();
     virtual void update();
     virtual void update_position();
+    void sync_members_position();
     virtual bool need_update(CSE_ALifeDynamicObject* object);
     void register_member(ALife::_OBJECT_ID member_id);
     void unregister_member(ALife::_OBJECT_ID member_id);

@@ -127,6 +127,12 @@ void CDamageManager::HitScale(const int element, float& hit_scale, float& wound_
 
     IKinematics* V = smart_cast<IKinematics*>(m_object->Visual());
     VERIFY(V);
+    if (!V || element < 0 || static_cast<u32>(element) >= V->LL_BoneCount())
+    {
+        hit_scale = 1.f * m_default_hit_factor;
+        wound_scale = 1.f * m_default_wound_factor;
+        return;
+    }
     // get hit scale
     float scale = 0.f;
 

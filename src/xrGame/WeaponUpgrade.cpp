@@ -55,6 +55,8 @@ bool CWeapon::install_upgrade_ammo_class(LPCSTR section, bool test)
             m_ammoTypes.push_back(ammoItem);
         }
         m_ammoType = 0;
+        m_DefaultCartridge.m_LocalAmmoType = u8(-1);
+        m_DefaultCartridge.m_ammoSect = nullptr;
     }
     result |= result2;
 

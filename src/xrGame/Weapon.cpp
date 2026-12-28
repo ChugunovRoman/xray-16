@@ -845,8 +845,12 @@ void CWeapon::Load(LPCSTR section)
     m_eSilencerStatus = (ALife::EWeaponAddonStatus)pSettings->r_s32(section, "silencer_status");
     m_eGrenadeLauncherStatus = (ALife::EWeaponAddonStatus)pSettings->r_s32(section, "grenade_launcher_status");
 
-    if (!bUseAttachmentSystem && pSettings->line_exist(section, "scopes") && xr_strcmp(pSettings->r_string(section, "scopes"), "") != 0 && xr_strcmp(pSettings->r_string(section, "scopes"), "none") != 0)
-        m_eScopeStatus = ALife::EWeaponAddonStatus::eAddonAttachable;
+    if (!bUseAttachmentSystem && pSettings->line_exist(section, "scopes"))
+    {
+        pcstr scopes = pSettings->r_string(section, "scopes");
+        if (scopes && xr_strcmp(scopes, "") != 0 && xr_strcmp(scopes, "none") != 0)
+            m_eScopeStatus = ALife::EWeaponAddonStatus::eAddonAttachable;
+    }
 
     m_zoom_params.m_bZoomEnabled = !!pSettings->r_bool(section, "zoom_enabled");
     m_zoom_params.m_bZoomSecondEnabled = READ_IF_EXISTS(pSettings, r_bool, section, "use_alt_aim_hud", false);
@@ -1058,23 +1062,27 @@ bool CWeapon::bLoadAltScopesParams(LPCSTR section)
     if (!pSettings->line_exist(section, "scopes"))
         return false;
 
-    if (!xr_strcmp(pSettings->r_string(section, "scopes"), "none"))
+    pcstr scopes = pSettings->r_string(section, "scopes");
+    if (!scopes || !xr_strcmp(scopes, "none"))
         return false;
 
     if (m_eScopeStatus == ALife::eAddonAttachable && m_scopes.size() == 0)
     {
-        LPCSTR str = pSettings->r_string(section, "scopes");
-        for (int i = 0, count = _GetItemCount(str); i < count; ++i)
+        for (int i = 0, count = _GetItemCount(scopes); i < count; ++i)
         {
             string128 scope_section;
-            _GetItem(str, i, scope_section);
+            _GetItem(scopes, i, scope_section);
             m_scopes.push_back(scope_section);
-            if (pSettings->line_exist(section, "scope_name") && xr_strcmp(pSettings->r_string(section, "scope_name"), scope_section) == 0)
+            if (pSettings->line_exist(section, "scope_name"))
             {
-                m_cur_scope = u8(i);
-                m_flagsAddOnState |= CSE_ALifeItemWeapon::eWeaponAddonScope;
-                b_forceIconUpdate = true;
-                UpdateAddonsOffset();
+                pcstr cfg_scope_name = pSettings->r_string(section, "scope_name");
+                if (cfg_scope_name && xr_strcmp(cfg_scope_name, scope_section) == 0)
+                {
+                    m_cur_scope = u8(i);
+                    m_flagsAddOnState |= CSE_ALifeItemWeapon::eWeaponAddonScope;
+                    b_forceIconUpdate = true;
+                    UpdateAddonsOffset();
+                }
             }
         }
     }
@@ -1133,16 +1141,22 @@ void CWeapon::LoadCurrentScopeParams(LPCSTR section)
     if(bUseAttachmentSystem)
     {
         auto addon = GetAddonMainScope();
-        if (addon.second && xr_strcmp(addon.second->addon_type.c_str(), "silencer") != 0 && xr_strcmp(addon.second->addon_type.c_str(), "attachment") != 0)
+        if (addon.second && addon.second->addon_type.size() &&
+            xr_strcmp(addon.second->addon_type.c_str(), "silencer") != 0 &&
+            xr_strcmp(addon.second->addon_type.c_str(), "attachment") != 0)
             scope_name = addon.second->addon_item_name;
     }
     else if (IsScopeAttached())
         scope_name = GetScopeName();
 
-    if (pSettings->line_exist(scope_name, "scope_texture") && xr_strcmp(pSettings->r_string(scope_name.c_str(), "scope_texture"), "none") != 0)
+    if (pSettings->line_exist(scope_name, "scope_texture"))
     {
-        scope_tex_name = pSettings->r_string(scope_name.c_str(), "scope_texture");
-        bScopeIsHasTexture = true;
+        pcstr cfg_scope_tex = pSettings->r_string(scope_name.c_str(), "scope_texture");
+        if (cfg_scope_tex && xr_strcmp(cfg_scope_tex, "none") != 0)
+        {
+            scope_tex_name = cfg_scope_tex;
+            bScopeIsHasTexture = true;
+        }
     }
 
     if(bUseAttachmentSystem)
@@ -1280,12 +1294,21 @@ bool CWeapon::net_Spawn(CSE_Abstract* DC)
         SpawnDefaultAddons();
     }
 
-    m_DefaultCartridge.Load(m_ammoTypes[m_ammoType].c_str(), m_ammoType);
-    if (iAmmoElapsed)
+    if (!m_ammoTypes.empty())
     {
-        m_fCurrentCartirdgeDisp = m_DefaultCartridge.param_s.kDisp;
-        for (int i = 0; i < iAmmoElapsed; ++i)
-            m_magazine.push_back(m_DefaultCartridge);
+        if (m_ammoType >= m_ammoTypes.size())
+            m_ammoType = 0;
+        m_DefaultCartridge.Load(m_ammoTypes[m_ammoType].c_str(), m_ammoType);
+        if (iAmmoElapsed)
+        {
+            m_fCurrentCartirdgeDisp = m_DefaultCartridge.param_s.kDisp;
+            for (int i = 0; i < iAmmoElapsed; ++i)
+                m_magazine.push_back(m_DefaultCartridge);
+        }
+    }
+    else
+    {
+        iAmmoElapsed = 0;
     }
 
     UpdateAltScope();
@@ -1890,6 +1913,21 @@ bool CWeapon::NpcSoundsQuiet()
     if (!m_sounds_quiet_any || m_sounds_quiet_serial != m_sounds.m_play_serial)
         RefreshSoundsQuiet();
     return m_sounds_quiet_any;
+}
+
+bool CWeapon::AlwaysTheCrow()
+{
+    if (inherited::AlwaysTheCrow())
+        return true;
+    if (!H_Parent())
+        return false;
+
+    const u32 state = GetState();
+    return state == eFire || state == eFire2 || state == eReload ||
+        state == eShowing || state == eHiding ||
+        state == eMisfire || state == eUnMisfire || state == eMagEmpty || state == eSwitch ||
+        GetNextState() != state || bWorking || fShotTimeCounter > 0.f ||
+        m_bStopAtEndAnimIsRunning;
 }
 
 void CWeapon::UpdateCL()
@@ -3540,6 +3578,8 @@ void CWeapon::SwitchState(u32 S)
 #endif // #ifndef MASTER_GOLD
 
     SetNextState(S);
+    if (AlwaysTheCrow())
+        MakeMeCrow();
     if (CHudItem::object().Local() && !CHudItem::object().getDestroy() && m_pInventory && OnServer())
     {
         // !!! Just single entry for given state !!!
@@ -3587,8 +3627,12 @@ void CWeapon::reload(LPCSTR section)
     m_eSilencerStatus = (ALife::EWeaponAddonStatus)pSettings->r_s32(section, "silencer_status");
     m_eGrenadeLauncherStatus = (ALife::EWeaponAddonStatus)pSettings->r_s32(section, "grenade_launcher_status");
 
-    if (pSettings->line_exist(section, "scopes") && xr_strcmp(pSettings->r_string(section, "scopes"), "") != 0 && xr_strcmp(pSettings->r_string(section, "scopes"), "none") != 0)
-        m_eScopeStatus = ALife::EWeaponAddonStatus::eAddonAttachable;
+    if (pSettings->line_exist(section, "scopes"))
+    {
+        pcstr scopes = pSettings->r_string(section, "scopes");
+        if (scopes && xr_strcmp(scopes, "") != 0 && xr_strcmp(scopes, "none") != 0)
+            m_eScopeStatus = ALife::EWeaponAddonStatus::eAddonAttachable;
+    }
 
     if (!bUseAttachmentSystem)
         m_zoom_params.m_bZoomSecondEnabled = READ_IF_EXISTS(pSettings, r_bool, section, "use_alt_aim_hud", false);
@@ -4530,6 +4574,13 @@ void CWeapon::SetAmmoElapsed(int ammo_count)
     {
         if (uAmmo > m_magazine.size())
         {
+            if (m_ammoTypes.empty())
+            {
+                iAmmoElapsed = (int)m_magazine.size();
+                return;
+            }
+            if (m_ammoType >= m_ammoTypes.size())
+                m_ammoType = 0;
             CCartridge l_cartridge;
             l_cartridge.Load(m_ammoTypes[m_ammoType].c_str(), m_ammoType);
             while (uAmmo > m_magazine.size())
@@ -4695,6 +4746,8 @@ void CWeapon::OnStateSwitch(u32 S, u32 oldState)
 {
     inherited::OnStateSwitch(S, oldState);
     m_BriefInfo_CalcFrame = 0;
+    if (AlwaysTheCrow())
+        MakeMeCrow();
 
     if (S == eReload)
     {

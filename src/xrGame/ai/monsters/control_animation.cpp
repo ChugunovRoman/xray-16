@@ -105,8 +105,22 @@ void CControlAnimation::play()
 void CControlAnimation::play_part(SAnimationPart& part, PlayCallback callback)
 {
     VERIFY(part.get_motion().valid());
+    if (!part.get_motion().valid() || !m_skeleton_animated)
+    {
+        part.actual = true;
+        part.blend = nullptr;
+        return;
+    }
 
-    u16 bone_or_part = m_skeleton_animated->LL_GetMotionDef(part.get_motion())->bone_or_part;
+    CMotionDef* motion_def = m_skeleton_animated->LL_GetMotionDef(part.get_motion());
+    if (!motion_def)
+    {
+        part.actual = true;
+        part.blend = nullptr;
+        return;
+    }
+
+    u16 bone_or_part = motion_def->bone_or_part;
     if (bone_or_part == u16(-1))
         bone_or_part = m_skeleton_animated->LL_PartID("default");
 
@@ -285,11 +299,17 @@ void CControlAnimation::unfreeze()
 // get motion time, when just MotionID available
 float CControlAnimation::motion_time(MotionID motion_id, IRenderVisual* visual)
 {
+    if (!motion_id.valid() || !visual)
+        return 0.f;
     IKinematicsAnimated* skeleton_animated = smart_cast<IKinematicsAnimated*>(visual);
     VERIFY(skeleton_animated);
+    if (!skeleton_animated)
+        return 0.f;
     CMotionDef* motion_def = skeleton_animated->LL_GetMotionDef(motion_id);
     VERIFY(motion_def);
     CMotion* motion = skeleton_animated->LL_GetRootMotion(motion_id);
     VERIFY(motion);
+    if (!motion_def || !motion || fis_zero(motion_def->Speed()))
+        return 0.f;
     return (motion->GetLength() / motion_def->Speed());
 }

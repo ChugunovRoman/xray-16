@@ -214,10 +214,15 @@ u8 CWeaponShotgun::AddCartridge(u8 cnt)
     if (!HaveCartridgeInInventory(1))
         return 0;
 
+    if (m_ammoTypes.empty())
+        return 0;
+    if (m_ammoType >= m_ammoTypes.size())
+        m_ammoType = 0;
+
     m_pCurrentAmmo = smart_cast<CWeaponAmmo*>(m_pInventory->GetAny(m_ammoTypes[m_ammoType].c_str()));
     VERIFY((u32)iAmmoElapsed == m_magazine.size());
 
-    if (m_DefaultCartridge.m_LocalAmmoType != m_ammoType)
+    if (m_DefaultCartridge.m_LocalAmmoType != m_ammoType || !m_DefaultCartridge.m_ammoSect.size())
         m_DefaultCartridge.Load(m_ammoTypes[m_ammoType].c_str(), m_ammoType);
 
     CCartridge l_cartridge = m_DefaultCartridge;

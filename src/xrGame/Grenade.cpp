@@ -296,6 +296,21 @@ void CGrenade::UpdateCL()
 
     if (!IsGameTypeSingle())
         make_Interpolation();
+
+    if (!H_Parent() && getVisible() && m_pPhysicsShell && m_dwDestroyTime != 0xffffffff &&
+        m_dwDestroyTime <= Level().timeServer())
+    {
+        m_dwDestroyTime = 0xffffffff;
+        VERIFY(!m_pInventory);
+        if (!m_explosion_flags.test(flExplodEventSent) && !m_explosion_flags.test(flExploding))
+            Destroy();
+        return;
+    }
+}
+
+bool CGrenade::shedule_Urgent() const
+{
+    return !H_Parent() && m_dwDestroyTime != 0xffffffff;
 }
 
 // 28-plan.md S5 (-ucl_workers 1): the worker half of the UpdateCL dispatcher for a grenade held by an NPC (the item

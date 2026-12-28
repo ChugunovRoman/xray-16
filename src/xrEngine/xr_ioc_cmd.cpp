@@ -19,6 +19,12 @@
 #include "xr_object_list.h"
 #include "GameFont.h"
 
+#if !defined(XR_PLATFORM_WINDOWS)
+#include <cerrno>
+#include <cstdio>
+#include <unistd.h>
+#endif
+
 xr_vector<xr_token> VidQualityToken;
 
 extern xr_vector<xr_token> vid_monitor_token;
@@ -190,6 +196,24 @@ public:
 };
 
 //-----------------------------------------------------------------------
+// Strip an existing extension only if its dot follows the last path separator,
+// so parent directories containing '.' (e.g. /Users/first.last/...) stay intact.
+static void replace_ltx_extension(string_path& path)
+{
+    const char* last_sep = nullptr;
+    for (const char* p = path; *p; ++p)
+    {
+        if (*p == '/' || *p == '\\')
+            last_sep = p;
+    }
+    if (char* ext = strext(path))
+    {
+        if (!last_sep || ext > last_sep)
+            *ext = 0;
+    }
+    xr_strcat(path, ".ltx");
+}
+
 class CCC_SaveCFG : public IConsole_Command
 {
 public:
@@ -199,14 +223,17 @@ public:
         string_path cfg_full_name;
         xr_strcpy(cfg_full_name, (xr_strlen(args) > 0) ? args : Console->ConfigFile);
 
-        bool b_abs_name = xr_strlen(cfg_full_name) > 2 && cfg_full_name[1] == ':';
+        bool b_abs_name =
+#if defined(XR_PLATFORM_WINDOWS)
+            xr_strlen(cfg_full_name) > 2 && cfg_full_name[1] == ':';
+#else
+            cfg_full_name[0] == '/';
+#endif
 
         if (!b_abs_name)
             FS.update_path(cfg_full_name, "$app_data_root$", cfg_full_name);
 
-        if (strext(cfg_full_name))
-            *strext(cfg_full_name) = 0;
-        xr_strcat(cfg_full_name, ".ltx");
+        replace_ltx_extension(cfg_full_name);
 
         bool b_allow = true;
 #if defined(XR_PLATFORM_WINDOWS)
@@ -215,12 +242,43 @@ public:
 #endif
         if (b_allow)
         {
-            IWriter* F = FS.w_open(cfg_full_name);
+            if (xr_strlen(cfg_full_name) + 4 >= sizeof(cfg_full_name))
+            {
+                Msg("! Cannot store config file [%s]: path too long for temp file", cfg_full_name);
+                return;
+            }
+            string_path tmp_name;
+            strconcat(sizeof(tmp_name), tmp_name, cfg_full_name, ".tmp");
+
+            IWriter* F = FS.w_open(tmp_name);
+            if (!F)
+            {
+                Msg("! Cannot store config file [%s] (failed to open temp file [%s])", cfg_full_name, tmp_name);
+                return;
+            }
             for (const auto [name, command] : Console->Commands)
                 command->Save(F);
             Console->SavePendingConfigCommandValues(F);
             FS.w_close(F);
-            Msg("Config-file [%s] saved successfully", cfg_full_name);
+
+            bool replaced = false;
+#if defined(XR_PLATFORM_WINDOWS)
+            replaced = MoveFileExA(tmp_name, cfg_full_name, MOVEFILE_REPLACE_EXISTING) != 0;
+            if (!replaced)
+            {
+                Msg("! Cannot replace config file [%s] from [%s] (err=%lu)", cfg_full_name, tmp_name, GetLastError());
+                DeleteFileA(tmp_name);
+            }
+#else
+            replaced = (::rename(tmp_name, cfg_full_name) == 0);
+            if (!replaced)
+            {
+                Msg("! Cannot replace config file [%s] from [%s] (errno=%d)", cfg_full_name, tmp_name, errno);
+                ::unlink(tmp_name);
+            }
+#endif
+            if (replaced)
+                Msg("Config-file [%s] saved successfully", cfg_full_name);
         }
         else
             Msg("! Cannot store config file [%s]", cfg_full_name);
@@ -234,9 +292,7 @@ void CCC_LoadCFG::Execute(pcstr args)
     string_path cfg_name;
 
     xr_strcpy(cfg_name, args);
-    if (strext(cfg_name))
-        *strext(cfg_name) = 0;
-    xr_strcat(cfg_name, ".ltx");
+    replace_ltx_extension(cfg_name);
 
     string_path cfg_full_name;
 
@@ -856,6 +912,9 @@ ENGINE_API shared_str current_player_hud_sect{};
 extern int ps_fps_limit;
 extern int ps_fps_limit_in_menu;
 extern ENGINE_API int ps_online_npc_interval;
+#ifndef MASTER_GOLD
+extern int g_dump_level_textures;
+#endif
 
 void CCC_Register()
 {
@@ -926,6 +985,7 @@ void CCC_Register()
     CMD3(CCC_Mask, "rs_render_dynamics", &psDeviceFlags, rsDrawDynamic);
     CMD3(CCC_Mask, "rs_render_particles", &psDeviceFlags, rsDrawParticles);
     CMD3(CCC_Mask, "rs_wireframe", &psDeviceFlags, rsWireframe);
+    CMD4(CCC_IntegerNotSavedE, "rs_dump_level_textures", &g_dump_level_textures, 0, 1);
 #endif
 
     // Render device states

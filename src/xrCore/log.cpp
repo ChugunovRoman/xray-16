@@ -28,10 +28,13 @@ constexpr pcstr kSessionMarkerTail = " ==========";
 
 constexpr u32 kDefaultLogHistory = 5;
 constexpr u32 kMaxLogHistory = 50;
-
-// History is bounded by the number of runs only. There is deliberately no byte limit: a size cap
-// makes the feature unreliable exactly when it matters, because a long session or a chatty build
-// produces the biggest and most interesting logs.
+// Cap carried-over history to 8 MiB (newest tail) so startup never allocates, reads, or rewrites
+// huge legacy/verbose logs (e.g. 100+ MB on a drive with limited free space).
+constexpr size_t kMaxLogHistoryBytes = 8 * 1024 * 1024;
+// Bound in-memory LogFile (used only for the in-game console; disk logging writes directly to
+// LogWriter). Trim in batches so AddOne() stays amortized O(1) while keeping console RAM < ~1 MB.
+constexpr size_t kLogFileMaxLines = 8192;
+constexpr size_t kLogFileTrimTarget = 4096;
 
 void FormatLogTimestamp(pstr buffer, size_t bufferSize)
 {
@@ -129,15 +132,13 @@ void ReadPreviousSessions(pcstr path, u32 keep, LogHistory& out)
         return;
     }
 
-    // 64-bit offsets: with no size cap the file can outgrow what ftell reports.
+    // 64-bit offsets: seek directly to the capped tail when the previous log exceeds kMaxLogHistoryBytes.
 #if defined(XR_PLATFORM_WINDOWS)
     _fseeki64(file, 0, SEEK_END);
     const s64 size = _ftelli64(file);
-    _fseeki64(file, 0, SEEK_SET);
 #else
     fseeko(file, 0, SEEK_END);
     const s64 size = static_cast<s64>(ftello(file));
-    fseeko(file, 0, SEEK_SET);
 #endif
 
     if (size <= 0)
@@ -148,18 +149,25 @@ void ReadPreviousSessions(pcstr path, u32 keep, LogHistory& out)
         return; // an empty previous log is normal and needs no message
     }
 
-    // Not a policy limit, just the addressable range: on a 32-bit build size_t cannot hold this.
-    if (static_cast<u64>(size) > static_cast<u64>(type_max<size_t>))
+    const bool capped = size > static_cast<s64>(kMaxLogHistoryBytes);
+    const size_t byteCount = capped ? kMaxLogHistoryBytes : static_cast<size_t>(size);
+    const s64 readOffset = capped ? (size - static_cast<s64>(byteCount)) : 0;
+
+#if defined(XR_PLATFORM_WINDOWS)
+    const int seekRes = _fseeki64(file, readOffset, SEEK_SET);
+#else
+    const int seekRes = fseeko(file, static_cast<off_t>(readOffset), SEEK_SET);
+#endif
+    if (seekRes != 0)
     {
         std::fclose(file);
-        Msg("~ [log] history: previous log is %lld bytes, too large to load on this build", size);
+        Msg("~ [log] history: cannot seek previous log [%s]", openPath);
         return;
     }
 
     // Deliberately not xr_string: the engine allocator returns null instead of throwing, and
     // std::basic_string does not check that, so a failed allocation would be a null write inside
     // CreateLog. A raw nothrow block is checked here and costs exactly one allocation.
-    const size_t byteCount = static_cast<size_t>(size);
     void* block = Memory.mem_alloc(byteCount, std::nothrow);
     if (!block)
     {
@@ -181,11 +189,13 @@ void ReadPreviousSessions(pcstr path, u32 keep, LogHistory& out)
     const size_t markerLength = xr_strlen(kSessionStartMarker);
 
     // Offset of the oldest session to keep. Scanning backwards stops as soon as enough are found,
-    // so a long history is not walked in full.
+    // so a long history is not walked in full. When reading a capped tail (readOffset > 0), skip
+    // index 0 because we do not know whether the preceding byte in the file was '\n'.
+    const size_t minScanIdx = capped ? 1 : 0;
     size_t offset = 0;
     bool found = false;
     u32 seen = 0;
-    for (size_t i = read; i-- > 0;)
+    for (size_t i = read; i-- > minScanIdx;)
     {
         if (!IsSessionStartAt(data, read, i, markerLength))
             continue;
@@ -196,13 +206,37 @@ void ReadPreviousSessions(pcstr path, u32 keep, LogHistory& out)
             break;
     }
 
+    if (!found && capped)
+    {
+        // Even the single newest session exceeded kMaxLogHistoryBytes: align the kept tail to the
+        // first complete line boundary so we never start mid-line.
+        const void* nl = std::memchr(data, '\n', read);
+        if (!nl)
+        {
+            Memory.mem_free(block);
+            Msg("~ [log] history: previous log (%lld bytes) exceeds %zu-byte cap with no newline in tail; dropping",
+                static_cast<long long>(size), kMaxLogHistoryBytes);
+            return;
+        }
+        offset = static_cast<size_t>(static_cast<pcstr>(nl) - data) + 1;
+        if (offset >= read)
+        {
+            Memory.mem_free(block);
+            return;
+        }
+    }
+
     out.block = block;
     out.text = data + offset;
     out.size = read - offset;
     out.needsHeader = !found;
 
     if (found)
-        Msg("~ [log] history: carrying over %u previous session(s), %zu bytes", seen, out.size);
+        Msg("~ [log] history: carrying over %u previous session(s), %zu bytes%s", seen, out.size,
+            capped ? " (capped to 8 MiB tail)" : "");
+    else if (capped)
+        Msg("~ [log] history: previous log (%lld bytes) exceeds %zu-byte cap, carrying over newest %zu bytes",
+            static_cast<long long>(size), kMaxLogHistoryBytes, out.size);
     else
         Msg("~ [log] history: previous log has no session markers, carrying it over as one session, %zu bytes",
             out.size);
@@ -223,6 +257,9 @@ LogCallback LogCB = nullptr;
 
 bool ForceFlushLog = false;
 IWriter* LogWriter = nullptr;
+// Set once CreateLog() finishes handing initial buffered lines over to LogWriter (or in -nolog mode).
+// Protected by logCS; before this point LogFile holds pre-CreateLog lines waiting to be flushed to disk.
+static bool LogCreated = false;
 // 50z1: -log_time - every line of the log file starts with the seconds since the process started ("[+12.345] ").
 // Only the file: the console and the log callbacks get the lines as they are. Set under logCS with LogWriter.
 static bool LogTimePrefix = false;
@@ -240,6 +277,15 @@ void FlushLog()
         LogWriter->flush();
 }
 
+void ClearLog()
+{
+    ScopeLock scope{ &logCS };
+    LogFile.clear();
+}
+
+void LockLog() { logCS.Enter(); }
+void UnlockLog() { logCS.Leave(); }
+
 void AddOne(pcstr split)
 {
     // P19b (plans/optimization_mt/14-spike-instrumentation.md): every log line - log/lines, log/add (with the logCS wait)
@@ -252,17 +298,31 @@ void AddOne(pcstr split)
     PERF_SCOPE_BY_THREAD(log_add_main, log_add_game, log_add_worker);
     PERF_INC(log_lines);
 #if defined(XR_PLATFORM_WINDOWS) && XR_PERF_METRICS
-    xray::perf::SetGauge(xray::perf::Metric::log_debugger, IsDebuggerPresent() ? 1 : 0);
+    if (xray::perf::g_perf_metrics_active)
+        xray::perf::SetGauge(xray::perf::Metric::log_debugger, IsDebuggerPresent() ? 1 : 0);
 #endif
     ScopeLock scope{ &logCS };
 
     {
         ZoneNamedN(log_ods_zone, "Log::OutputDebugString", tracy_zones);
+#if defined(XR_PLATFORM_WINDOWS)
+        if (IsDebuggerPresent())
+        {
+            OutputDebugString(split);
+            OutputDebugString("\n");
+        }
+#else
         OutputDebugString(split);
         OutputDebugString("\n");
+#endif
     }
 
     LogFile.push_back(split);
+    if (LogCreated && LogFile.size() > kLogFileMaxLines)
+    {
+        const size_t drop = LogFile.size() - kLogFileTrimTarget;
+        LogFile.erase(LogFile.begin(), LogFile.begin() + drop);
+    }
 
     // exec CallBack
     if (LogExecCB && LogCB)
@@ -461,7 +521,11 @@ void CreateLog(bool nl)
         FS.update_path(log_file_name, "$logs$", log_file_name);
 
     if (no_log)
+    {
+        ScopeLock scope{ &logCS };
+        LogCreated = true;
         return;
+    }
 
     // With -unique_logs every run already has its own file, so there is nothing to carry over.
     LogHistory history;
@@ -504,6 +568,17 @@ void CreateLog(bool nl)
 
         LogTimePrefix = nullptr != strstr(Core.Params, "-log_time"); // the lines above (before the log) have no time
         LogWriter = w;
+        LogCreated = true;
+        if (LogFile.size() > kLogFileMaxLines)
+        {
+            const size_t drop = LogFile.size() - kLogFileTrimTarget;
+            LogFile.erase(LogFile.begin(), LogFile.begin() + drop);
+        }
+    }
+    else
+    {
+        ScopeLock scope{ &logCS };
+        LogCreated = true;
     }
     s_log_tracy_zones.store(true, std::memory_order_relaxed);
 
@@ -531,4 +606,5 @@ void CloseLog(void)
     }
 
     LogFile.clear();
+    LogCreated = false;
 }

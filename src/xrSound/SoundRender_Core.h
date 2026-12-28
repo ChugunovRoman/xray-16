@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <thread>
+#include <unordered_set>
 
 #include "SoundRender.h"
 #include "SoundRender_Environment.h"
@@ -84,6 +85,9 @@ protected:
 
     Lock s_sources_lock;
     xr_unordered_map<xr_string, CSoundRender_Source*> s_sources;
+    // Negative cache for missing/unreadable sound IDs (protected by s_sources_lock). Cleared on
+    // _clear(), _restart(), refresh_sources(), and level scene teardown (destroy_scene).
+    std::unordered_set<xr_string> s_missing_sources;
 
     // 34-sound-cold-load.md (always on since 2026-10-18, see plan 41): the queue and the thread of the sound prefetch,
     // SoundRender_Core_SourceManager.cpp. Created in the constructor, the thread on the first folder.

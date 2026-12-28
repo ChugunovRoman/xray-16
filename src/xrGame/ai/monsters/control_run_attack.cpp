@@ -8,6 +8,16 @@
 
 void CControlRunAttack::load(LPCSTR section)
 {
+    if (!pSettings->line_exist(section, "Run_Attack_Dist") || !pSettings->line_exist(section, "Run_Attack_Delay"))
+    {
+        m_min_dist = 0.f;
+        m_max_dist = 0.f;
+        m_min_delay = 0;
+        m_max_delay = 0;
+        m_loaded = false;
+        return;
+    }
+
     read_distance(section, "Run_Attack_Dist", m_min_dist, m_max_dist);
     read_delay(section, "Run_Attack_Delay", m_min_delay, m_max_delay);
     m_loaded = true;
@@ -42,18 +52,26 @@ void CControlRunAttack::activate()
 
     //////////////////////////////////////////////////////////////////////////
 
+    const CEntityAlive* enemy = m_object->EnemyMan.get_enemy();
+    IKinematicsAnimated* skel = m_object->Visual() ? smart_cast<IKinematicsAnimated*>(m_object->Visual()) : nullptr;
+    const MotionID motion = skel ? skel->ID_Cycle_Safe("stand_attack_run_0") : MotionID();
+    if (!enemy || !motion.valid())
+    {
+        m_man->notify(ControlCom::eventRunAttackEnd, 0);
+        return;
+    }
+
     SControlDirectionData* ctrl_dir = (SControlDirectionData*)m_man->data(this, ControlCom::eControlDir);
     VERIFY(ctrl_dir);
     ctrl_dir->heading.target_speed = 3.f;
-    ctrl_dir->heading.target_angle = m_man->direction().angle_to_target(m_object->EnemyMan.get_enemy()->Position());
+    ctrl_dir->heading.target_angle = m_man->direction().angle_to_target(enemy->Position());
 
     //////////////////////////////////////////////////////////////////////////
 
     SControlAnimationData* ctrl_anim = (SControlAnimationData*)m_man->data(this, ControlCom::eControlAnimation);
     VERIFY(ctrl_anim);
 
-    ctrl_anim->global.set_motion(
-        smart_cast<IKinematicsAnimated*>(m_object->Visual())->ID_Cycle_Safe("stand_attack_run_0"));
+    ctrl_anim->global.set_motion(motion);
     ctrl_anim->global.actual = false;
 }
 
@@ -67,6 +85,8 @@ void CControlRunAttack::on_release()
 
 bool CControlRunAttack::check_start_conditions()
 {
+    if (!m_loaded)
+        return false;
     if (is_active())
         return false;
     if (m_man->is_captured_pure())
@@ -92,6 +112,12 @@ bool CControlRunAttack::check_start_conditions()
     if (m_time_next_attack > time())
         return false;
 
+    if (!m_object || !m_object->Visual())
+        return false;
+    IKinematicsAnimated* skel = smart_cast<IKinematicsAnimated*>(m_object->Visual());
+    if (!skel || !skel->ID_Cycle_Safe("stand_attack_run_0").valid())
+        return false;
+
     return true;
 }
 
@@ -115,6 +141,11 @@ void CControlRunAttack::on_event(ControlCom::EEventType type, ControlCom::IEvent
 
         const auto blend = m_man->animation().current_blend();
         VERIFY(blend);
+        if (!blend || !m_object->EnemyMan.get_enemy() || fis_zero(blend->speed))
+        {
+            m_man->notify(ControlCom::eventRunAttackEnd, 0);
+            return;
+        }
 
         // animation time
         float anim_time = blend->timeTotal / blend->speed;

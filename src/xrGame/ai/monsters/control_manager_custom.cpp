@@ -157,7 +157,14 @@ void CControlManagerCustom::ta_fill_data(
     SAnimationTripleData& data, LPCSTR s1, LPCSTR s2, LPCSTR s3, bool execute_once, bool skip_prep, u32 capture_type)
 {
     // Load triple animations
-    IKinematicsAnimated* skel_animated = smart_cast<IKinematicsAnimated*>(m_object->Visual());
+    IKinematicsAnimated* skel_animated = m_object->Visual() ? smart_cast<IKinematicsAnimated*>(m_object->Visual()) : nullptr;
+    if (!skel_animated)
+    {
+        data.pool[0].invalidate();
+        data.pool[1].invalidate();
+        data.pool[2].invalidate();
+        return;
+    }
     data.pool[0] = skel_animated->ID_Cycle_Safe(s1);
     VERIFY(data.pool[0]);
     data.pool[1] = skel_animated->ID_Cycle_Safe(s2);
@@ -171,6 +178,8 @@ void CControlManagerCustom::ta_fill_data(
 
 void CControlManagerCustom::ta_activate(const SAnimationTripleData& data)
 {
+    if (!data.pool[0].valid() || !data.pool[1].valid() || !data.pool[2].valid())
+        return;
     if (!m_man->check_start_conditions(ControlCom::eControlTripleAnimation))
         return;
 
@@ -234,6 +243,8 @@ void CControlManagerCustom::seq_add(MotionID motion)
 void CControlManagerCustom::seq_switch() { m_man->activate(ControlCom::eControlSequencer); }
 void CControlManagerCustom::seq_run(MotionID motion)
 {
+    if (!motion.valid())
+        return;
     if (!m_man->check_start_conditions(ControlCom::eControlSequencer))
         return;
 
@@ -550,6 +561,8 @@ void CControlManagerCustom::check_jump_over_physics()
 
 void CControlManagerCustom::check_rotation_jump()
 {
+    if (m_rot_jump_data.empty())
+        return;
     if (!m_man->check_start_conditions(ControlCom::eControlRotationJump))
         return;
     if (!m_object->check_start_conditions(ControlCom::eControlRotationJump))
@@ -574,6 +587,13 @@ void CControlManagerCustom::add_rotation_jump_data(
     SControlRotationJumpData data;
     fill_rotation_data(data, left1, left2, right1, right2, angle, flags);
 
+    const bool stop_ok = data.anim_stop_ls.valid() && data.anim_stop_rs.valid();
+    const bool run_needed = !data.flags.is(SControlRotationJumpData::eStopAtOnce) &&
+        !data.flags.is(SControlRotationJumpData::eRotateOnce);
+    const bool run_ok = !run_needed || (data.anim_run_ls.valid() && data.anim_run_rs.valid());
+    if (!stop_ok || !run_ok)
+        return;
+
     m_rot_jump_data.push_back(data);
 }
 //////////////////////////////////////////////////////////////////////////
@@ -591,6 +611,11 @@ void CControlManagerCustom::check_run_attack()
 
 void CControlManagerCustom::check_threaten()
 {
+    if (!m_threaten_anim || !m_threaten_anim[0] || !m_object->Visual())
+        return;
+    IKinematicsAnimated* skel = smart_cast<IKinematicsAnimated*>(m_object->Visual());
+    if (!skel || !skel->ID_Cycle_Safe(m_threaten_anim).valid())
+        return;
     if (!m_man->check_start_conditions(ControlCom::eControlThreaten))
         return;
     if (!m_object->check_start_conditions(ControlCom::eControlThreaten))
@@ -619,6 +644,8 @@ void CControlManagerCustom::add_melee_jump_data(LPCSTR left, LPCSTR right)
 
 void CControlManagerCustom::check_melee_jump()
 {
+    if (!m_melee_jump_data.anim_ls.valid() || !m_melee_jump_data.anim_rs.valid())
+        return;
     if (!m_man->check_start_conditions(ControlCom::eControlMeleeJump))
         return;
     if (!m_object->check_start_conditions(ControlCom::eControlMeleeJump))
@@ -691,6 +718,11 @@ void CControlManagerCustom::fill_rotation_data(
 //////////////////////////////////////////////////////////////////////////
 void CControlManagerCustom::critical_wound(LPCSTR anim)
 {
+    if (!anim || !anim[0] || !m_object->Visual())
+        return;
+    IKinematicsAnimated* skel = smart_cast<IKinematicsAnimated*>(m_object->Visual());
+    if (!skel || !skel->ID_Cycle_Safe(anim).valid())
+        return;
     if (!m_man->check_start_conditions(ControlCom::eComCriticalWound))
         return;
 

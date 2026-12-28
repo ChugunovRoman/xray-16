@@ -33,13 +33,19 @@ LPCSTR CUISpinText::GetTokenText()
 
 void CUISpinText::SetCurrentOptValue()
 {
+    m_list.clear();
+    m_curItem = -1;
+
     const xr_token* tok = GetOptToken();
 
-    while (tok->name)
+    while (tok && tok->name)
     {
         AddItem_(tok->name, tok->id);
         tok++;
     }
+    if (m_list.empty())
+        return;
+
     xr_string val = GetOptTokenValue();
 
     for (u32 i = 0; i < m_list.size(); i++)
@@ -48,6 +54,9 @@ void CUISpinText::SetCurrentOptValue()
             m_curItem = i;
             break;
         }
+
+    if (m_curItem < 0 || m_curItem >= static_cast<int>(m_list.size()))
+        m_curItem = 0;
 
     SetItem(m_curItem);
 }

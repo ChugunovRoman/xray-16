@@ -332,23 +332,29 @@ IC bool material_callback(collide::rq_result& result, LPVOID params)
     {
         vis = 0.f;
         IKinematics* K = PKinematics(result.O->GetRenderData().visual);
-        if (K && (result.element > 0))
+        if (K && result.element > 0 && static_cast<u32>(result.element) < K->LL_BoneCount())
         {
-            const auto& bone_data = K->LL_GetData(u16(result.element));
+            const auto& bone_data = K->LL_GetData(static_cast<u16>(result.element));
             vis = GMLib.GetMaterialByIdx(bone_data.game_mtl_idx)->fVisTransparencyFactor;
         }
     }
     else
     {
-        CDB::TRI* T = g_pGameLevel->ObjectSpace.GetStaticTris() + result.element;
-        vis = GMLib.GetMaterialByIdx(T->material)->fVisTransparencyFactor;
-        if (fis_zero(vis))
+        const CDB::MODEL* model = g_pGameLevel->ObjectSpace.GetStaticModel();
+        const CDB::TRI* tris = g_pGameLevel->ObjectSpace.GetStaticTris();
+        const u32 count = model ? model->get_tris_count() : 0u;
+        if (tris && result.element >= 0 && static_cast<u32>(result.element) < count)
         {
-            Fvector* V = g_pGameLevel->ObjectSpace.GetStaticVerts();
-            fp->pray_cache->set(fp->P, fp->D, fp->f, true);
-            fp->pray_cache->verts[0].set(V[T->verts[0]]);
-            fp->pray_cache->verts[1].set(V[T->verts[1]]);
-            fp->pray_cache->verts[2].set(V[T->verts[2]]);
+            const CDB::TRI* T = tris + result.element;
+            vis = GMLib.GetMaterialByIdx(T->material)->fVisTransparencyFactor;
+            if (fis_zero(vis))
+            {
+                Fvector* V = g_pGameLevel->ObjectSpace.GetStaticVerts();
+                fp->pray_cache->set(fp->P, fp->D, fp->f, true);
+                fp->pray_cache->verts[0].set(V[T->verts[0]]);
+                fp->pray_cache->verts[1].set(V[T->verts[1]]);
+                fp->pray_cache->verts[2].set(V[T->verts[2]]);
+            }
         }
     }
     fp->vis *= vis;

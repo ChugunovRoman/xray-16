@@ -80,6 +80,7 @@ void CSoundRender_Core::_clear()
         xr_delete(kv.second);
     }
     s_sources.clear();
+    s_missing_sources.clear();
 }
 
 ISoundScene* CSoundRender_Core::create_scene()
@@ -91,6 +92,9 @@ void CSoundRender_Core::destroy_scene(ISoundScene*& sound_scene)
 {
     m_scenes.erase(std::remove(m_scenes.begin(), m_scenes.end(), sound_scene), m_scenes.end());
     xr_delete(sound_scene);
+    // A level transition changes $level$; clear cached negative lookups so level-local sounds on the next level resolve.
+    ScopeLock scope(&s_sources_lock);
+    s_missing_sources.clear();
 }
 
 void CSoundRender_Core::stop_emitters()
@@ -111,6 +115,10 @@ int CSoundRender_Core::pause_emitters(bool pauseState)
 
 void CSoundRender_Core::_restart()
 {
+    {
+        ScopeLock scope(&s_sources_lock);
+        s_missing_sources.clear();
+    }
     env_apply();
 }
 
@@ -281,6 +289,7 @@ void CSoundRender_Core::refresh_sources()
     // 50j-slow-disk-async-sound.md: no deferred source is read in the background meanwhile; the pending ones are read
     // below with the others
     prefetch_shutdown();
+    s_missing_sources.clear();
     for (const auto& kv : s_sources)
     {
         CSoundRender_Source* s = kv.second;

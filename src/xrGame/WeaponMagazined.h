@@ -154,6 +154,8 @@ protected:
     //переменная блокирует использование
     //только разных типов патронов
     bool m_bLockType;
+    // Log missing ActiveItem() at most once per weapon instance instead of every tick.
+    bool m_bLoggedNoActiveItem{false};
 
 public:
     virtual void OnZoomIn();

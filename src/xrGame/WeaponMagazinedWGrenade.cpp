@@ -86,7 +86,8 @@ bool CWeaponMagazinedWGrenade::net_Spawn(CSE_Abstract* DC)
         m_ammoType2 = 0;
     }
 
-    m_DefaultCartridge2.Load(m_ammoTypes2[m_ammoType2].c_str(), m_ammoType2);
+    if (!m_ammoTypes2.empty())
+        m_DefaultCartridge2.Load(m_ammoTypes2[m_ammoType2].c_str(), m_ammoType2);
 
     if (!IsGameTypeSingle())
     {
@@ -365,12 +366,16 @@ void CWeaponMagazinedWGrenade::LaunchGrenade()
         if (E)
         {
             CInventoryOwner* io = smart_cast<CInventoryOwner*>(H_Parent());
-            if (NULL == io->inventory().ActiveItem())
+            if (io && NULL == io->inventory().ActiveItem())
             {
-                Log("current_state", GetState());
-                Log("next_state", GetNextState());
-                Log("item_sect", cNameSect().c_str());
-                Log("H_Parent", H_Parent()->cNameSect().c_str());
+                if (!m_bLoggedNoActiveItem)
+                {
+                    m_bLoggedNoActiveItem = true;
+                    Msg("! [CWeaponMagazinedWGrenade::LaunchGrenade] ActiveItem() == nullptr: id=%u sect=%s parent=%s state=%u next_state=%u",
+                        static_cast<unsigned>(ID()), cNameSect().size() ? cNameSect().c_str() : "<none>",
+                        H_Parent()->cNameSect().size() ? H_Parent()->cNameSect().c_str() : "<none>",
+                        static_cast<unsigned>(GetState()), static_cast<unsigned>(GetNextState()));
+                }
             }
             E->g_fireParams(this, p1, d);
         }
@@ -541,7 +546,7 @@ bool CWeaponMagazinedWGrenade::CanAttach(PIItem pIItem)
 
     if (pGrenadeLauncher && ALife::eAddonAttachable == m_eGrenadeLauncherStatus &&
         0 == (m_flagsAddOnState & CSE_ALifeItemWeapon::eWeaponAddonGrenadeLauncher) &&
-        !xr_strcmp(m_sGrenadeLauncherName.c_str(), pIItem->object().cNameSect()))
+        m_sGrenadeLauncherName.size() && m_sGrenadeLauncherName == pIItem->object().cNameSect())
         return true;
     else
         return inherited::CanAttach(pIItem);
@@ -551,6 +556,7 @@ bool CWeaponMagazinedWGrenade::CanDetach(LPCSTR item_section_name)
 {
     if (ALife::eAddonAttachable == m_eGrenadeLauncherStatus &&
         0 != (m_flagsAddOnState & CSE_ALifeItemWeapon::eWeaponAddonGrenadeLauncher) &&
+        item_section_name && m_sGrenadeLauncherName.size() &&
         !xr_strcmp(m_sGrenadeLauncherName.c_str(), item_section_name))
         return true;
     else
@@ -563,7 +569,7 @@ bool CWeaponMagazinedWGrenade::Attach(PIItem pIItem, bool b_send_event)
 
     if (pGrenadeLauncher && ALife::eAddonAttachable == m_eGrenadeLauncherStatus &&
         0 == (m_flagsAddOnState & CSE_ALifeItemWeapon::eWeaponAddonGrenadeLauncher) &&
-        !xr_strcmp(m_sGrenadeLauncherName.c_str(), pIItem->object().cNameSect()))
+        m_sGrenadeLauncherName.size() && m_sGrenadeLauncherName == pIItem->object().cNameSect())
     {
         m_flagsAddOnState |= CSE_ALifeItemWeapon::eWeaponAddonGrenadeLauncher;
 
@@ -598,6 +604,7 @@ bool CWeaponMagazinedWGrenade::Detach(LPCSTR item_section_name, bool b_spawn_ite
 {
     if (ALife::eAddonAttachable == m_eGrenadeLauncherStatus &&
         0 != (m_flagsAddOnState & CSE_ALifeItemWeapon::eWeaponAddonGrenadeLauncher) &&
+        item_section_name && m_sGrenadeLauncherName.size() &&
         !xr_strcmp(m_sGrenadeLauncherName.c_str(), item_section_name))
     {
         m_flagsAddOnState &= ~CSE_ALifeItemWeapon::eWeaponAddonGrenadeLauncher;

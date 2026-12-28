@@ -626,6 +626,11 @@ public:
                 "brings it", args, args);
             return;
         }
+        if (!IsValidArg(args))
+        {
+            CCC_Token::Execute(args);
+            return;
+        }
         StringTable().SetPendingLanguage(nullptr);
 
         const shared_str before = StringTable().GetCurrentLanguage();
@@ -1479,7 +1484,7 @@ public:
     CCC_ClearLog(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = true; };
     virtual void Execute(LPCSTR)
     {
-        LogFile.clear();
+        ClearLog();
         FlushLog();
         Msg("* Log file has been cleaned successfully!");
     }

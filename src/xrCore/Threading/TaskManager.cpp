@@ -415,10 +415,11 @@ void TaskManager::SpawnThreads()
 TaskManager::~TaskManager()
 {
     ZoneScoped;
+    shouldPause.store(false, std::memory_order_release);
     shouldStop.store(true, std::memory_order_release);
 
     // Event::Set() wakes up only one thread
-    // Try to wake all of them
+    // Try to wake all of them (exiting workers also relay via newWorkArrived.Set())
     const auto count = workerThreads.size();
     for (size_t i = 0; i < count; ++i)
         newWorkArrived.Set();
@@ -433,7 +434,7 @@ TaskManager::~TaskManager()
     while (!workers.empty())
     {
         newWorkArrived.Set();
-        Sleep(0);
+        Sleep(1);
     }
     for (auto& thread : workerThreads)
     {
@@ -496,9 +497,9 @@ void TaskManager::TaskWorkerStart()
     RegisterThisThreadAsWorker();
     SetThreadStatus(true);
 
-    while (!shouldStop.load(std::memory_order_consume))
+    while (!shouldStop.load(std::memory_order_acquire))
     {
-        if (!shouldPause.load(std::memory_order_consume))
+        if (!shouldPause.load(std::memory_order_acquire))
         {
             // 50z5-extra-diagnostics.md: the busy share of the pool in the [sys] lines (two Ticks() per task); stolen =
             // not from the own queue
@@ -511,6 +512,9 @@ void TaskManager::TaskWorkerStart()
             }
         }
 
+        if (shouldStop.load(std::memory_order_acquire))
+            break;
+
         SetThreadStatus(false);
         {
             do
@@ -519,6 +523,8 @@ void TaskManager::TaskWorkerStart()
                 PERF_INC(task_sleep_count);
                 const u64 sleep_start = ::xray::perf::Ticks();
                 newWorkArrived.Wait();
+                if (shouldStop.load(std::memory_order_acquire))
+                    break;
                 const u64 wake = ::xray::perf::Ticks();
                 const u64 sleep_dt = wake - sleep_start;
 #if XR_PERF_METRICS
@@ -533,6 +539,8 @@ void TaskManager::TaskWorkerStart()
     }
 
     SetThreadStatus(false);
+    // Wake the next sleeping worker on the auto-reset event during shutdown.
+    newWorkArrived.Set();
 
     // Finish all pending tasks
     while (Task* t = s_tl_worker.pop())

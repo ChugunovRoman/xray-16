@@ -219,10 +219,10 @@ int CUIListBox::GetIdxByTAG(u32 tag_val)
                 ++result;
 
             if (item->GetTAG() == tag_val)
-                break;
+                return result;
         }
     }
-    return result;
+    return -1;
 }
 
 CUIListBoxItem* CUIListBox::GetItemByTAG(u32 tag_val)

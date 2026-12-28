@@ -34,6 +34,31 @@ void CControlJump::reinit()
 
 void CControlJump::load(LPCSTR section)
 {
+    const bool has_all = pSettings->line_exist(section, "jump_delay") &&
+        pSettings->line_exist(section, "jump_factor") &&
+        pSettings->line_exist(section, "jump_ground_trace_range") &&
+        pSettings->line_exist(section, "jump_hit_trace_range") &&
+        pSettings->line_exist(section, "jump_build_line_distance") &&
+        pSettings->line_exist(section, "jump_min_distance") &&
+        pSettings->line_exist(section, "jump_max_distance") &&
+        pSettings->line_exist(section, "jump_max_angle") &&
+        pSettings->line_exist(section, "jump_max_height");
+    if (!has_all)
+    {
+        m_delay_after_jump = 0;
+        m_jump_factor = 1.f;
+        m_trace_ground_range = 1.5f;
+        m_hit_trace_range = 0.f;
+        m_build_line_distance = 0.f;
+        m_min_distance = 0.f;
+        m_max_distance = 0.f;
+        m_max_angle = 0.f;
+        m_max_height = 0.f;
+        m_auto_aim_factor = 0.f;
+        m_loaded = false;
+        return;
+    }
+
     m_delay_after_jump = pSettings->r_u32(section, "jump_delay");
     m_jump_factor = pSettings->r_float(section, "jump_factor");
     m_trace_ground_range = pSettings->r_float(section, "jump_ground_trace_range");
@@ -48,6 +73,8 @@ void CControlJump::load(LPCSTR section)
 
     if (pSettings->line_exist(section, "jump_auto_aim_factor"))
         m_auto_aim_factor = pSettings->r_float(section, "jump_auto_aim_factor");
+
+    m_loaded = true;
 }
 
 bool CControlJump::check_start_conditions()
@@ -238,20 +265,28 @@ void CControlJump::select_next_anim_state()
         if (is_flag(SControlJumpData::eGlidePlayAnimOnce))
             return;
 
+    MotionID motion;
+    switch (m_anim_state_current)
+    {
+    case eStatePrepare: motion = m_data.state_prepare.motion; break;
+    case eStatePrepareInMove: motion = m_data.state_prepare_in_move.motion; break;
+    case eStateGlide: motion = m_data.state_glide.motion; break;
+    case eStateGround: motion = m_data.state_ground.motion; break;
+    default: NODEFAULT;
+    }
+
+    if (!motion.valid())
+    {
+        stop();
+        return;
+    }
+
     //---------------------------------------------------------------------------------------------------
     // start new animation
     SControlAnimationData* ctrl_data = (SControlAnimationData*)m_man->data(this, ControlCom::eControlAnimation);
     VERIFY(ctrl_data);
     ctrl_data->global.actual = false;
-
-    switch (m_anim_state_current)
-    {
-    case eStatePrepare: ctrl_data->global.set_motion(m_data.state_prepare.motion); break;
-    case eStatePrepareInMove: ctrl_data->global.set_motion(m_data.state_prepare_in_move.motion); break;
-    case eStateGlide: ctrl_data->global.set_motion(m_data.state_glide.motion); break;
-    case eStateGround: ctrl_data->global.set_motion(m_data.state_ground.motion); break;
-    default: NODEFAULT;
-    }
+    ctrl_data->global.set_motion(motion);
 
     //---------------------------------------------------------------------------------------------------
     // switch state if needed
@@ -433,6 +468,8 @@ void CControlJump::calculate_jump_time(Fvector const& target, bool const check_f
     float ph_time = m_object->character_physics_support()->movement()->JumpMinVelTime(target);
     // выполнить прыжок в соответствии с делителем времени
     float cur_factor = (check_force_factor && m_data.force_factor > 0) ? m_data.force_factor : m_jump_factor;
+    if (fis_zero(cur_factor))
+        cur_factor = 1.f;
 
     m_jump_time = ph_time / cur_factor;
 }
@@ -494,8 +531,15 @@ void CControlJump::on_event(ControlCom::EEventType type, ControlCom::IEventData*
             ctrl_data_dir->linear_dependency = false;
             //---------------------------------------------------------------------------------
 
-            ctrl_data->set_speed(m_man->animation().current_blend()->timeTotal /
-                m_man->animation().current_blend()->speed / m_jump_time);
+            if (const CBlend* blend = m_man->animation().current_blend();
+                blend && !fis_zero(blend->speed) && m_jump_time > EPS_S)
+            {
+                ctrl_data->set_speed(blend->timeTotal / blend->speed / m_jump_time);
+            }
+            else
+            {
+                ctrl_data->set_speed(-1.f);
+            }
         }
         else
             ctrl_data->set_speed(-1.f);

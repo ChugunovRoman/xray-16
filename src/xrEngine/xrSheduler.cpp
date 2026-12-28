@@ -865,13 +865,18 @@ bool CSheduler::IsNear(const Item& item, bool keep) const
     }
 }
 
-// Step 4d: see the comment at ps_shed_urgent_share. Only the living creatures are asked (one virtual call): the rest of
-// the near class is never urgent. On the Game thread between the updates (the requeue, the scans, RebuildNearFar);
-// shedule_Urgent reads the state of the game logic (see CAI_Stalker::shedule_Urgent)
+// Step 4d: see the comment at ps_shed_urgent_share. Living creatures and active-fuse world explosives are asked
+// (one virtual call); sleeping barrels and the rest of the near class stay in ItemsNear. On the Game thread between
+// the updates (the requeue, the scans, RebuildNearFar); shedule_Urgent reads the state of the game logic
 bool CSheduler::IsUrgent(const Item& item)
 {
-    return item.Object && item.NearKind == ShedNearCreature && ShedAlive(*item.GameObject) &&
-        item.Object->shedule_Urgent();
+    if (!item.Object)
+        return false;
+    if (item.NearKind == ShedNearCreature)
+        return ShedAlive(*item.GameObject) && item.Object->shedule_Urgent();
+    if (item.NearKind == ShedNearExplosive)
+        return item.GameObject->H_Root() == item.GameObject && item.Object->shedule_Urgent();
+    return false;
 }
 
 xr_vector<CSheduler::Item>& CSheduler::NearHeapOf(const Item& item)
@@ -1456,7 +1461,7 @@ void CSheduler::ProcessStep()
         {
             for (const auto& it : *list)
             {
-                if (IsUrgent(it))
+                if (it.NearKind == ShedNearCreature && IsUrgent(it))
                     ++urgent_creatures;
             }
         }

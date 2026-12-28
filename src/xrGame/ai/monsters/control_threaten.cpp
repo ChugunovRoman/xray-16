@@ -24,14 +24,19 @@ void CControlThreaten::activate()
 
     //////////////////////////////////////////////////////////////////////////
     IKinematicsAnimated* skel = smart_cast<IKinematicsAnimated*>(m_object->Visual());
+    const MotionID motion = (skel && m_data.animation) ? skel->ID_Cycle_Safe(m_data.animation) : MotionID();
+    if (!motion.valid())
+    {
+        m_man->notify(ControlCom::eventThreatenEnd, 0);
+        return;
+    }
 
     SControlAnimationData* ctrl_anim = (SControlAnimationData*)m_man->data(this, ControlCom::eControlAnimation);
     VERIFY(ctrl_anim);
-    ctrl_anim->global.set_motion(skel->ID_Cycle_Safe(m_data.animation));
+    ctrl_anim->global.set_motion(motion);
     ctrl_anim->global.actual = false;
 
-    m_man->animation().add_anim_event(
-        skel->LL_MotionID(m_data.animation), m_data.time, CControlAnimation::eAnimationCustom);
+    m_man->animation().add_anim_event(motion, m_data.time, CControlAnimation::eAnimationCustom);
 }
 
 void CControlThreaten::update_schedule()

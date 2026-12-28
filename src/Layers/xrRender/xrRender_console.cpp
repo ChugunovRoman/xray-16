@@ -547,6 +547,11 @@ public:
 
     virtual void Execute(LPCSTR args)
     {
+        if (!IsValidArg(args))
+        {
+            CCC_Token::Execute(args);
+            return;
+        }
         CCC_Token::Execute(args);
         string_path _cfg;
         string_path cmd;

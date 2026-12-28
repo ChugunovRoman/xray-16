@@ -202,15 +202,25 @@ bool CLevelChanger::get_reject_pos(Fvector& p, Fvector& r)
     if (m_ini_file && m_ini_file->section_exist("pt_move_if_reject"))
     {
         LPCSTR p_name = m_ini_file->r_string("pt_move_if_reject", "path");
-        const CPatrolPath* patrol_path = ai().patrol_paths().path(p_name);
-        VERIFY(patrol_path);
+        // The path named here can be missing from all.spawn (e.g. mar_level_changer_south_to_esc ->
+        // mar_fromlc_esc_south_reject): VERIFY is compiled out in release and vertex() on nullptr crashes.
+        // Without a valid 2-point path, return false so "Cancel" simply closes the dialog.
+        const CPatrolPath* patrol_path = ai().patrol_paths().path(p_name, true);
+        const auto* first = patrol_path ? patrol_path->vertex(0) : nullptr;
+        const auto* second = patrol_path ? patrol_path->vertex(1) : nullptr;
+        if (!first || !second)
+        {
+            Msg("! level changer [%s]: pt_move_if_reject path [%s] %s", cName().c_str(), p_name,
+                patrol_path ? "has fewer than two points" : "does not exist");
+            return false;
+        }
 
         const CPatrolPoint* pt;
-        pt = &patrol_path->vertex(0)->data();
+        pt = &first->data();
         p = pt->position();
 
         Fvector tmp;
-        pt = &patrol_path->vertex(1)->data();
+        pt = &second->data();
         tmp.sub(pt->position(), p);
         tmp.getHP(r.y, r.x);
         return true;

@@ -254,40 +254,45 @@ void CTextConsole::DrawLog(HDC hDC, RECT* pRect)
     TextOut(hDC, xb, Height - tm.tmHeight - 3, s_edt, xr_strlen(s_edt));
 
     SetTextColor(hDC, RGB(205, 205, 225));
-    u32 log_line = LogFile.size() - 1;
-    string16 q, q2;
-    xr_itoa(log_line, q, 10);
-    xr_strcpy(q2, sizeof(q2), "[");
-    xr_strcat(q2, sizeof(q2), q);
-    xr_strcat(q2, sizeof(q2), "]");
-    u32 qn = xr_strlen(q2);
-
-    TextOut(hDC, Width - 8 * qn, Height - tm.tmHeight - tm.tmHeight, q2, qn);
-
-    int ypos = Height - tm.tmHeight - tm.tmHeight;
-    for (int i = LogFile.size() - 1 - scroll_delta; i >= 0; --i)
     {
-        ypos -= tm.tmHeight;
-        if (ypos < y_top_max)
-        {
-            break;
-        }
-        pcstr ls = LogFile[i].c_str();
+        LogScopeLock log_lock;
+        const u32 log_line = LogFile.empty() ? 0u : static_cast<u32>(LogFile.size() - 1);
+        string16 q, q2;
+        xr_itoa(log_line, q, 10);
+        xr_strcpy(q2, sizeof(q2), "[");
+        xr_strcat(q2, sizeof(q2), q);
+        xr_strcat(q2, sizeof(q2), "]");
+        u32 qn = xr_strlen(q2);
 
-        if (!ls)
-        {
-            continue;
-        }
-        Console_mark cm = (Console_mark)ls[0];
-        COLORREF c2 = (COLORREF)bgr2rgb(get_mark_color(cm));
-        SetTextColor(hDC, c2);
-        u8 b = (is_mark(cm)) ? 2 : 0;
-        pcstr pOut = ls + b;
+        TextOut(hDC, Width - 8 * qn, Height - tm.tmHeight - tm.tmHeight, q2, qn);
 
-        bool res = !!TextOut(hDC, 10, ypos, pOut, xr_strlen(pOut));
-        if (!res)
+        int ypos = Height - tm.tmHeight - tm.tmHeight;
+        const int log_count = static_cast<int>(LogFile.size());
+        const int start_idx = scroll_delta > 0 ? (log_count - 1 - scroll_delta) : (log_count - 1);
+        for (int i = start_idx; i >= 0; --i)
         {
-            R_ASSERT2(0, "TextOut(..) return NULL");
+            ypos -= tm.tmHeight;
+            if (ypos < y_top_max)
+            {
+                break;
+            }
+            const auto& entry = LogFile[i];
+            if (entry.empty())
+            {
+                continue;
+            }
+            pcstr ls = entry.c_str();
+            Console_mark cm = (Console_mark)ls[0];
+            COLORREF c2 = (COLORREF)bgr2rgb(get_mark_color(cm));
+            SetTextColor(hDC, c2);
+            const size_t b = (is_mark(cm) && entry.size() >= 2) ? 2 : 0;
+            pcstr pOut = ls + b;
+
+            bool res = !!TextOut(hDC, 10, ypos, pOut, xr_strlen(pOut));
+            if (!res)
+            {
+                R_ASSERT2(0, "TextOut(..) return NULL");
+            }
         }
     }
 
