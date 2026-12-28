@@ -10,6 +10,8 @@
 
 // Including CScriptXmlInit to prevent it being optimized out by the linker
 #include "ScriptXMLInit.h" // don't remove!
+#include "ui/UIFactionEditorMapWnd.h" // don't remove!
+#include "ui/UIFactionVisualGridWnd.h" // don't remove!
 
 #include "ui/ServerList.h"
 

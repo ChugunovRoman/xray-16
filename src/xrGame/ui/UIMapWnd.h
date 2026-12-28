@@ -224,6 +224,8 @@ private:
     SMapPress m_press[3];
     // The up of a button that went down over the map (press): the click to Lua, then the engine way of the click
     void MapClickUp(int button, const SMapPress& press, const Fvector2& cursor);
+    // Fills the properties box for one location; false if it produces no menu items
+    bool FillPropertiesBox(CMapLocation* location);
     // The menu of a spot: pda.property_box_add_properties fills the box (no Lua click call)
     void ShowSpotMenu(CMapLocation* location);
     // A left click on a spot: the task of the spot becomes the active one

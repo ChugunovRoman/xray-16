@@ -11,6 +11,7 @@
 #include "Include/xrRender/Kinematics.h"
 #include "Common/object_broker.h"
 #include "ActorHelmet.h"
+#include "addon_api_character.h"
 #include "Actor.h"
 #include "ActorCondition.h"
 
@@ -387,6 +388,22 @@ CWound* CEntityCondition::ConditionHit(SHit* pHDS)
     float hit_power = hit_power_org;
     hit_power = HitOutfitEffect(hit_power_org, pHDS->hit_type, pHDS->boneID, pHDS->armor_piercing, bAddWound);
 
+    // A bullet/knife rescue must use the final HP loss, not the weapon's pre-armor power. Earlier hits may
+    // still be queued in m_fDeltaHealth. Scale this hit's bleeding/stamina too, so an intercepted heavy hit
+    // does not leave its original, fatal wound size. Other damage kinds retain their existing path.
+    const auto apply_wound_damage = [&](float loss)
+    {
+        m_fHealthLost = loss;
+        if (!CanBeHarmed())
+            return;
+        const float limited = gw::addons::character::BeforeHealthDamage(
+            m_object, *pHDS, GetHealth() + m_fDeltaHealth, loss);
+        if (loss > 0.f && limited < loss)
+            hit_power *= limited / loss;
+        m_fHealthLost = limited;
+        m_fDeltaHealth -= limited;
+    };
+
     switch (pHDS->hit_type)
     {
     case ALife::eHitTypeTelepatic:
@@ -451,14 +468,12 @@ CWound* CEntityCondition::ConditionHit(SHit* pHDS)
         break;
     case ALife::eHitTypeFireWound:
         hit_power *= GetHitImmunity(pHDS->hit_type) - m_fBoostFireWoundImmunity;
-        m_fHealthLost = hit_power * m_fHealthHitPart * m_fHitBoneScale;
-        m_fDeltaHealth -= CanBeHarmed() ? m_fHealthLost : 0;
+        apply_wound_damage(hit_power * m_fHealthHitPart * m_fHitBoneScale);
         m_fDeltaPower -= hit_power * m_fPowerHitPart;
         break;
     case ALife::eHitTypeWound:
         hit_power *= GetHitImmunity(pHDS->hit_type) - m_fBoostWoundImmunity;
-        m_fHealthLost = hit_power * m_fHealthHitPart * m_fHitBoneScale;
-        m_fDeltaHealth -= CanBeHarmed() ? m_fHealthLost : 0;
+        apply_wound_damage(hit_power * m_fHealthHitPart * m_fHitBoneScale);
         m_fDeltaPower -= hit_power * m_fPowerHitPart;
         break;
     default: { R_ASSERT2(0, "unknown hit type");

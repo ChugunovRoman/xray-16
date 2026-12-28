@@ -10,6 +10,7 @@
 #include "xrEngine/xr_input.h" //remove me !!!
 #include "xrCore/_fbox2.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
+#include <algorithm>
 
 //const u32 activeLocalMapColor = 0xffffffff; // 0xffc80000;
 //const u32 inactiveLocalMapColor = 0xffffffff; // 0xff438cd1;
@@ -301,7 +302,13 @@ void CUICustomMap::SetActivePoint(const Fvector& vNewPoint)
     Fvector2 pos;
     pos.set(vNewPoint.x, vNewPoint.z);
     Frect bound = BoundRect();
-    if (FALSE == bound.in(pos))
+    Frect expanded_bound = bound;
+    const float margin = std::max(bound.width(), bound.height()) * 0.5f;
+    expanded_bound.x1 -= margin;
+    expanded_bound.y1 -= margin;
+    expanded_bound.x2 += margin;
+    expanded_bound.y2 += margin;
+    if (FALSE == expanded_bound.in(pos))
         return;
 
     Fvector2 pos_on_map = ConvertRealToLocalNoTransform(pos, BoundRect());
@@ -344,6 +351,48 @@ bool CUIGlobalMap::OnMouseAction(float x, float y, EUIMessages mouse_action)
 {
     if (inherited::OnMouseAction(x, y, mouse_action))
         return true;
+
+    Fvector2 cursor_pos;
+    cursor_pos.set(x, y);
+    WINDOW_LIST children_snapshot(m_ChildWndList);
+    for (auto it = children_snapshot.rbegin(); it != children_snapshot.rend(); ++it)
+    {
+        CUIWindow* w = *it;
+        if (!w)
+            continue;
+        CUILevelMap* lm = smart_cast<CUILevelMap*>(w);
+        if (!lm || !lm->IsShown() || !lm->IsEnabled())
+            continue;
+        const Frect lmRect = lm->GetWndRect();
+        if (lmRect.in(cursor_pos) || lm->CursorOverWindow())
+            continue;
+
+        Fvector2 local_cursor;
+        local_cursor.set(cursor_pos.x - lmRect.left, cursor_pos.y - lmRect.top);
+        WINDOW_LIST spot_snapshot(lm->GetChildWndList());
+        for (auto sit = spot_snapshot.rbegin(); sit != spot_snapshot.rend(); ++sit)
+        {
+            CUIWindow* spot = *sit;
+            if (!spot || !spot->IsShown() || !spot->IsEnabled())
+                continue;
+            const Frect spotRect = spot->GetWndRect();
+            if (spotRect.in(local_cursor) || spot->CursorOverWindow())
+            {
+                if (spot->OnMouseAction(local_cursor.x - spotRect.left, local_cursor.y - spotRect.top, mouse_action))
+                    return true;
+                if (mouse_action == WINDOW_MOUSE_MOVE && (FALSE == pInput->iGetAsyncKeyState(MOUSE_1)) &&
+                    spotRect.in(local_cursor))
+                {
+                    if (MapWnd())
+                    {
+                        MapWnd()->Hint(lm->MapName());
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
     if (mouse_action == WINDOW_MOUSE_MOVE && (FALSE == pInput->iGetAsyncKeyState(MOUSE_1)))
     {
         if (MapWnd())
@@ -746,6 +795,12 @@ void CUILevelMap::UpdateSpots()
 
     Frect _r;
     GetAbsoluteRect(_r);
+    const float pad_x = _r.width() * 0.25f;
+    const float pad_y = _r.height() * 0.25f;
+    _r.lt.x -= pad_x;
+    _r.lt.y -= pad_y;
+    _r.rb.x += pad_x;
+    _r.rb.y += pad_y;
 
     if (FALSE == MapWnd()->ActiveMapRect().intersected(_r))
         return;

@@ -247,6 +247,10 @@ protected:
     float m_fIdleLightRange;
     float m_fIdleLightRangeDelta;
     float m_fIdleLightHeight;
+    float m_fIdleLightBrightness{ 1.0f };
+    float m_fIdleAmbientRange{ 0.0f };
+    float m_fIdleAmbientPower{ 0.0f };
+    ref_light m_pIdleAmbientLight;
     CLAItem* m_pIdleLAnim;
 
     void StartIdleLight();

@@ -37,6 +37,10 @@ CCustomZone::CCustomZone(void)
     m_pIdleParticles = NULL;
     m_pLight = NULL;
     m_pIdleLight = NULL;
+    m_pIdleAmbientLight = NULL;
+    m_fIdleLightBrightness = 1.0f;
+    m_fIdleAmbientRange = 0.0f;
+    m_fIdleAmbientPower = 0.0f;
     m_pIdleLAnim = NULL;
 
     m_StateTime.resize(eZoneStateMax);
@@ -282,6 +286,17 @@ void CCustomZone::Load(LPCSTR section)
         LPCSTR light_anim = pSettings->r_string(section, "idle_light_anim");
         m_pIdleLAnim = LALib.FindItem(light_anim);
         m_fIdleLightHeight = pSettings->r_float(section, "idle_light_height");
+        m_fIdleLightBrightness = pSettings->read_if_exists<float>(section, "idle_light_brightness", 1.0f);
+        if (pSettings->read_if_exists<bool>(section, "idle_light_ambient", false))
+        {
+            m_fIdleAmbientRange = pSettings->read_if_exists<float>(section, "idle_light_ambient_range", m_fIdleLightRange * 0.7f);
+            m_fIdleAmbientPower = pSettings->read_if_exists<float>(section, "idle_light_ambient_power", 0.35f);
+        }
+        else
+        {
+            m_fIdleAmbientRange = 0.0f;
+            m_fIdleAmbientPower = 0.0f;
+        }
         m_zone_flags.set(eIdleLightVolumetric, pSettings->read_if_exists<bool>(section, "idle_light_volumetric", false));
         m_zone_flags.set(eIdleLightShadow, pSettings->read_if_exists<bool>(section, "idle_light_shadow", true));
         m_zone_flags.set(eIdleLightR1, pSettings->read_if_exists<bool>(section, "idle_light_r1", true));
@@ -384,9 +399,21 @@ bool CCustomZone::net_Spawn(CSE_Abstract* DC)
             // m_pIdleLight->set_type				(IRender_Light::SPOT);
             m_pIdleLight->set_volumetric(true);
         }
+
+        if (m_fIdleAmbientPower > 0.0f && m_fIdleAmbientRange > 0.0f)
+        {
+            m_pIdleAmbientLight = GEnv.Render->light_create();
+            m_pIdleAmbientLight->set_type(IRender_Light::POINT);
+            m_pIdleAmbientLight->set_shadow(false);
+        }
+        else
+            m_pIdleAmbientLight = NULL;
     }
     else
+    {
         m_pIdleLight = NULL;
+        m_pIdleAmbientLight = NULL;
+    }
 
     if (m_zone_flags.test(eBlowoutLight))
     {
@@ -422,6 +449,7 @@ void CCustomZone::net_Destroy()
 
     m_pLight.destroy();
     m_pIdleLight.destroy();
+    m_pIdleAmbientLight.destroy();
 
     CParticlesObject::Destroy(m_pIdleParticles);
 
@@ -753,6 +781,13 @@ void CCustomZone::StartIdleLight()
         pos.y += m_fIdleLightHeight;
         m_pIdleLight->set_position(pos);
         m_pIdleLight->set_active(true);
+        if (m_pIdleAmbientLight)
+        {
+            m_pIdleAmbientLight->set_range(m_fIdleAmbientRange);
+            m_pIdleAmbientLight->set_position(pos);
+            m_pIdleAmbientLight->set_active(true);
+        }
+        UpdateIdleLight();
     }
 }
 void CCustomZone::StopIdleLight()
@@ -760,6 +795,10 @@ void CCustomZone::StopIdleLight()
     if (m_pIdleLight)
     {
         m_pIdleLight->set_active(false);
+    }
+    if (m_pIdleAmbientLight)
+    {
+        m_pIdleAmbientLight->set_active(false);
     }
 }
 
@@ -774,6 +813,7 @@ void CCustomZone::UpdateIdleLight()
     u32 clr = m_pIdleLAnim->CalculateBGR(Device.fTimeGlobal, frame); // возвращает в формате BGR
     Fcolor fclr;
     fclr.set((float)color_get_B(clr) / 255.f, (float)color_get_G(clr) / 255.f, (float)color_get_R(clr) / 255.f, 1.f);
+    fclr.mul_rgb(m_fIdleLightBrightness);
 
     float range = m_fIdleLightRange + m_fIdleLightRangeDelta * ::Random.randF(-1.f, 1.f);
     m_pIdleLight->set_range(range);
@@ -782,6 +822,16 @@ void CCustomZone::UpdateIdleLight()
     Fvector pos = Position();
     pos.y += m_fIdleLightHeight;
     m_pIdleLight->set_position(pos);
+
+    if (m_pIdleAmbientLight && m_pIdleAmbientLight->get_active())
+    {
+        Fcolor amb_clr = fclr;
+        amb_clr.mul_rgb(m_fIdleAmbientPower);
+        const float amb_delta = m_fIdleLightRangeDelta * (m_fIdleAmbientRange / _max(m_fIdleLightRange, EPS_L));
+        m_pIdleAmbientLight->set_range(_max(0.1f, m_fIdleAmbientRange + amb_delta * ::Random.randF(-1.f, 1.f)));
+        m_pIdleAmbientLight->set_color(amb_clr);
+        m_pIdleAmbientLight->set_position(pos);
+    }
 }
 
 void CCustomZone::PlayBlowoutParticles()

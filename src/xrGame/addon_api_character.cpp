@@ -18,6 +18,7 @@
 #include "InventoryOwner.h"
 #include "Level.h"
 #include "ai/monsters/basemonster/base_monster.h"
+#include "ai/stalker/ai_stalker.h"
 #include "ai_space.h"
 #include "alife_object_registry.h"
 #include "alife_simulator.h"
@@ -703,6 +704,34 @@ bool BeforeHit(CEntityAlive* victim, SHit& hit, bool monster)
 bool ActorBeforeHit(CEntityAlive* actor, SHit& hit)
 {
     return EmitBeforeHit(events::EBuiltin::ActorOnBeforeHitEx, actor, hit);
+}
+
+float BeforeHealthDamage(CEntityAlive* victim, const SHit& hit, float available_health, float damage)
+{
+    constexpr auto event = events::EBuiltin::NpcOnBeforeHealthDamage;
+    if (!victim || !events::HasSubscribers(event) || !std::isfinite(damage) || damage <= 0.f ||
+        !std::isfinite(available_health) || available_health <= 0.f)
+        return damage;
+    const auto* npc = smart_cast<CAI_Stalker*>(victim);
+    if (!npc || !npc->g_Alive() || npc->wounded())
+        return damage; // including the engine's finishing shot at an already wounded NPC
+    const IGameObject* who = hit.who;
+    const GwpValue args[] = {
+        events::Object(npc->ID()),
+        events::Number(available_health),
+        events::Number(damage),
+        who ? events::Object(who->ID()) : events::Nil(),
+        events::Int(hit.boneID == BI_NONE ? -1 : static_cast<s64>(hit.boneID)),
+        events::Int(static_cast<s64>(hit.hit_type)),
+    };
+    GwpValue result = events::Number(damage);
+    events::Emit(event, args, static_cast<u32>(std::size(args)), &result);
+    double limited = damage;
+    if (result.type == GWP_T_NUMBER && std::isfinite(result.u.n))
+        limited = result.u.n;
+    else if (result.type == GWP_T_INT)
+        limited = static_cast<double>(result.u.i);
+    return static_cast<float>(std::clamp(limited, 0., static_cast<double>(damage)));
 }
 
 bool WantsRelationEvents() { return events::HasSubscribers(events::EBuiltin::RelationOnChanged); }

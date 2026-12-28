@@ -100,7 +100,7 @@ public:
 
     void destroy() override;
 
-    void LoadSpot(pcstr type);
+    void LoadSpot(pcstr type, bool reload = false);
     /** After map_spots.xml reload (OnUIReset); nullptr => use registry spot_type. */
     virtual pcstr SpotTypeForXmlReload() const { return nullptr; }
 

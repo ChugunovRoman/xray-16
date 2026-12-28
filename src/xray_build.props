@@ -78,7 +78,7 @@
 
   <ItemDefinitionGroup Condition="$(Configuration.Contains('Release'))">
     <ClCompile>
-      <PreprocessorDefinitions>NDEBUG;XR_PERF_METRICS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <WholeProgramOptimization>true</WholeProgramOptimization>
       <Optimization>MaxSpeed</Optimization>
       <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
@@ -127,11 +127,11 @@
     <LinkIncremental>true</LinkIncremental>
   </PropertyGroup>
 
-  <!-- Tracy in Release only: "Release Master Gold" contains "Release" too, and the shipped build must not carry
-       the profiler (it listens on a port while the game runs) -->
-  <ItemDefinitionGroup Condition="$(Configuration.Contains('Release')) and !$(Configuration.Contains('Master Gold'))">
+  <!-- Release-only metrics: "Release Master Gold" contains "Release" too, so match exact Configuration == 'Release'
+       and keep Release Master Gold free of XR_PERF_METRICS. Runtime default is off (g_perf_metrics = 0). -->
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
     <ClCompile>
-      <PreprocessorDefinitions>%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>XR_PERF_METRICS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
   </ItemDefinitionGroup>
 
