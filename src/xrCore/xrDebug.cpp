@@ -56,6 +56,10 @@ pcstr s_sentry_command_line = nullptr;
 #   endif
 #endif
 
+#if defined(XR_PLATFORM_APPLE)
+#   include <sys/sysctl.h> // DebuggerIsPresent: the P_TRACED flag
+#endif
+
 #if defined(XR_PLATFORM_LINUX)
 #   include <pthread.h> // pthread_getname_np
 #endif
@@ -1601,6 +1605,17 @@ bool xrDebug::DebuggerIsPresent()
 {
 #ifdef XR_PLATFORM_WINDOWS
     return IsDebuggerPresent();
+#elif defined(XR_PLATFORM_APPLE)
+    // PT_TRACE_ME is not a query: it makes the parent (the launching shell) the tracer, and only the
+    // tracer may PT_DETACH. The game then stayed traced for its whole life, so a crash or the SIGTRAP of
+    // DEBUG_BREAK stopped it forever (state TX, no crash report) instead of ending it. Read P_TRACED instead
+    // (Apple QA1361).
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid() };
+    kinfo_proc info{};
+    size_t size = sizeof(info);
+    if (sysctl(mib, 4, &info, &size, nullptr, 0) != 0)
+        return false;
+    return (info.kp_proc.p_flag & P_TRACED) != 0;
 #elif defined(PTRACE_AVAILABLE)
     if (ptrace(PTRACE_TRACEME, 0, 0, 0) == -1)
         return true;

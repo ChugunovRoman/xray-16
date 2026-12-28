@@ -19,6 +19,7 @@
 #include "Event.hpp"
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -27,9 +28,12 @@ class TaskWorker;
 class XRCORE_API TaskManager final
 {
 private:
-    xr_vector<TaskWorker*> workers;
+    size_t m_max_workers{};
+    std::unique_ptr<TaskWorker[]> m_worker_slots;
+    std::unique_ptr<std::atomic<bool>[]> m_slot_occupied;
+    std::atomic<size_t> m_registered_count{};
     xr_vector<std::thread> workerThreads;
-    std::mutex workersLock;
+    mutable std::mutex workersLock;
 
     inline static Event newWorkArrived;
     std::atomic_size_t activeWorkersCount{};

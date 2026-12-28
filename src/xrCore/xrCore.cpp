@@ -87,6 +87,33 @@ void SanitizeString(pcstr str)
     }
 }
 
+#if defined(XR_PLATFORM_POSIX)
+// Use the first comma-separated GECOS field, trimmed, with inner whitespace runs collapsed to one space:
+// a trailing space in a macOS full name produced "<name>  - autosave", which the load command collapsed
+// to "<name> - autosave" and failed to find.
+static void CopyGecosName(char* dest, size_t size, const char* src)
+{
+    size_t n = 0;
+    bool space = false;
+    for (const char* p = src; p && *p && *p != ','; ++p)
+    {
+        const char c = *p;
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+        {
+            space = n > 0;
+            continue;
+        }
+        if (n + (space ? 2 : 1) >= size)
+            break;
+        if (space)
+            dest[n++] = ' ';
+        space = false;
+        dest[n++] = c;
+    }
+    dest[n] = '\0';
+}
+#endif
+
 xrCore::xrCore()
     : ApplicationName{}, ApplicationPath{},
       WorkingPath{},
@@ -251,7 +278,7 @@ void xrCore::Initialize(pcstr _ApplicationName, pcstr commandLine, bool init_fs,
         struct passwd *pw = getpwuid(uid);
         if (pw)
         {
-            strncpy(UserName, pw->pw_gecos, sizeof(UserName) - 1);
+            CopyGecosName(UserName, sizeof(UserName), pw->pw_gecos);
             if (UserName[0] == '\0')
                 strncpy(UserName, pw->pw_name, sizeof(UserName) - 1);
         }

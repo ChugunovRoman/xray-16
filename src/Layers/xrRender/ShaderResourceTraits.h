@@ -2,6 +2,9 @@
 
 #include "ResourceManager.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
+#ifdef USE_OGL
+#include "Layers/xrRenderGL/glUploadContext.hpp"
+#endif
 
 namespace xray::render::RENDER_NAMESPACE
 {
@@ -87,6 +90,7 @@ inline std::pair<char, GLuint> GLCompileShader(pcstr* buffer, size_t size, pcstr
         return { 'p', 0 }; // 'p' means "program", 0 means error
     }
 
+    GlCheckpoint("shader compiled", name);
     return { 'p', program };
 }
 
@@ -114,6 +118,7 @@ inline std::pair<char, GLuint> GLUseBinary(pcstr* buffer, size_t size, const GLe
         return { 'p', 0 }; // 'p' means "program", 0 means error
     }
 
+    GlCheckpoint("shader from binary cache", name);
     return { 'p', program };
 }
 
@@ -152,8 +157,34 @@ static GLuint GLLinkMonolithicProgram(pcstr name, GLuint ps, GLuint vs, GLuint g
     return program;
 }
 
+// An empty fragment stage for pipelines that have none (depth-only shadow passes such as
+// shadow_direct_base|null, shadow_direct_tree|null). The macOS driver rejects a program pipeline without a
+// fragment shader ("Program does not contain fragment shader") and fails every draw with GL_INVALID_OPERATION,
+// dropping sun shadows and leaving a stray error for the next texture load. Programs are shared across contexts,
+// so one empty fragment program suffices; depth writes remain unchanged.
+static GLuint GLNullFragmentProgram()
+{
+    static const GLuint program = []
+    {
+        pcstr source = "#version 410\nvoid main() {}\n";
+        const GLuint p = glCreateShaderProgramv(GL_FRAGMENT_SHADER, 1, &source);
+        GLint status = GL_FALSE;
+        if (p)
+            glGetProgramiv(p, GL_LINK_STATUS, &status);
+        if (status != GL_TRUE)
+        {
+            Msg("! [gl] the empty fragment stage for depth-only pipelines did not link");
+            return GLuint(0);
+        }
+        return p;
+    }();
+    return program;
+}
+
 static GLuint GLGeneratePipeline(pcstr name, GLuint ps, GLuint vs, GLuint gs)
 {
+    if (!ps)
+        ps = GLNullFragmentProgram();
     GLuint pp;
     CHK_GL(glGenProgramPipelines(1, &pp));
     R_ASSERT(pp);
@@ -161,6 +192,21 @@ static GLuint GLGeneratePipeline(pcstr name, GLuint ps, GLuint vs, GLuint gs)
     CHK_GL(glUseProgramStages(pp, GL_VERTEX_SHADER_BIT,   vs));
     CHK_GL(glUseProgramStages(pp, GL_GEOMETRY_SHADER_BIT, gs));
     CHK_GL(glValidateProgramPipeline(pp));
+    GLint valid = GL_TRUE;
+    glGetProgramPipelineiv(pp, GL_VALIDATE_STATUS, &valid);
+    if (valid != GL_TRUE)
+    {
+        GLint length = 0;
+        glGetProgramPipelineiv(pp, GL_INFO_LOG_LENGTH, &length);
+        string4096 info{};
+        if (length > 1)
+            glGetProgramPipelineInfoLog(pp, sizeof(info), nullptr, info);
+        // At creation time draw state (FBO, samplers) is not bound yet; only report stage mismatches.
+        if (!strstr(info, "framebuffer is invalid") && !strstr(info, "Sampler error") &&
+            !strstr(info, "does not contain fragment shader"))
+            Msg("! [gl] program pipeline '%s' does not validate: %s", name, length > 1 ? info : "(no log)");
+    }
+    GlCheckpoint("pipeline linked", name);
     return pp;
 }
 #endif

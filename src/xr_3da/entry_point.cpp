@@ -270,6 +270,13 @@ int main(int argc, char *argv[])
     // this executes if f() throws std::string or int or any other unrelated type
     }
 
+#if defined(XR_PLATFORM_APPLE)
+    // Shutdown is complete here (~CApplication saved configs, destroyed render/sound/engine, Core._destroy closed
+    // the log). Running static destructors via exit() on macOS can crash when globals destroy render objects after
+    // render teardown or lock already-destroyed mutexes ("mutex lock failed", exit 134). Flush stdio and exit cleanly.
+    fflush(nullptr);
+    _exit(result);
+#endif
     return result;
 }
 #endif

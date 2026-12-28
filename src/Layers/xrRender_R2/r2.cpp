@@ -103,8 +103,10 @@ public:
         {
             // Reuse the existing flare additive shader for world-space glow sprites.
             new_shader.create("effects\\flare", name);
-            // Depth-tested variant for occluded world glows (see CGlowManager::Render).
-            new_shader_occlusion.create("effects\\gw_glow", name);
+            // CGlowManager::Render already tests occlusion itself. effects\gw_glow is not in shaders.xr, and a
+            // missing shader is replaced by the opaque stub_default (a black quad round the glow), so the flare
+            // shader serves the occluded glows too.
+            new_shader_occlusion = new_shader;
         }
 
         std::unique_lock<std::mutex> guard;

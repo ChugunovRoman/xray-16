@@ -77,7 +77,9 @@ void glState::Apply(CBackend& cmd_list)
             CHK_GL(glSamplerParameteri(m_samplerArray[stage], GL_TEXTURE_MIN_FILTER, minFilter));
 
             CHK_GL(glSamplerParameterf(m_samplerArray[stage], GL_TEXTURE_LOD_BIAS, static_cast<float>(desc.mipLodBias)));
-            CHK_GL(glSamplerParameteri(m_samplerArray[stage], GL_TEXTURE_MAX_LEVEL, desc.maxMipLevel));
+            // GL_TEXTURE_MAX_LEVEL is a texture parameter, not a sampler parameter: calling glSamplerParameteri
+            // with it raises GL_INVALID_ENUM on every new sampler (misattributed to the next texture load).
+            // The D3D max mip level has no sampler equivalent here; GL_TEXTURE_MIN_LOD is reset to 0 below.
 
             if (GLAD_GL_ARB_texture_filter_anisotropic || GLAD_GL_EXT_texture_filter_anisotropic)
                 CHK_GL(glSamplerParameteri(m_samplerArray[stage], GL_TEXTURE_MAX_ANISOTROPY, desc.maxAnisotropy));
@@ -87,6 +89,7 @@ void glState::Apply(CBackend& cmd_list)
             CHK_GL(glSamplerParameteri(m_samplerArray[stage], GL_TEXTURE_COMPARE_FUNC, desc.comparisonFunc));
 
             desc.dirty = false;
+            GlCheckpoint("sampler created");
         }
 
         if (m_samplerArray[stage])

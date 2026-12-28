@@ -214,10 +214,18 @@ void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR fil
     gw::addons::ReadSaveData(source);
     source.seek(0);
 
+    // file_name uses FS-index ('\') separators. Lua opens the companion .scoc via io.open (plain fopen),
+    // which fails on POSIX with backslashes. Convert to OS separators for Lua callbacks.
+    string_path script_file_name;
+    xr_strcpy(script_file_name, file_name);
+#ifndef XR_PLATFORM_WINDOWS
+    convert_path_separators(script_file_name);
+#endif
+
 	//Alundaio: So we can get the fname to make our own custom save states
     luabind::functor<void> funct;
     if (GEnv.ScriptEngine->functor("alife_storage_manager.CALifeStorageManager_load", funct))
-        funct(file_name);
+        funct((pcstr)script_file_name);
 	//-Alundaio
 
     header().load(source);
@@ -288,7 +296,7 @@ void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR fil
                 Msg("~ [save] %u map location(s) of the skipped objects removed", locations);
         }
         constexpr pcstr skipped_function = "alife_storage_manager.CALifeStorageManager_on_objects_skipped";
-        if (gw::addons::CallLuaProtected(skipped_function, { file_name }) == gw::addons::ELuaCall::NotFound)
+        if (gw::addons::CallLuaProtected(skipped_function, { script_file_name }) == gw::addons::ELuaCall::NotFound)
             Msg("! [save] Lua function %s not found: the script states of the skipped objects stay", skipped_function);
         // C8: the same for the plugins - the event alife_objects_skipped
         EmitObjectsSkipped(m_save_name, objects().skipped_on_load(), objects().skipped_sections_on_load());
@@ -319,7 +327,7 @@ void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR fil
 	//Neloreck: For consistency with before/after save callbacks.
     luabind::functor<void> funct2;
     if (GEnv.ScriptEngine->functor("alife_storage_manager.CALifeStorageManager_after_load", funct2))
-        funct2(file_name);
+        funct2((pcstr)script_file_name);
 	//-Neloreck
 }
 

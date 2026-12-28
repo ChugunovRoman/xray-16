@@ -31,15 +31,14 @@ Event::~Event() noexcept
 void Event::Reset() noexcept
 {
     pthread_mutex_lock(&m_id.mutex);
-    pthread_cond_signal(&m_id.cond);
     m_id.signaled = false;
     pthread_mutex_unlock(&m_id.mutex);
 }
 void Event::Set() noexcept
 {
     pthread_mutex_lock(&m_id.mutex);
-    pthread_cond_signal(&m_id.cond);
     m_id.signaled = true;
+    pthread_cond_signal(&m_id.cond);
     pthread_mutex_unlock(&m_id.mutex);
 }
 void Event::Wait() noexcept
@@ -61,8 +60,9 @@ bool Event::Wait(u32 millisecondsTimeout) noexcept
 
     timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_nsec += (long) millisecondsTimeout * 1000 * 1000;
-    if(ts.tv_nsec > 1000000000)
+    ts.tv_sec += static_cast<time_t>(millisecondsTimeout / 1000);
+    ts.tv_nsec += static_cast<long>(millisecondsTimeout % 1000) * 1000 * 1000;
+    if (ts.tv_nsec >= 1000000000)
     {
         ts.tv_nsec -= 1000000000;
         ts.tv_sec += 1;

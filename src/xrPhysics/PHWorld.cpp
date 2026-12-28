@@ -42,6 +42,32 @@
 #include "PHShell.h"
 #include "PHStepDefer.h"
 
+#include <atomic>
+#include <cstdarg>
+#include <cstdio>
+#include <ode/error.h>
+
+namespace
+{
+std::atomic<u32> s_ode_lcp_fallback_count{0};
+std::atomic<u32> s_ode_other_msg_logged{0};
+
+void ode_message_handler(int errnum, const char* msg, va_list ap)
+{
+    if (errnum == d_ERR_LCP)
+    {
+        s_ode_lcp_fallback_count.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    if (s_ode_other_msg_logged.fetch_add(1, std::memory_order_relaxed) < 16)
+    {
+        string512 buf;
+        std::vsnprintf(buf, sizeof(buf), msg ? msg : "", ap);
+        Msg("! [ODE %d] %s", errnum, buf);
+    }
+}
+} // namespace
+
 #ifdef DEBUG
 //				void DBG_ObjAfterPhDataUpdate	( CPHObject *obj );
 //				void DBG_ObjBeforePhDataUpdate	( CPHObject *obj );
@@ -406,6 +432,10 @@ void CPHWorld::Create(bool mt, CObjectSpace* os, CObjectList* lo)
 {
     ZoneScoped;
 
+    s_ode_lcp_fallback_count.store(0, std::memory_order_relaxed);
+    s_ode_other_msg_logged.store(0, std::memory_order_relaxed);
+    dSetMessageHandler(&ode_message_handler);
+
     LoadParams();
     dWorldID phWorld = 0;
     m_object_space = os;
@@ -502,6 +532,9 @@ void CPHWorld::Destroy()
     dJointGroupDestroy(ContactGroup);
     ContactFeedBacks.clear();
     ContactEffectors.clear();
+    const u32 lcp_count = s_ode_lcp_fallback_count.exchange(0, std::memory_order_relaxed);
+    if (lcp_count > 0)
+        Msg("* [physics] ODE LCP internal fallbacks during level session: %u", lcp_count);
     dCloseODE();
     dCylinderClassUser = -1;
     dRayMotionsClassUser = -1;
@@ -742,7 +775,8 @@ void CPHWorld::KickPhysicsOverlap()
     if (xray::perf::g_perf_metrics_active && m_overlap_begin_ticks)
         xray::perf::AddTimeSlow(xray::perf::Metric::ph_kick_delay, xray::perf::Ticks() - m_overlap_begin_ticks);
 #endif
-    m_step_thread_id.store(m_physics_thread.get_id(), std::memory_order_release);
+    // ThreadId: the id the step thread sees as std::this_thread::get_id() (its own large-stack thread on macOS)
+    m_step_thread_id.store(Threading::ThreadId(m_physics_thread), std::memory_order_release);
     m_step_running.store(true, std::memory_order_release);
     m_physics_in_flight = true;
     m_physics_done.Reset();

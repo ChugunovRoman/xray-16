@@ -1,6 +1,7 @@
 #pragma once
 
 #include "glStateUtils.h"
+#include "Layers/xrRenderGL/glUploadContext.hpp"
 #include "Layers/xrRenderGL/glSvpWorkerObjects.hpp" // R16 stage 2d: per-context VAO/pipeline/program copies
 
 namespace xray::render::RENDER_NAMESPACE
@@ -255,9 +256,7 @@ ICF void CBackend::set_PP(GLuint _pp, pcstr _n)
             CHK_GL(glBindProgramPipeline(bound));
         else
             CHK_GL(glUseProgram(bound));
-#ifdef DEBUG
-        pp_name = _n;
-#endif
+        pp_name = _n; // also in release so GlCheckpoint draw traces name the failing pipeline
     }
 }
 
@@ -351,6 +350,8 @@ ICF void CBackend::Render(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV,
     stat.render.polys += PC;
     constants.flush();
     CHK_GL(glDrawElementsBaseVertex(Topology, iIndexCount, GL_UNSIGNED_SHORT, (void*)(startI * sizeof(GLushort)), baseV));
+    if (Device.dwFrame < g_gl_draw_trace_until)
+        GlCheckpoint("draw", pp_name);
     PGO(Msg("PGO:DIP:%dv/%df", countV, PC));
 }
 
@@ -367,6 +368,8 @@ ICF void CBackend::RenderInstanced(D3DPRIMITIVETYPE T, u32 baseV, u32 /*startV*/
     // GL 3.2 (the context is 4.1 core): no base instance needed, gl_InstanceID starts at 0
     CHK_GL(glDrawElementsInstancedBaseVertex(Topology, iIndexCount, GL_UNSIGNED_SHORT,
         (void*)(startI * sizeof(GLushort)), instances, baseV));
+    if (Device.dwFrame < g_gl_draw_trace_until)
+        GlCheckpoint("draw_instanced", pp_name);
     PGO(Msg("PGO:DIPI:%dv/%df x%d", countV, PC, instances));
 }
 
@@ -380,6 +383,8 @@ ICF void CBackend::Render(D3DPRIMITIVETYPE T, u32 startV, u32 PC)
     stat.render.polys += PC;
     constants.flush();
     CHK_GL(glDrawArrays(Topology, startV, iIndexCount));
+    if (Device.dwFrame < g_gl_draw_trace_until)
+        GlCheckpoint("draw", pp_name);
     PGO(Msg("PGO:DIP:%dv/%df", iIndexCount, PC));
 }
 

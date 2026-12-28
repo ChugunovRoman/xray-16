@@ -37,4 +37,14 @@ public:
     OglGpuScope();
     bool ok() const { return ctx.ok(); }
 };
+
+/**
+ * Release builds compile CHK_GL away, so a failing GL call stays unnoticed until the next glGetError
+ * (usually the texture loader's, which then reports an unrelated file as "Invalid 2D texture").
+ * A checkpoint drains the current context's error flag at a known point and logs which two checkpoints
+ * of this thread the error appeared between. Cheap: one glGetError.
+ */
+void GlCheckpoint(pcstr where, pcstr detail = nullptr);
+// After an error at a frame checkpoint every draw is checked too, with its pipeline name, until this frame.
+extern u32 g_gl_draw_trace_until;
 } // namespace xray::render::RENDER_NAMESPACE

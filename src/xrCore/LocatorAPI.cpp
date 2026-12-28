@@ -3010,9 +3010,16 @@ void CLocatorAPI::w_close(IWriter*& S)
             if (_wstat(XRay::Utf8::ToWide(fname).c_str(), &st) == 0)
                 Register(name, VFS_STANDARD_FILE, 0, 0, st.st_size, st.st_size, (u32)st.st_mtime, layer);
 #elif defined(XR_PLATFORM_POSIX)
+            // fName uses FS-index ('\') separators (see restore_path_separators); stat() requires OS separators.
+            // Without conversion, stat() fails on POSIX and saves written in-session never enter the VFS index.
+            string_path os_name;
+            xr_strcpy(os_name, sizeof os_name, fname);
+            convert_path_separators(os_name);
             struct stat st{};
-            if (::stat(fname, &st) == 0)
+            if (::stat(os_name, &st) == 0)
                 Register(name, VFS_STANDARD_FILE, 0, 0, st.st_size, st.st_size, (u32)st.st_mtime, layer);
+            else
+                Msg("! w_close: cannot stat [%s], the file is not in the FS index", os_name);
 #else
 #   error Select or add implementation for your platform
 #endif
