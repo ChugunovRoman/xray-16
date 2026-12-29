@@ -7,6 +7,9 @@
 #include <io.h>
 #endif
 #include <fcntl.h>
+#if defined(XR_PLATFORM_POSIX)
+#include <sys/stat.h>
+#endif
 #if defined(XR_PLATFORM_WINDOWS)
 #include <sys\stat.h>
 #include <share.h>
@@ -84,7 +87,21 @@ public:
 #else
         if (exclusive)
         {
-            const int handle = _sopen(conv_fn, _O_WRONLY | _O_TRUNC | _O_CREAT | _O_BINARY, SH_DENYWR);
+            // The third argument of open() is the mode of a created file, not a share flag as in _sopen():
+            // SH_DENYWR (0) there made files nobody can open again, the next write failed with EACCES.
+            constexpr int flags = O_WRONLY | O_TRUNC | O_CREAT;
+            constexpr mode_t mode = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH;
+            int handle = ::open(conv_fn, flags, mode);
+            if (handle == -1 && errno == EACCES)
+            {
+                // Repair the empty files without any permissions left by the builds that had this bug.
+                struct stat info{};
+                if (::stat(conv_fn, &info) == 0 && S_ISREG(info.st_mode) && info.st_size == 0 &&
+                    (info.st_mode & 0777) == 0 && ::chmod(conv_fn, mode) == 0)
+                    handle = ::open(conv_fn, flags, mode);
+                else
+                    errno = EACCES;
+            }
             if (handle != -1)
             {
                 hf = _fdopen(handle, "wb");
@@ -93,7 +110,7 @@ public:
                     _close(handle);
                     string1024 error;
                     xr_strerror(errno, error, sizeof(error));
-                    Msg("! _fdopen failed after _sopen: '%s'. Error: '%s'.", conv_fn, error);
+                    Msg("! _fdopen failed after open: '%s'. Error: '%s'.", conv_fn, error);
                 }
             }
             else

@@ -270,6 +270,9 @@ public:
                 DeleteFileA(tmp_name);
             }
 #else
+            // FS paths use '\\', the C library needs the separators of the OS.
+            convert_path_separators(tmp_name);
+            convert_path_separators(cfg_full_name);
             replaced = (::rename(tmp_name, cfg_full_name) == 0);
             if (!replaced)
             {

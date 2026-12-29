@@ -3251,7 +3251,11 @@ void CLocatorAPI::file_rename(pcstr src, pcstr dest, bool overwrite)
 #if defined(XR_PLATFORM_WINDOWS)
         _wrename(XRay::Utf8::ToWide(src).c_str(), XRay::Utf8::ToWide(conv_dest).c_str());
 #elif defined(XR_PLATFORM_POSIX)
-        rename(src, conv_dest);
+        pstr conv_src = xr_strdup(src);
+        convert_path_separators(conv_src);
+        if (::rename(conv_src, conv_dest) != 0)
+            Msg("! file_rename: cannot rename [%s] to [%s] (errno=%d)", conv_src, conv_dest, errno);
+        xr_free(conv_src);
 #else
 #   error Select or add implementation for your platform
 #endif
