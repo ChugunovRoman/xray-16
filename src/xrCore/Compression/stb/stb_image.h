@@ -5574,7 +5574,7 @@ static int stbi__png_test(stbi__context *s)
 #if 1 /* off in SDL; xrGame/level_pack.cpp calls stbi_info_from_memory() */
 static int stbi__png_info_raw(stbi__png *p, int *x, int *y, int *comp)
 {
-   if (!stbi__parse_png_file(p, STBI__SCAN_header, NULL, 0, NULL)) {
+   if (!stbi__parse_png_file(p, STBI__SCAN_header, 0, NULL, 0)) {
       stbi__rewind( p->s );
       return 0;
    }
