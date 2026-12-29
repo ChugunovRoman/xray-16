@@ -333,6 +333,15 @@ void CClimableObject::ObjectContactCallback(
         return;
     }
     VERIFY(ch);
+    // The box of a ladder is what the player climbs. An AI character goes up a ladder along its path, which runs
+    // through the box: with nobody near it is moved kinematically and passes, but as soon as a neighbour turned on
+    // collisions the box held it at the foot or at the upper edge for as long as the neighbour was there (predban,
+    // the wall ladders of pre_baza2). So the box does not hold AI characters; the level geometry still does.
+    if (ch->CastAICharacter())
+    {
+        do_colide = false;
+        return;
+    }
     VERIFY(usr_data_lad);
     this_object = static_cast<CClimableObject*>(usr_data_lad->ph_ref_object);
     VERIFY(this_object);
