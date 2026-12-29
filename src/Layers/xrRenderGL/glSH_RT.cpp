@@ -32,6 +32,9 @@ void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount /*= 1*/
     dwHeight = h;
     fmt = f;
     sampleCount = SampleCount;
+    // Every target here has one slice. While this stayed 0, _CreateRT never matched a live target: it made a new one,
+    // and the old one then cleared their common texture (an inventory icon rendered again was black).
+    n_slices = 1;
 
     // Get caps
     GLint max_width, max_height;
