@@ -21,6 +21,7 @@
 // Keep stb_image for packs published before WebP icons were introduced
 // (BakePackIcon). The vendored code is not ours to warn about; STBI_NO_STDIO - only the decode from memory
 #define STBI_ONLY_PNG
+#define STBI_MAX_DIMENSIONS 256 // Reject oversized icons before decoding, as this stb build omits stbi_info_from_memory.
 #define STBI_NO_STDIO
 #define STBI_NO_SIMD // the SSE2 / NEON paths of the vendored stb use SDL_SSE2_INTRINSICS / SDL_HasNEON
 #define STB_IMAGE_IMPLEMENTATION
@@ -113,7 +114,7 @@ bool BakePackIcon(const LevelPackInfo& pack)
             return false;
     }
 
-    constexpr int side = 256;
+    constexpr int side = STBI_MAX_DIMENSIONS;
     int width = 0, height = 0;
     const auto* data = static_cast<const u8*>(file->pointer());
     const size_t size = file->length();
@@ -127,10 +128,10 @@ bool BakePackIcon(const LevelPackInfo& pack)
             if (!WebPDecodeBGRAInto(data, size, reinterpret_cast<u8*>(converted.data()), converted.size() * sizeof(u32), side * 4))
                 converted.clear();
         }
-        else if (legacy && stbi_info_from_memory(data, static_cast<int>(size), &width, &height, nullptr) &&
-            width == side && height == side)
+        else if (legacy)
         {
-            if (auto* rgba = stbi_load_from_memory(data, static_cast<int>(size), &width, &height, nullptr, 4))
+            auto* rgba = stbi_load_from_memory(data, static_cast<int>(size), &width, &height, nullptr, 4);
+            if (rgba && width == side && height == side)
             {
                 converted.resize(side * side);
                 for (size_t i = 0; i < converted.size(); ++i)
@@ -138,8 +139,8 @@ bool BakePackIcon(const LevelPackInfo& pack)
                     const u8* p = rgba + i * 4;
                     converted[i] = (u32(p[3]) << 24) | (u32(p[0]) << 16) | (u32(p[1]) << 8) | u32(p[2]);
                 }
-                stbi_image_free(rgba);
             }
+            stbi_image_free(rgba);
         }
     }
     FS.r_close(file);
