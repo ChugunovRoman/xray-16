@@ -103,6 +103,14 @@ float CAI_Stalker::GetWeaponAccuracy() const
             base *= m_disp_scope_k;
     }
 
+    // GW 2026-12-29: a pistol. Novices carry nothing else, and with their spread they hardly ever hurt anybody.
+    if (m_disp_pistol_k != 1.f)
+    {
+        const CWeapon* weapon = smart_cast<const CWeapon*>(inventory().ActiveItem());
+        if (weapon && StalkerSpace::convert_weapon_type(weapon->ef_weapon_type()) == StalkerSpace::WeaponTypes::Pistol)
+            base *= m_disp_pistol_k;
+    }
+
     if (!movement().path_completed())
     {
         if (movement().movement_type() == eMovementTypeWalk)

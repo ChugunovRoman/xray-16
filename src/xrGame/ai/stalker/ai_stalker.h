@@ -129,6 +129,8 @@ private:
     float m_disp_stand_crouch_zoom;
     // GW 2026-11-15: the shooter's own dispersion is multiplied by this while his weapon carries a scope
     float m_disp_scope_k;
+    // GW 2026-12-29: the same while he holds a pistol
+    float m_disp_pistol_k;
 
 private:
     float m_power_fx_factor;
