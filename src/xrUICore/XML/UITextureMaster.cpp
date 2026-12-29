@@ -486,10 +486,13 @@ bool CUITextureMaster::GetTextureWidth(const shared_str& texture_name, float& ou
 
 TEX_INFO CUITextureMaster::FindItem(const shared_str& texture_name, pcstr default_texture /*= nullptr*/)
 {
+    // Callers get this as is when nothing is found, and Frect has no default values.
     TEX_INFO info;
+    info.rect.set_zero();
 
-    VERIFY4(FindItem(texture_name, default_texture, info),
-        "Can't find texture", texture_name.c_str(), default_texture);
+    // Keep the lookup outside of VERIFY: it is empty in release.
+    [[maybe_unused]] const bool found = FindItem(texture_name, default_texture, info);
+    VERIFY4(found, "Can't find texture", texture_name.c_str(), default_texture);
 
     return info;
 }
@@ -501,22 +504,18 @@ bool CUITextureMaster::FindItem(const shared_str& texture_name, TEX_INFO& outVal
 
 bool CUITextureMaster::FindItem(const shared_str& texture_name, pcstr default_texture, TEX_INFO& outValue)
 {
-    xr_string key{texture_name.c_str()};
-    auto it = m_textures.find(key);
-
-    if (it != m_textures.end())
+    // Both names can be null, and a string can't be made from a null pointer.
+    for (pcstr name : { texture_name.c_str(), default_texture })
     {
-        outValue = it->second;
-        return true;
-    }
+        if (!name)
+            continue;
 
-    if (!default_texture)
-        return false;
-    it = m_textures.find(default_texture);
-    if (it != m_textures.end())
-    {
-        outValue = it->second;
-        return true;
+        const auto it = m_textures.find(name);
+        if (it != m_textures.end())
+        {
+            outValue = it->second;
+            return true;
+        }
     }
 
     return false;

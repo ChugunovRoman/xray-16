@@ -446,13 +446,6 @@ void ReloadSettings()
     ++g_inv_icon_rt_epoch;
 }
 
-static void GetWeaponGridSize(const CWeapon* w, u32& out_gw, u32& out_gh)
-{
-    EnsureLoaded();
-    VERIFY(w);
-    VERIFY(TryGetWeaponGridSizeFromSection(w->cNameSect().c_str(), out_gw, out_gh));
-}
-
 void GetWeaponIconRtTexelSize(const CWeapon* w, EWeaponInvIconPreset preset, u32& out_w, u32& out_h)
 {
     VERIFY(w);
@@ -461,13 +454,9 @@ void GetWeaponIconRtTexelSize(const CWeapon* w, EWeaponInvIconPreset preset, u32
 
 void GetWeaponIconUiTexelSize(const CWeapon* w, EWeaponInvIconPreset preset, u32& out_w, u32& out_h)
 {
-    u32 gw, gh;
-    GetWeaponGridSize(w, gw, gh);
-    const SPresetAngles P = ResolveWeaponPreset(w->cNameSect().c_str(), preset);
-    out_w = u32(iFloor(float(gw) * P.ui_grid_w + 0.5f));
-    out_h = u32(iFloor(float(gh) * P.ui_grid_h + 0.5f));
-    clamp(out_w, 1u, 4096u);
-    clamp(out_h, 1u, 4096u);
+    // The grid size used to be read inside VERIFY, which is empty in release: an optimized build got 0 and a 1x1 icon.
+    VERIFY(w);
+    GetWeaponIconUiTexelSizeForSection_Impl(w->cNameSect().c_str(), preset, out_w, out_h);
 }
 
 void GetWeaponIconUiTexelSizeForSection(pcstr section, EWeaponInvIconPreset preset, u32& out_w, u32& out_h)
