@@ -17,6 +17,8 @@ target_sources_grouped(
     FILES
     OpenALDeviceList.cpp
     OpenALDeviceList.h
+    OpenALOutputFollower.cpp
+    OpenALOutputFollower.h
     SoundRender_CoreA.cpp
     SoundRender_CoreA.h
 )

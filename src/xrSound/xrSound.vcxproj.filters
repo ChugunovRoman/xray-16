@@ -51,6 +51,9 @@
     <ClInclude Include="OpenALDeviceList.h">
       <Filter>Core\OpenAL</Filter>
     </ClInclude>
+    <ClInclude Include="OpenALOutputFollower.h">
+      <Filter>Core\OpenAL</Filter>
+    </ClInclude>
     <ClInclude Include="SoundRender_CoreA.h">
       <Filter>Core\OpenAL</Filter>
     </ClInclude>
@@ -102,6 +105,9 @@
       <Filter>Core</Filter>
     </ClCompile>
     <ClCompile Include="OpenALDeviceList.cpp">
+      <Filter>Core\OpenAL</Filter>
+    </ClCompile>
+    <ClCompile Include="OpenALOutputFollower.cpp">
       <Filter>Core\OpenAL</Filter>
     </ClCompile>
     <ClCompile Include="SoundRender_CoreA.cpp">

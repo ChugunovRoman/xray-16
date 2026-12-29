@@ -140,8 +140,11 @@ void ALDeviceList::Enumerate()
     const auto _cnt = GetNumDevices();
 
     auto& devices = SoundRender->Parent.GetDevicesList();
-    devices.reserve(_cnt + 1);
+    devices.reserve(_cnt + 2);
 
+#if defined(XR_PLATFORM_APPLE)
+    devices.emplace_back(xr_strdup(SND_DEVICE_SYSTEM), -1);
+#endif
     for (u32 i = 0; i < _cnt; ++i)
     {
         devices.emplace_back(xr_strdup(m_devices[i].name), i);

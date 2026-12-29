@@ -62,6 +62,14 @@ XRSOUND_API extern float psSoundCacheShortSec;
 // loaded cold inside a game event. Always on since 2026-10-18 (snd_source_prefetch removed, see plan 41; its mode 2,
 // loading such folders as sources, removed with it).
 XRSOUND_API extern u32 snd_device_id;
+#if defined(XR_PLATFORM_APPLE)
+// macOS, snd_device: the game plays to the system output device and moves with it (headphones connected, disconnected)
+// unless the player picked a device in the options (OpenALOutputFollower.h). snd_device_id is -1 (this token) then.
+constexpr pcstr SND_DEVICE_SYSTEM = "snd_system_default";
+// How user.ltx keeps a picked device: "snd_device pinned:<name>". A name without it was not a choice of the player: the
+// older builds saved there the device they happened to use.
+constexpr pcstr SND_DEVICE_PINNED = "pinned:";
+#endif
 
 XRSOUND_API extern ISoundScene* DefaultSoundScene;
 
@@ -313,6 +321,18 @@ class XRSOUND_API CSoundManager
 public:
     void  CreateDevicesList();
     auto& GetDevicesList() { return soundDevices; }
+
+#if defined(XR_PLATFORM_APPLE)
+private:
+    string256 pinnedDevice{};
+
+public:
+    // The device the player picked, "" = the system output device
+    [[nodiscard]]
+    pcstr GetPinnedDevice() const { return pinnedDevice; }
+    // snd_device: SND_DEVICE_SYSTEM or a device name, applied at once. false = there is no such device
+    bool SelectDevice(pcstr name);
+#endif
 
     void Create();
     void Destroy();
