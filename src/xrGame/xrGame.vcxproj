@@ -25,6 +25,7 @@
     <WebPSource>$(ProjectDir)..\..\cmake\WebPDecoder</WebPSource>
     <WebPBuild>$(IntDir)webp</WebPBuild>
     <WebPGenerator Condition="'$(WebPGenerator)'=='' and '$(VisualStudioVersion)'=='16.0'">Visual Studio 16 2019</WebPGenerator>
+    <WebPGenerator Condition="'$(WebPGenerator)'=='' and '$(VisualStudioVersion)'=='18.0'">Visual Studio 18 2026</WebPGenerator>
     <WebPGenerator Condition="'$(WebPGenerator)'==''">Visual Studio 17 2022</WebPGenerator>
     <WebPArch>$(Platform)</WebPArch>
     <WebPArch Condition="'$(xrPlatform)'=='x86'">Win32</WebPArch>
