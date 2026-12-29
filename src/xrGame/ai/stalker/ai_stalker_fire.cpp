@@ -3443,7 +3443,7 @@ void CAI_Stalker::can_kill_entity_from(const Fvector& position, Fvector directio
     auto& ctx = stalker_ff;
     auto& batch = ctx.batch;
     ObjectHandlerJoin join{batch};
-#if defined(XR_PERF_METRICS) && defined(XR_ARCHITECTURE_X64)
+#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
     if (WeaponRayGeometry::Enabled() && xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler)
         WeaponRayGeometry::Get().start_recording(ID());
     const PreparedSkeletonRay::PickScope skeletonPick(ctx.candidates.size());
