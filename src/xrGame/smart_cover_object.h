@@ -24,6 +24,7 @@ private:
 
 private:
     cover const* m_cover{};
+    bool m_script_only{};
     float m_enter_min_enemy_distance;
     float m_exit_min_enemy_distance;
 
@@ -50,6 +51,8 @@ public:
     IC float const& enter_min_enemy_distance() const;
     IC float const& exit_min_enemy_distance() const;
     IC cover const& get_cover() const;
+    bool has_cover() const { return m_cover != nullptr; }
+    bool script_only() const { return m_script_only; }
 
 private:
     DECLARE_SCRIPT_REGISTER_FUNCTION(CGameObject);

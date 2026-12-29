@@ -20,6 +20,7 @@
 #include "smart_cover_loophole.h"
 #include "smart_cover_storage.h"
 #include "smart_cover_object.h"
+#include "npc_cpp_profile.h"
 
 #define MIN_COVER_VALUE 16
 
@@ -119,14 +120,9 @@ void CCoverManager::clear_covers(PointVector& covers)
     PointVector::iterator E = covers.end();
     for (; I != E; ++I)
     {
+        // Smart points are owned by the name index, including script-only points outside the tree.
         if (!(*I)->m_is_smart_cover)
-        {
             xr_delete(*I);
-            continue;
-        }
-
-        smart_cover::cover* cover = (smart_cover::cover*)*I;
-        xr_delete(cover);
     }
 
     covers.clear();
@@ -140,12 +136,12 @@ void CCoverManager::clear()
     covers().all(m_nearest);
     clear_covers(m_nearest);
     m_covers->clear();
-    m_smart_covers.clear();
-    clear_covers(m_retired_static_covers);
-    for (Cover* cover : m_retired_smart_covers)
+    for (Cover* cover : m_smart_covers)
         xr_delete(cover);
-    m_retired_smart_covers.clear();
-    // Retired covers still hold references to descriptions owned by this storage.
+    m_smart_covers.clear();
+    for (auto& hidden : m_hidden_points)
+        clear_covers(hidden.second);
+    m_hidden_points.clear();
     xr_delete(m_smart_covers_storage);
     m_smart_covers_actual = false;
 }
@@ -180,12 +176,10 @@ void CCoverManager::remove_nearby_covers(smart_cover::cover const& cover, smart_
         std::sort(m_nearest.begin(), m_nearest.end());
         m_nearest.erase(std::unique(m_nearest.begin(), m_nearest.end()), m_nearest.end());
 
-        // Stalker cover evaluators may retain raw static CCoverPoint* until level teardown.
-        // Remove them from the quadtree now and defer deletion to clear().
         for (CCoverPoint* point : m_nearest)
         {
             m_covers->remove(point);
-            m_retired_static_covers.push_back(point);
+            m_hidden_points[&cover].push_back(point);
         }
         m_nearest.clear();
     }
@@ -197,8 +191,11 @@ CCoverManager::Cover const* CCoverManager::add_smart_cover(LPCSTR table_name, sm
     Cover* smart_cover =
         xr_new<Cover>(object, m_smart_covers_storage->description(table_name), is_combat_cover, can_fire, loopholes);
 
-    remove_nearby_covers(*smart_cover, object);
-    m_covers->insert(smart_cover);
+    if (!object.script_only())
+    {
+        remove_nearby_covers(*smart_cover, object);
+        m_covers->insert(smart_cover);
+    }
 
     m_smart_covers.push_back(smart_cover);
     m_smart_covers_actual = false;
@@ -212,12 +209,50 @@ void CCoverManager::remove_smart_cover(Cover const* cover) const
     if (found == m_smart_covers.end())
         return; // also safe if the level manager was cleared before net_Destroy
 
-    Cover* retired = *found;
-    m_covers->remove(retired);
+    Cover* removed = *found;
     m_smart_covers.erase(found);
     m_nearest.clear();
-    m_retired_smart_covers.push_back(retired);
-    m_smart_covers_actual = false;
+    if (!removed->get_object().script_only())
+        m_covers->remove(removed);
+
+    if (const auto hidden = m_hidden_points.find(removed); hidden != m_hidden_points.end())
+    {
+        for (CCoverPoint* point : hidden->second)
+        {
+            const auto other = std::find_if(m_smart_covers.begin(), m_smart_covers.end(), [point](const Cover* c)
+            {
+                const auto& object = c->get_object();
+                if (object.script_only())
+                    return false;
+                // Match the XZ radius used by quadtree::nearest on insertion.
+                const float radius2 = _sqr(object.Radius() + 1.f);
+                for (const auto* hole : c->loopholes())
+                    if (point->position().distance_to_xz_sqr(c->fov_position(*hole)) <= radius2)
+                        return object.inside(point->position());
+                return false;
+            });
+            if (other == m_smart_covers.end())
+                m_covers->insert(point);
+            else
+                m_hidden_points[*other].push_back(point);
+        }
+        m_hidden_points.erase(hidden);
+    }
+    // net_Destroy runs after serial and deferred relcase. Lua holds value snapshots.
+    const bool temporary = removed->get_object().script_only();
+    const shared_str profile = removed->get_description()->table_id();
+    xr_delete(removed);
+    if (temporary)
+    {
+        m_smart_covers_storage->forget_unused(profile);
+        if (npc_combat_stats::enabled())
+        {
+            static u32 released = 0;
+            if (++released == 1 || released % 256 == 0)
+                Msg("* [smart_cover] removed=%u indexed=%zu registered=%zu hidden_groups=%zu", released,
+                    m_covers->size(), m_smart_covers.size(), m_hidden_points.size());
+        }
+    }
 }
 
 class id_predicate_less
@@ -253,19 +288,7 @@ CCoverManager::Cover* CCoverManager::find_smart_cover(shared_str const& cover_id
 
     SmartCovers::iterator found =
         std::lower_bound(m_smart_covers.begin(), m_smart_covers.end(), cover_id, id_predicate_less());
-    return found != m_smart_covers.end() && (*found)->id()._get() == cover_id._get() ? *found : nullptr;
-}
-
-CCoverManager::Cover* CCoverManager::smart_cover(shared_str const& cover_id) const
-{
-    if (!m_smart_covers_actual)
-        actualize_smart_covers();
-
-    SmartCovers::iterator found =
-        std::lower_bound(m_smart_covers.begin(), m_smart_covers.end(), cover_id, id_predicate_less());
-
-    VERIFY2(((found != m_smart_covers.end()) && ((*found)->id()._get() == cover_id._get())),
-        make_string("smart_cover [%s] not found", cover_id.c_str()));
-
-    return (*found);
+    if (found == m_smart_covers.end() || (*found)->id() != cover_id || (*found)->get_object().getDestroy())
+        return nullptr;
+    return *found;
 }

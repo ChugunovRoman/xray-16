@@ -164,6 +164,10 @@ protected:
         u32 travel_point = 0;
         bool valid = false;
     } m_surface_route;
+    // Collision-only stair recovery, tied to one waypoint on one path.
+    bool m_step_collision = false;
+    float m_step_wait = 0.f;
+    u32 m_step_path = 0, m_step_index = 0;
 
 protected:
     float m_speed;

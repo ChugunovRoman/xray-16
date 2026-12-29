@@ -47,7 +47,13 @@ protected:
     collide::rq_results RQR;
     xr_vector<ISpatial*> r_spatial;
     IGameObject const* m_owner;
-    u32 m_trace_cursor{0};
+    static constexpr u32 MaxSightAgeMs = 1000;
+    struct TraceChoice
+    {
+        u32 index, age, priority;
+    };
+    xr_vector<TraceChoice> m_trace_order;
+    bool m_single_age_turn{false};
     // G6b: the merge swaps `seen` into `query` instead of copying it, so `seen` holds a stale list until the next
     // feel_vision_query. A merge without a query in between is a no-op then - as in the vanilla copy merge, where
     // seen == query after a merge (relcase drops an object from both).
@@ -61,6 +67,7 @@ private:
 
 protected:
     void feel_vision_merge_after_frustum(IGameObject* parent);
+    void collect_visible(xr_vector<IGameObject*>& result, bool consume);
 
 public:
     Vision(IGameObject const* owner);
@@ -76,12 +83,71 @@ public:
         IGameObject* O;
         float fuzzy; // note range: (-1[no]..1[yes])
         float Cache_vis;
+        u32 entered_ms;
+        u32 last_check_ms;
+        u32 last_ray_ms;
         u16 bone_id;
         // G6b: cp_LP / bone_id / cp_LAST not chosen yet - the merge adds an item without them and leaves them to the
         // first reader (feel_vision_init_mesh_point). Fits in the tail padding after bone_id.
         bool mesh_point_pending;
+        bool unread;
     };
     xr_vector<feel_visible_Item> feel_visible;
+
+protected:
+    // The serial and batched paths share one hard cap, including cache hits.
+    template <class Priority, class Trace>
+    void trace_visible(u32 budget, u32 now, const Priority& priority, const Trace& trace)
+    {
+        if (!budget)
+            return;
+
+        const u32 total = static_cast<u32>(feel_visible.size());
+        const auto check = [&](u32 i)
+        {
+            feel_visible[i].last_check_ms = now;
+            trace(i);
+        };
+        if (total <= budget)
+        {
+            for (u32 i = 0; i < total; ++i)
+                check(i);
+            return;
+        }
+
+        m_trace_order.clear();
+        m_trace_order.reserve(total);
+        for (u32 i = 0; i < total; ++i)
+        {
+            const auto& item = feel_visible[i];
+            m_trace_order.push_back({i, now - item.last_check_ms, priority(item)});
+        }
+
+        // Reserve a quarter for the oldest observations, alternating at budget 1.
+        // Partition disjoint ranges so a candidate can never consume two slots.
+        u32 reserve = _max(1u, budget / 4u);
+        if (budget == 1)
+        {
+            reserve = m_single_age_turn ? 1u : 0u;
+            m_single_age_turn = !m_single_age_turn;
+        }
+        const auto oldest = [](const TraceChoice& a, const TraceChoice& b)
+        {
+            return a.age != b.age ? a.age > b.age : a.index < b.index;
+        };
+        auto first = m_trace_order.begin();
+        auto end = m_trace_order.end();
+        if (reserve)
+            std::nth_element(first, first + reserve, end, oldest);
+        if (budget > reserve)
+            std::nth_element(first + reserve, first + budget, end, [&](const TraceChoice& a, const TraceChoice& b)
+            {
+                return a.priority != b.priority ? a.priority < b.priority : oldest(a, b);
+            });
+        for (u32 i = 0; i < budget; ++i)
+            check(m_trace_order[i].index);
+    }
+
 
 public:
     void feel_vision_clear();
@@ -97,15 +163,7 @@ public:
     // o_trace and CCustomMonster::eye_pp_s2_prepare (they compute cp_LAST themselves right after), get_vispoint, the
     // debug draw. Same thread and lock (m_vision_mtx) as the merge that added the item.
     void feel_vision_init_mesh_point(feel_visible_Item& item, bool with_last);
-    void feel_vision_get(xr_vector<IGameObject*>& R)
-    {
-        std::lock_guard<std::recursive_mutex> lock(m_vision_mtx);
-        R.clear();
-        xr_vector<feel_visible_Item>::iterator I = feel_visible.begin(), E = feel_visible.end();
-        for (; I != E; ++I)
-            if (positive(I->fuzzy))
-                R.push_back(I->O);
-    }
+    void feel_vision_get(xr_vector<IGameObject*>& R) { collect_visible(R, true); }
     Fvector feel_vision_get_vispoint(IGameObject* _O)
     {
         std::lock_guard<std::recursive_mutex> lock(m_vision_mtx);

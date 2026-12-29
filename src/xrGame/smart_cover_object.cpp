@@ -17,6 +17,7 @@
 #include "xrAICore/Navigation/ai_object_location.h"
 #include "smart_cover.h"
 #include "smart_cover_description.h"
+#include "xrScriptEngine/script_engine.hpp"
 #include "smart_cover_loophole.h"
 #include "xrEngine/xr_collide_form.h"
 
@@ -64,10 +65,22 @@ bool object::net_Spawn(CSE_Abstract* server_entity)
 
     spatial.type &= ~STYPE_VISIBLEFORAI;
 
+    m_script_only = !smart_cover->m_is_combat_cover && !smart_cover->can_save();
     m_enter_min_enemy_distance = smart_cover->m_enter_min_enemy_distance;
     m_exit_min_enemy_distance = smart_cover->m_exit_min_enemy_distance;
 
-    if (ai().get_alife() && smart_cover->m_description.size())
+    bool available = smart_cover->m_description.size() != 0;
+    if (m_script_only && available)
+    {
+        // An addon can unload after the server queued M_SPAWN but before this frame.
+        // Leave the object inert until GE_DESTROY when its definition has disappeared.
+        luabind::object descriptions;
+        const auto& holes = smart_cover->m_available_loopholes;
+        available = GEnv.ScriptEngine->function_object("smart_covers.descriptions", descriptions, LUA_TTABLE) &&
+            luabind::type(descriptions[smart_cover->m_description.c_str()]) == LUA_TTABLE &&
+            holes.is_valid() && luabind::type(holes) == LUA_TTABLE && luabind::iterator(holes) != luabind::iterator();
+    }
+    if (ai().get_alife() && available)
         m_cover = ai().cover_manager().add_smart_cover(smart_cover->m_description.c_str(), *this,
             smart_cover->m_is_combat_cover ? true : false, smart_cover->m_can_fire ? true : false,
             smart_cover->m_available_loopholes);
@@ -164,66 +177,24 @@ bool object::inside(Fvector const& position) const
     CCF_Shape* shape = static_cast<CCF_Shape*>(GetCForm());
     VERIFY(shape);
 
-    typedef xr_vector<CCF_Shape::shape_def> Shapes;
-    Shapes::const_iterator i = shape->shapes.begin();
-    Shapes::const_iterator e = shape->shapes.end();
-    for (; i != e; ++i)
+    Fmatrix inverse;
+    inverse.invert(XFORM());
+    Fvector local;
+    inverse.transform_tiny(local, position);
+    for (const auto& part : shape->shapes)
     {
-        switch ((*i).type)
+        if (part.type == CShapeData::cfSphere)
         {
-        case 0:
-        {
-            if ((*i).data.sphere.P.distance_to(position) <= (*i).data.sphere.R)
-                return (true);
-
-            continue;
+            if (part.data.sphere.P.distance_to_sqr(local) <= _sqr(part.data.sphere.R))
+                return true;
         }
-        case 1:
+        else if (part.type == CShapeData::cfBox)
         {
-            Fmatrix matrix;
-            const Fmatrix& box = (*i).data.box;
-            matrix.mul_43(XFORM(), box);
-            Fvector A, B[8];
-            Fplane plane;
-            A.set(-.5f, -.5f, -.5f);
-            matrix.transform_tiny(B[0], A);
-            A.set(-.5f, -.5f, +.5f);
-            matrix.transform_tiny(B[1], A);
-            A.set(-.5f, +.5f, +.5f);
-            matrix.transform_tiny(B[2], A);
-            A.set(-.5f, +.5f, -.5f);
-            matrix.transform_tiny(B[3], A);
-            A.set(+.5f, +.5f, +.5f);
-            matrix.transform_tiny(B[4], A);
-            A.set(+.5f, +.5f, -.5f);
-            matrix.transform_tiny(B[5], A);
-            A.set(+.5f, -.5f, +.5f);
-            matrix.transform_tiny(B[6], A);
-            A.set(+.5f, -.5f, -.5f);
-            matrix.transform_tiny(B[7], A);
-
-            plane.build(B[0], B[3], B[5]);
-            if (plane.classify(position) <= 0.f)
-                return (true);
-            plane.build(B[1], B[2], B[3]);
-            if (plane.classify(position) <= 0.f)
-                return (true);
-            plane.build(B[6], B[5], B[4]);
-            if (plane.classify(position) <= 0.f)
-                return (true);
-            plane.build(B[4], B[2], B[1]);
-            if (plane.classify(position) <= 0.f)
-                return (true);
-            plane.build(B[3], B[2], B[4]);
-            if (plane.classify(position) <= 0.f)
-                return (true);
-            plane.build(B[1], B[0], B[6]);
-            if (plane.classify(position) <= 0.f)
-                return (true);
-
-            continue;
-        }
-        default: NODEFAULT;
+            // CCF_Shape caches the inverse scaled box. All three axes must be inside.
+            Fvector unit;
+            part.data.ibox.transform_tiny(unit, local);
+            if (_abs(unit.x) <= .5f && _abs(unit.y) <= .5f && _abs(unit.z) <= .5f)
+                return true;
         }
     }
 

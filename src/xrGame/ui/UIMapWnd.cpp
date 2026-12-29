@@ -1529,6 +1529,14 @@ bool CUIMapWnd::UpdateZoom(bool b_zoom_in)
     return true;
 }
 
+static bool SameMapSpot(const CMapLocation* location, u16 expected, const shared_str& type)
+{
+    u16 id;
+    shared_str found;
+    return g_pGameLevel && Level().MapManager().FindLocationInfo(location, id, found) &&
+        id == expected && found == type;
+}
+
 void CUIMapWnd::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
 {
     //	inherited::SendMessage( pWnd, msg, pData);
@@ -1537,7 +1545,8 @@ void CUIMapWnd::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
     if (pWnd == m_UIPropertiesBox && msg == PROPERTY_CLICKED && m_UIPropertiesBox->GetClickedItem())
     {
         luabind::functor<void> funct;
-        if (GEnv.ScriptEngine->functor("pda.property_box_clicked", funct))
+        if (SameMapSpot(m_cur_location, m_menu_spot_id, m_menu_spot_type) &&
+            GEnv.ScriptEngine->functor("pda.property_box_clicked", funct))
             funct(m_UIPropertiesBox, m_cur_location);
     }
 }
@@ -1612,6 +1621,7 @@ void CUIMapWnd::ActivatePropertiesBox(CUIWindow* w)
 {
     m_UIPropertiesBox->RemoveAll();
 
+    m_cur_location = nullptr;
     CMapSpot* sp = smart_cast<CMapSpot*>(w);
     if (!sp)
         return;
@@ -1635,6 +1645,37 @@ void CUIMapWnd::SpotPressed(CMapLocation* location, int button)
     shared_str spot_type;
     if (!Level().MapManager().FindLocationInfo(location, id, spot_type))
         return;
+    // A small marker inside a large ring wins before either Lua callback runs.
+    // Equal areas preserve the original z order. Never probe providers for menu items.
+    if (button == 1 && !location->IsUserDefined())
+    {
+        float smallest = flt_max;
+        CMapLocation* candidate = location;
+        for (const auto& [name, map] : GameMaps())
+        {
+            auto* lm = smart_cast<CUILevelMap*>(map);
+            if (!lm || !lm->IsShown() || !lm->IsEnabled())
+                continue;
+            const auto& children = lm->GetChildWndList();
+            for (auto it = children.rbegin(); it != children.rend(); ++it)
+            {
+                auto* spot = smart_cast<CMapSpot*>(*it);
+                if (!spot || !spot->IsShown() || !spot->IsEnabled() || !spot->MapLocation())
+                    continue;
+                Frect rect;
+                spot->GetAbsoluteRect(rect);
+                const float area = rect.width() * rect.height();
+                if (rect.in(cursor.x, cursor.y) && (area < smallest ||
+                    (area == smallest && spot->MapLocation() == location)))
+                {
+                    smallest = area;
+                    candidate = spot->MapLocation();
+                }
+            }
+        }
+        if (candidate != location && Level().MapManager().FindLocationInfo(candidate, id, spot_type))
+            location = candidate;
+    }
     press.down = true;
     press.pos = cursor;
     press.location = location;
@@ -1675,7 +1716,10 @@ void CUIMapWnd::MapClickUp(int button, const SMapPress& press, const Fvector2& c
         if (click && MapClickToScript(button_names[button], location))
             return;
         if (location)
-            ShowSpotMenu(location);
+        {
+            if (SameMapSpot(location, press.spot_id, press.spot_type))
+                ShowSpotMenu(location);
+        }
         else
             ActivateEmptyMapMenu();
         return;
@@ -1686,7 +1730,7 @@ void CUIMapWnd::MapClickUp(int button, const SMapPress& press, const Fvector2& c
     if (MapClickToScript(button_names[button], location))
         return;
     // the left click on a task spot: the task becomes active (Lua did not take the click)
-    if (button == 0 && location && !location->Released())
+    if (button == 0 && location && SameMapSpot(location, press.spot_id, press.spot_type))
         ActivateSpotTask(location);
 }
 
@@ -1694,94 +1738,36 @@ bool CUIMapWnd::FillPropertiesBox(CMapLocation* location)
 {
     m_UIPropertiesBox->RemoveAll();
 
-    m_cur_location = location;
-    if (!m_cur_location || m_cur_location->Released())
+    m_cur_location = nullptr;
+    u16 id;
+    shared_str type;
+    luabind::functor<void> fill;
+    if (!g_pGameLevel || !Level().MapManager().FindLocationInfo(location, id, type) ||
+        !GEnv.ScriptEngine->functor("pda.property_box_add_properties", fill))
+        return false;
+
+    const shared_str hint = location->GetHint();
+    if (!SameMapSpot(location, id, type))
+        return false;
+    const shared_str level = location->GetLevelName();
+    fill(m_UIPropertiesBox, id, level.c_str(), hint.c_str(), location->IsUserDefined(), type.c_str() ? type.c_str() : "");
+    if (!SameMapSpot(location, id, type))
     {
-        m_cur_location = nullptr;
+        m_UIPropertiesBox->RemoveAll();
         return false;
     }
 
-    luabind::functor<void> funct;
-    if (GEnv.ScriptEngine->functor("pda.property_box_add_properties", funct))
-    {
-        // GetHint may run the hint provider of the spot, which may remove this very location (it is deleted in the
-        // next CMapManager::Update): then no box, m_cur_location must not outlive the frame
-        LPCSTR hint = m_cur_location->GetHint();
-        if (m_cur_location->Released())
-        {
-            m_cur_location = nullptr;
-            return false;
-        }
-        // P46 stage 2: a spot the player made with the map tool (user defined) and its spot type go to Lua too - the
-        // one menu of gw_map_menu shows its lines (the engine box does not show any more: its own rename / delete
-        // lines had no handler)
-        const shared_str spot_type = SpotTypeOf(m_cur_location);
-        funct(m_UIPropertiesBox, m_cur_location->ObjectID(), (LPCSTR)m_cur_location->GetLevelName().c_str(), hint,
-            m_cur_location->IsUserDefined(), spot_type.c_str() ? spot_type.c_str() : "");
-    }
-
+    m_cur_location = location;
+    m_menu_spot_id = id;
+    m_menu_spot_type = type;
+    // The GW menu may already be visible even when the legacy native box is empty.
     return m_UIPropertiesBox->GetItemsCount() > 0;
 }
 
 void CUIMapWnd::ShowSpotMenu(CMapLocation* location)
 {
-    m_UIPropertiesBox->RemoveAll();
-
-    bool filled = FillPropertiesBox(location);
-    if (!filled)
-    {
-        // Map spots overlap, and the click goes to the topmost one. A squad inside the ring of an anomaly field
-        // could not be selected when the ring took the click and gave no menu. Try every other shown spot under the
-        // cursor from smallest to largest area until one gives a menu.
-        const Fvector2 cursor = GetUICursor().GetCursorPosition();
-        xr_vector<std::pair<float, CMapLocation*>> others;
-        for (const auto& [name, map] : GameMaps())
-        {
-            auto* levelMap = smart_cast<CUILevelMap*>(map);
-            if (!levelMap || !levelMap->IsShown())
-                continue;
-            for (CUIWindow* child : levelMap->GetChildWndList())
-            {
-                CMapSpot* other = smart_cast<CMapSpot*>(child);
-                if (!other || !other->IsShown())
-                    continue;
-                CMapLocation* otherLoc = other->MapLocation();
-                if (!otherLoc || otherLoc == location || otherLoc->Released())
-                    continue;
-                Frect rect;
-                other->GetAbsoluteRect(rect);
-                if (rect.in(cursor.x, cursor.y))
-                    others.emplace_back(rect.width() * rect.height(), otherLoc);
-            }
-        }
-        std::sort(others.begin(), others.end(),
-            [](const std::pair<float, CMapLocation*>& a, const std::pair<float, CMapLocation*>& b) {
-                return a.first < b.first;
-            });
-
-        xr_vector<CMapLocation*> tried;
-        if (location)
-            tried.push_back(location);
-        for (const auto& item : others)
-        {
-            CMapLocation* candidate = item.second;
-            if (std::find(tried.begin(), tried.end(), candidate) != tried.end())
-                continue;
-            tried.push_back(candidate);
-            if (FillPropertiesBox(candidate))
-            {
-                filled = true;
-                break;
-            }
-        }
-    }
-
-    if (!filled)
-    {
-        m_UIPropertiesBox->RemoveAll();
-        m_cur_location = nullptr;
+    if (!FillPropertiesBox(location))
         return;
-    }
 
     m_UIPropertiesBox->AutoUpdateSize();
 

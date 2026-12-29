@@ -10,6 +10,7 @@
 
 #include "Actor.h"
 #include "GameObject.h"
+#include "npc_cpp_profile.h"
 #include "HangingLamp.h"
 #include "InventoryBox.h"
 #include "ai/stalker/ai_stalker.h"
@@ -811,6 +812,8 @@ void NpcUpdate(const CGameObject* npc)
     // (npc, storage): the second argument is db.storage[id] in Lua, which the engine does not know; plugins get
     // GWP_T_LUA_REF, Lua subscribers the table through the adapter of axr_main.script
     const GwpValue args[] = { events::Object(npc->ID()), BinderPlaceholder() };
+    if (npc_combat_stats::enabled())
+        npc_combat_stats::sample(npc_combat_stats::Event::Callback, npc->ID(), npc->spawn_time());
     events::Emit(GW_EVENT_ID("npc_on_update"), args, 2);
 }
 

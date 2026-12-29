@@ -80,7 +80,8 @@ public:
 
     inline bool operator()(door* const door) const
     {
-        if (door->is_locked(m_state))
+        // Releasing this actor's claim is safe even if a script locked the door mid-crossing.
+        if (door->is_locked(m_state) && m_state != doors::door_state_closed)
             return false;
 
         Fmatrix matrix = door->get_matrix();
@@ -218,13 +219,21 @@ bool actor::update_doors(doors_type const& detected_doors, float const average_s
         xr_alloca(detected_doors_count * sizeof(doors_type::value_type)), detected_doors_count);
 
     float const check_distance = average_speed * g_door_open_time + g_door_length;
+    const float stop_distance = g_door_length + average_speed * float(m_object.client_update_delta()) * .001f;
+    bool ready = true;
 
     doors_type::const_iterator i = detected_doors.begin();
     doors_type::const_iterator e = detected_doors.end();
     for (; i != e; ++i)
     {
-        if ((*i)->is_locked(door_state_open))
+        Fmatrix leaf;
+        Fvector span;
+        if ((*i)->locked_leaf(leaf, span))
+        {
+            if (movement.is_going_through(leaf, span, stop_distance) >= 0.f)
+                ready = false;
             continue;
+        }
 
         Fmatrix const& matrix = (*i)->get_matrix();
         float const distance_to_closed =
@@ -238,7 +247,7 @@ bool actor::update_doors(doors_type const& detected_doors, float const average_s
     process_doors(average_speed, m_open_doors, new_doors_to_open, door_state_open, door_state_closed);
     process_doors(average_speed, m_closed_doors, new_doors_to_close, door_state_closed, door_state_open);
 
-    return true;
+    return ready;
 }
 
 #ifdef DEBUG

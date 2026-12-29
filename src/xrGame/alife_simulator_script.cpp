@@ -9,12 +9,15 @@
 #include "pch_script.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
 
+#include "ai_monster_space.h"
+#include "script_game_object.h"
 #include "alife_simulator.h"
 #include "ai_space.h"
 #include "alife_object_registry.h"
 #include "alife_story_registry.h"
 #include "xrScriptEngine/script_engine.hpp"
 #include "xrServer_Objects_ALife_Monsters.h"
+#include "xrServerEntities/xrServer_Objects_Alife_Smartcovers.h"
 #include "restriction_space.h"
 #include "alife_graph_registry.h"
 #include "alife_spawn_registry.h"
@@ -27,6 +30,7 @@
 #include "xrAICore/Navigation/level_graph.h"
 
 #include "xrNetServer/NET_Messages.h"
+#include "ai/zone_tactics/temporary_cover.h"
 #include "addon_api_alife_ext.h"
 #include "xrEngine/IGame_Level.h"
 #include "xrEngine/xr_object_list.h"
@@ -227,6 +231,91 @@ CSE_Abstract* CALifeSimulator__create_smart(CALifeSimulator* self, pcstr section
         ALife::_OBJECT_ID(-1), true, name);
 }
 
+// Build the server object before on_before_register publishes it. The script class supplies
+// the very same loophole table that STATE_Write and the online smart cover both read.
+static CSE_Abstract* create_temporary_smart_cover(CALifeSimulator* self, pcstr section, u32 vertex,
+    pcstr profile, float yaw)
+{
+    if (alife_registry_locked("create_temporary_smart_cover") || !g_pGameLevel || !self->graph().actor() ||
+        !section || !*section || xr_strlen(section) > 200 ||
+        !profile || !*profile || xr_strlen(profile) > 128 || !_valid(yaw) ||
+        !pSettings->section_exist(section) || !pSettings->line_exist(section, "class") ||
+        pSettings->r_clsid(section, "class") != xray::make_clsid("SMRT_C_S") ||
+        !pSettings->read_if_exists<bool>(section, "temporary", false) ||
+        pSettings->read_if_exists<bool>(section, "is_combat_cover", true) ||
+        !pSettings->line_exist(section, "enter_min_enemy_distance") ||
+        !pSettings->line_exist(section, "exit_min_enemy_distance") ||
+        !ai().get_game_graph() || !ai().get_level_graph() || !ai().get_cross_table() ||
+        !ai().level_graph().valid_vertex_id(vertex) || vertex >= ai().cross_table().header().level_vertex_count() ||
+        !self->server().HasEnoughIDs(2))
+        return nullptr;
+
+    const auto game = ai().cross_table().vertex(vertex).game_vertex_id();
+    const auto level = ai().level_graph().level_id();
+    if (!ai().game_graph().valid_vertex_id(game) || ai().game_graph().vertex(game)->level_id() != level)
+        return nullptr;
+
+    for (pcstr c = profile; *c; ++c)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '_'))
+            return nullptr;
+
+    luabind::object descriptions, occupied;
+    if (!GEnv.ScriptEngine->function_object("smart_covers.descriptions", descriptions, LUA_TTABLE) ||
+        !GEnv.ScriptEngine->function_object("se_smart_cover.registered_smartcovers_by_lv_id", occupied, LUA_TTABLE))
+        return nullptr;
+    const luabind::object slots = occupied[u32(level)];
+    if (luabind::type(slots) == LUA_TTABLE && luabind::type(slots[vertex]) != LUA_TNIL)
+        return nullptr;
+
+    // A trusted smart-cover description must already exist, just like a level-authored one.
+    const luabind::object definition = descriptions[profile];
+    if (luabind::type(definition) != LUA_TTABLE || luabind::type(definition["transitions"]) != LUA_TTABLE ||
+        luabind::type(definition["loopholes"]) != LUA_TTABLE)
+        return nullptr;
+    const luabind::object holes = definition["loopholes"];
+    xr_vector<shared_str> names;
+    for (luabind::iterator i(holes), end; i != end; ++i)
+    {
+        const luabind::object hole = *i;
+        if (luabind::type(hole) != LUA_TTABLE || luabind::type(hole["id"]) != LUA_TSTRING)
+            return nullptr;
+        const pcstr name = luabind::object_cast<pcstr>(hole["id"]);
+        if (!name || !*name || xr_strlen(name) > 128 || names.size() >= 255)
+            return nullptr;
+        names.emplace_back(name);
+    }
+    if (names.empty())
+        return nullptr;
+
+    const Fvector position = ai().level_graph().vertex_position(vertex);
+    CSE_Abstract* item = self->spawn_item(section, position, vertex, game, u16(-1), false);
+    auto* cover = smart_cast<CSE_SmartCover*>(item);
+    if (!cover || !cover->m_available_loopholes.is_valid() || luabind::type(cover->m_available_loopholes) != LUA_TTABLE)
+    {
+        if (item)
+        {
+            self->server().FreeID(item->ID, 0);
+            F_entity_Destroy(item);
+        }
+        return nullptr;
+    }
+    cover->m_description = profile;
+    cover->o_Angle.set(0.f, angle_normalize_signed(yaw), 0.f);
+    CShapeData::shape_def shape{};
+    shape.type = CShapeData::cfSphere;
+    shape.data.sphere.P.set(0.f, 1.f, 0.f);
+    shape.data.sphere.R = .5f;
+    cover->shapes.push_back(shape);
+    for (const auto& name : names)
+        cover->m_available_loopholes[name.c_str()] = true;
+    self->register_object(cover, true);
+    // The full ALife switch pass may take longer than a combat order. Queue this
+    // local non-combat object now. Its client is still created asynchronously.
+    if (!cover->m_bOnline)
+        self->switch_online(cover);
+    return item;
+}
+
 CSE_Abstract* CALifeSimulator__spawn_item2(CALifeSimulator* self, LPCSTR section, const Fvector& position,
     u32 level_vertex_id, GameGraph::_GRAPH_ID game_vertex_id, ALife::_OBJECT_ID id_parent)
 {
@@ -379,6 +468,119 @@ void CALifeSimulator__release(CALifeSimulator* self, CSE_Abstract* object, bool)
     packet.w_u16(object->ID);
     Level().Send(packet, net_flags(TRUE, TRUE));
 }
+
+namespace zone_tactics
+{
+// Only the simulator thread touches this registry. Never hold an iterator
+// over a spawn or release: both can re-enter through registration events.
+static xr_map<u32, TemporaryCover> temporary;
+
+void reset_temporary_covers()
+{
+    temporary.clear();
+}
+
+void forget_temporary_cover(const CSE_Abstract* object)
+{
+    for (auto it = temporary.begin(); it != temporary.end(); ++it)
+    {
+        if (it->second.identity != object)
+            continue;
+        unpin_position(it->second.seat, it->first);
+        temporary.erase(it);
+        return;
+    }
+}
+
+static CSE_Abstract* create_reserved_smart_cover(CALifeSimulator* sim, pcstr section, u32 seat, pcstr profile,
+    float yaw, u32 owner, u32 token)
+{
+    if (!sim || !pin_position(seat, owner, token))
+        return nullptr;
+    auto* se = create_temporary_smart_cover(sim, section, seat, profile, yaw);
+    if (!se)
+    {
+        unpin_position(seat, token);
+        return nullptr;
+    }
+    temporary.emplace(token, TemporaryCover{se, seat, owner, se->ID});
+    return se;
+}
+
+static CSE_ALifeDynamicObject* managed_object(CALifeSimulator* sim, const TemporaryCover& c)
+{
+    auto* se = sim == ai().get_alife() ? ai().alife().objects().object(u16(c.id), true) : nullptr;
+    return se && static_cast<CSE_Abstract*>(se) == c.identity ? se : nullptr;
+}
+
+static bool combat_cover_active(CALifeSimulator* sim, u32 token, u32 id)
+{
+    const auto it = temporary.find(token);
+    return sim && it != temporary.end() && it->second.id == id && managed_object(sim, it->second);
+}
+
+static bool enter_combat_cover(CALifeSimulator* sim, u32 token, CScriptGameObject* npc,
+    CScriptGameObject* obj, const Fvector& aim, const luabind::functor<void>& selector)
+{
+    const auto it = temporary.find(token);
+    if (!sim || !npc || !obj || !selector || !_valid(aim) || it == temporary.end() ||
+        it->second.owner != npc->ID() || it->second.id != obj->ID() || it->second.releasing ||
+        !managed_object(sim, it->second) || !npc->IsStalker() || !npc->Alive() || npc->in_smart_cover())
+        return false;
+    const shared_str name = obj->cName();
+    pcstr dest = npc->get_dest_smart_cover_name();
+    if (!name.size() || (dest && *dest) || !npc->suitable_smart_cover(obj) ||
+        !npc->in_loophole_fov(name.c_str(), "fire", aim) || !npc->in_loophole_range(name.c_str(), "fire", aim))
+        return false;
+    const bool previous = npc->use_smart_covers_only();
+    npc->use_smart_covers_only(true);
+    npc->set_movement_type(MonsterSpace::eMovementTypeRun);
+    npc->set_dest_smart_cover(name.c_str());
+    dest = npc->get_dest_smart_cover_name();
+    if (!dest || xr_strcmp(dest, name.c_str()))
+    {
+        npc->use_smart_covers_only(previous);
+        return false;
+    }
+    npc->set_dest_loophole("fire");
+    npc->set_smart_cover_target(aim);
+    npc->set_smart_cover_target_selector(selector);
+    return true;
+}
+
+// True only once the object is gone. An online GE_DESTROY is asynchronous.
+static bool retire_combat_cover(CALifeSimulator* sim, u32 token, CScriptGameObject* npc, bool force)
+{
+    const auto it = temporary.find(token);
+    if (it == temporary.end())
+        return true;
+    if (!sim || alife_registry_locked("retire_combat_cover"))
+        return false;
+    auto& c = it->second;
+    auto* se = managed_object(sim, c);
+    if (!se)
+    {
+        unpin_position(c.seat, token);
+        temporary.erase(it);
+        return true;
+    }
+    if (c.releasing)
+        return false;
+    if (!force && npc && npc->ID() == c.owner && npc->Alive() && npc->IsStalker() && npc->in_smart_cover())
+    {
+        if (!c.waiting)
+        {
+            c.waiting = true;
+            c.exitStart = Device.dwTimeGlobal;
+        }
+        if (Device.dwTimeGlobal - c.exitStart < 8000)
+            return false;
+    }
+    c.releasing = true;
+    CALifeSimulator__release(sim, se, true);
+    return temporary.find(token) == temporary.end();
+}
+} // namespace zone_tactics
 
 LPCSTR get_level_name(const CALifeSimulator* self, int level_id)
 {
@@ -707,7 +909,7 @@ void CALifeSimulator::script_register(lua_State* luaState)
         lua_pushvalue(luaState, -1);
         lua_setglobal(luaState, "_gw_internal");
     }
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     extern bool use_enemy_conditions();
     if (use_enemy_conditions())
     {
@@ -755,6 +957,11 @@ void CALifeSimulator::script_register(lua_State* luaState)
             .def("remove_out_restriction", &remove_out_restriction)
             .def("remove_all_restrictions", &CALifeSimulator::remove_all_restrictions)
             .def("create_smart", &CALifeSimulator__create_smart)
+            .def("create_reserved_smart_cover", &zone_tactics::create_reserved_smart_cover)
+            .def("combat_cover_active", &zone_tactics::combat_cover_active)
+            .def("enter_combat_cover", &zone_tactics::enter_combat_cover)
+            .def("retire_combat_cover", &zone_tactics::retire_combat_cover)
+            .def("create_temporary_smart_cover", &create_temporary_smart_cover)
             .def("create", &CALifeSimulator__create)
             .def("create", &CALifeSimulator__spawn_item2)
             .def("create", &CALifeSimulator__spawn_item)

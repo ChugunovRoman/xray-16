@@ -1,6 +1,11 @@
 #include "StdAfx.h"
 
 #include "npc_cpp_profile.h"
+#include "performance_cvars.h"
+#include "xrEngine/Feel_Vision.h"
+#include "xrEngine/xrSheduler.h"
+#include <mutex>
+#include <unordered_map>
 #include "addon_api_console.h"
 
 #include <atomic>
@@ -8,6 +13,85 @@
 #include <cstring>
 
 #include "xrCore/Threading/Lock.hpp"
+
+extern int npc_ff_pick_cache_ms;
+extern int npc_ff_pick_cache_frames;
+
+// Opt-in, independent of the detailed CPU profiler. Keep timestamps across
+// windows, but never combine two objects that reused the same network ID.
+void npc_combat_stats::sample(Event event, u32 value, u32 spawn)
+{
+    struct Stamp
+    {
+        u32 spawn{}, last[3]{};
+    };
+    struct Interval
+    {
+        u64 sum{};
+        u32 n{};
+        double mean() const { return n ? double(sum) / n : 0.; }
+        void add(u32 ms) { sum += ms; ++n; }
+    };
+    struct Window
+    {
+        Interval gap[3], detection;
+        u32 sightAge{}, actual{}, shots{}, deaths{}, hidden{};
+    };
+    static std::mutex mutex;
+    std::lock_guard<std::mutex> guard(mutex);
+    static std::unordered_map<u32, Stamp> stamps;
+    static Window window;
+    const u32 now = Device.dwTimeGlobal;
+    static u32 begin = now;
+    if (now < begin)
+    {
+        begin = now;
+        stamps.clear();
+        window = {};
+    }
+
+    switch (event)
+    {
+    case Event::Schedule:
+    case Event::Binder:
+    case Event::Callback:
+    {
+        const auto i = static_cast<u32>(event);
+        auto& stamp = stamps[value];
+        if (stamp.spawn != spawn)
+        {
+            stamp = {};
+            stamp.spawn = spawn;
+        }
+        if (stamp.last[i] && stamp.last[i] <= now)
+            window.gap[i].add(now - stamp.last[i]);
+        stamp.last[i] = now;
+        break;
+    }
+    case Event::SightAge: window.sightAge = _max(window.sightAge, value); break;
+    case Event::Detection: window.detection.add(value); break;
+    case Event::Actual: ++window.actual; break;
+    case Event::Shot: ++window.shots; break;
+    case Event::Death: ++window.deaths; break;
+    case Event::HiddenCooldown: ++window.hidden; break;
+    }
+    if (event != Event::Schedule || now - begin < 5000u)
+        return;
+
+    Msg("* [npc_combat] ms=%u shed=%d/%d/%d/%d vision=%d ff=%d/%d binder=%u cb=%u/%u/%u "
+        "planner=%.0f/%.0f/%u/%u gaps_ms=%.1f/%.1f/%.1f n=%u/%u/%u age_max=%u detect_ms=%.1f "
+        "detections=%u actual=%u shots=%u deaths=%u hidden=%u",
+        now - begin, ps_shed_budget_min_ms, ps_shed_budget_ms, ps_shed_budget_wait_target_us, ps_shed_max_steps,
+        npc_perf_vision_rays_per_npc, npc_ff_pick_cache_ms, npc_ff_pick_cache_frames, npc_perf_binder_near_interval_ms,
+        npc_perf_motivator_callback_near_interval, npc_perf_motivator_callback_medium_interval,
+        npc_perf_motivator_callback_far_interval, npc_perf_planner_near_dist, npc_perf_planner_medium_dist,
+        npc_perf_planner_solve_interval_combat_near_ms, npc_perf_planner_actuality_interval_combat_ms,
+        window.gap[0].mean(), window.gap[1].mean(), window.gap[2].mean(),
+        window.gap[0].n, window.gap[1].n, window.gap[2].n, window.sightAge, window.detection.mean(),
+        window.detection.n, window.actual, window.shots, window.deaths, window.hidden);
+    begin = now;
+    window = {};
+}
 
 namespace
 {

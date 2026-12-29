@@ -99,7 +99,7 @@ public:
         return true;
     }
 
-#if XR_PERF_METRICS
+#if defined(XR_ARCHITECTURE_X64)
     void remember_batch_request(bool prepare_budget_tail = false);
 #endif
 
@@ -117,7 +117,7 @@ public:
         if (m_deferred)
             return;
 
-#if XR_PERF_METRICS
+#if defined(XR_ARCHITECTURE_X64)
         remember_batch_request();
 #endif
         PERF_INC(path_builder_queued);

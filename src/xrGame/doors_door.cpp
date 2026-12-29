@@ -8,6 +8,9 @@
 #include "addon_object_events.h"
 #include "doors_door.h"
 #include "PhysicObject.h"
+#include "ai_obstacle.h"
+#include "Include/xrRender/Kinematics.h"
+#include "xrPhysics/PhysicsShell.h"
 #include "xrScriptEngine/script_callback_ex.h"
 #include "script_game_object.h"
 // CScriptGameObject::object() is an inline defined in script_game_object_impl.h: without it a CMake unity batch
@@ -117,6 +120,39 @@ Fvector const& door::get_vector(door_state const state) const
         return m_closed_vector;
 }
 
+// Use the moving physics box, including its hinge offset. Script notifications describe only
+// the two end positions and can lag behind a lock applied during a swing.
+bool door::locked_leaf(Fmatrix& matrix, Fvector& span) const
+{
+    if (!m_locked)
+        return false;
+
+    auto* shell = m_object.PPhysicsShell();
+    auto* visual = m_object.Visual() ? m_object.Visual()->dcast_PKinematics() : nullptr;
+    if (visual && shell && shell->isFullActive())
+    {
+        const u16 id = visual->LL_BoneID("door");
+        if (auto* element = id != BI_NONE ? shell->get_Element(id) : nullptr)
+        {
+            const auto& shape = visual->LL_GetData(id).shape;
+            if (shape.type == SBoneShape::stBox)
+            {
+                const Fobb& box = shape.box;
+                element->GetGlobalTransformDynamic(&matrix);
+                span.mul(box.m_rotate.i, 2.f * box.m_halfsize.x);
+                Fvector origin;
+                matrix.transform_tiny(origin, Fvector().mad(box.m_translate, span, -.5f));
+                matrix.c = origin;
+                return true;
+            }
+        }
+    }
+
+    matrix = get_matrix();
+    span = get_vector(m_state);
+    return true;
+}
+
 bool door::is_locked(door_state const state) const
 {
     VERIFY(valid(state));
@@ -155,6 +191,9 @@ void door::lock()
     if (m_locked)
         return;
     m_locked = true;
+    m_object.set_ai_obstacle(true);
+    if (m_object.is_spawned())
+        m_object.obstacle().on_move();
 #ifdef DEBUG
     if (g_debug_doors)
         Msg("door[%s] is locked", m_object.cName().c_str());
@@ -170,6 +209,7 @@ void door::unlock()
     if (!m_locked)
         return;
     m_locked = false;
+    m_object.set_ai_obstacle(false);
 #ifdef DEBUG
     if (g_debug_doors)
         Msg("door[%s] is unlocked", m_object.cName().c_str());
@@ -298,6 +338,9 @@ void door::on_change_state(door_state const state)
     //	this could happen when doors hasn't been open but is used to be closed already or vice versa
     //	VERIFY						( m_state == door_state_open );
     m_state = state;
+    // The leaf can rotate without the root XFORM changing.
+    if (m_locked && m_object.is_spawned())
+        m_object.obstacle().on_move();
 
     if (m_initiators.empty())
         m_previous_state = state;

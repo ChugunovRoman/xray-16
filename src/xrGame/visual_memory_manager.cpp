@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "npc_cpp_profile.h"
 #include "sound_perception.h"
 #include "visual_memory_manager.h"
 #include "performance_cvars.h"
@@ -605,6 +606,12 @@ void CVisualMemoryManager::add_visible_object(
     const squad_mask_type object_mask = known_mask ? *known_mask : mask();
     if (m_objects->end() == J)
     {
+        if (npc_combat_stats::enabled() && m_stalker && !fictitious)
+        {
+            const auto* target = smart_cast<const CEntityAlive*>(game_object);
+            if (target && target->g_Alive() && m_stalker->is_relation_enemy(target))
+                m_stalker->profile_visual_detection(game_object);
+        }
         CVisibleObject visible_object;
 
         visible_object.fill(game_object, self, object_mask, object_mask);

@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "cover_manager.h"
 #include <tracy/Tracy.hpp>
 #include "stalker_movement_manager_smart_cover.h"
 #include "movement_manager_space.h"
@@ -105,6 +106,13 @@ void stalker_movement_manager_smart_cover::update(u32 time_delta)
 
 void stalker_movement_manager_smart_cover::enter_smart_cover()
 {
+    if (!m_target.cover() || !m_target.cover_loophole() ||
+        (m_enter_cover && ai().cover_manager().find_smart_cover(m_enter_cover_id) != m_enter_cover))
+    {
+        abort_smart_cover();
+        return;
+    }
+
     smart_cover::loophole const& target_loophole = *m_target.cover_loophole();
     smart_cover::loophole const& loophole =
         target_loophole.enterable() ? target_loophole : nearest_enterable_loophole();
@@ -146,19 +154,22 @@ MotionID stalker_movement_manager_smart_cover::select_animation(bool& animation_
 
 void stalker_movement_manager_smart_cover::on_animation_end()
 {
-    VERIFY(m_entering_smart_cover_with_animation);
-    VERIFY(!m_current.cover());
+    // A canceled blend can still dispatch its completion callback.
+    if (!m_entering_smart_cover_with_animation)
+        return;
+
     m_entering_smart_cover_with_animation = false;
-
-    if (!m_target.cover())
+    if (m_target.cover() && !m_current.cover())
+        enter_smart_cover();
+    else if (!m_current.cover())
     {
-        if (!m_current.cover())
-            unbind_global_selector();
-
+        abort_smart_cover();
         return;
     }
 
-    enter_smart_cover();
+    m_enter_cover = nullptr;
+    m_enter_cover_id = "";
+    m_enter_loophole_id = "";
 }
 
 void stalker_movement_manager_smart_cover::on_frame(CPHMovementControl* movement_control, Fvector& dest_position)
@@ -287,6 +298,7 @@ void stalker_movement_manager_smart_cover::reach_enter_location(u32 const& time_
 
     m_entering_smart_cover_with_animation = true;
 
+    m_enter_cover = m_target.cover();
     m_enter_cover_id = m_target.cover_id();
     m_enter_loophole_id = m_target.cover_loophole_id();
     VERIFY(m_enter_cover_id != "");
@@ -561,35 +573,19 @@ bool stalker_movement_manager_smart_cover::in_smart_cover() const
     return (false);
 }
 
-void stalker_movement_manager_smart_cover::remove_smart_cover_links(IGameObject* released)
+void stalker_movement_manager_smart_cover::remove_smart_cover_links(const RelcaseBatch& batch)
 {
-    const bool target = m_target.cover() && &m_target.cover()->get_object() == released;
-    const bool current = m_current.cover() && &m_current.cover()->get_object() == released;
-    if (!target && !current)
-        return;
-
-    // End a disappearing cover without running its exit animation against a dead object.
-    // Retired CCoverPoints remain alive for generic evaluator caches until level teardown.
-    m_target.cover_id("");
-    m_current.cover_id("");
-    m_entering_smart_cover_with_animation = false;
-    m_enter_cover_id = "";
-    m_enter_loophole_id = "";
-    m_path.clear();
-    m_current_transition = nullptr;
-    m_current_transition_animation = nullptr;
-    m_non_animated_loophole_change = false;
-    if (m_animation_selector)
-        m_animation_selector->finalize();
-    unbind_global_selector();
-    if (auto* physics = object().character_physics_support())
-        physics->set_use_hit_anims(true);
-    cleanup_after_animation_selector();
+    const auto released = [&batch](const cover_type* cover)
+    {
+        return cover && batch.contains(&cover->get_object());
+    };
+    if (released(m_enter_cover) || released(m_current.cover()) || released(m_target.cover()))
+        abort_smart_cover();
 }
 
 void stalker_movement_manager_smart_cover::abort_smart_cover()
 {
-    if (!in_smart_cover() && !m_target.cover() && !object().animation().global_selector() &&
+    if (!m_enter_cover && !in_smart_cover() && !m_target.cover() && !object().animation().global_selector() &&
         !object().animation_movement())
         return;
 
@@ -600,6 +596,7 @@ void stalker_movement_manager_smart_cover::abort_smart_cover()
     m_target.cover_fire_position(nullptr);
     m_current.cover_fire_position(nullptr);
     m_entering_smart_cover_with_animation = false;
+    m_enter_cover = nullptr;
     m_enter_cover_id = "";
     m_enter_loophole_id = "";
     m_path.clear();
@@ -622,7 +619,8 @@ void stalker_movement_manager_smart_cover::abort_smart_cover()
 void stalker_movement_manager_smart_cover::remove_links(IGameObject* object)
 {
     inherited::remove_links(object);
-    remove_smart_cover_links(object);
+    const IGameObject* single = object;
+    remove_smart_cover_links(RelcaseBatch{ &object, 1, &single });
 
     if (m_target.cover_fire_object() == object)
         m_target.cover_fire_object(0);

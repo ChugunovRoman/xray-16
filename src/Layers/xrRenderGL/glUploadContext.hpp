@@ -46,5 +46,7 @@ public:
  */
 void GlCheckpoint(pcstr where, pcstr detail = nullptr);
 // After an error at a frame checkpoint every draw is checked too, with its pipeline name, until this frame.
-extern u32 g_gl_draw_trace_until;
+extern thread_local u32 g_gl_draw_trace_until;
+// Return the first error of this worker phase, including errors already logged by checkpoints.
+u32 GlTakePhaseError();
 } // namespace xray::render::RENDER_NAMESPACE

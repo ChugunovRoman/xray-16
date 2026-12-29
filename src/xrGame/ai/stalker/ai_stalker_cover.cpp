@@ -115,6 +115,36 @@ static int g_near_cover_search_count = 0;
 static int g_far_cover_search_count = 0;
 #endif // _DEBUG
 
+void CAI_Stalker::remove_cover_links(const RelcaseBatch& batch)
+{
+    const auto released = [&batch](const CCoverPoint* point)
+    {
+        return point && point->m_is_smart_cover &&
+            batch.contains(&static_cast<const smart_cover::cover*>(point)->get_object());
+    };
+
+    // Only the best-cover evaluator accepts smart points.
+    if (m_ce_best)
+        m_ce_best->remove_links(batch);
+    if (released(m_best_cover_advance_cover))
+        m_best_cover_advance_cover = nullptr;
+    if (g_Alive())
+    {
+        if (auto* order = agent_manager().member().get_member(ID()); order && released(order->cover()))
+            order->cover(nullptr);
+    }
+    if (released(m_best_cover))
+    {
+        const auto* previous = m_best_cover;
+        m_best_cover = nullptr;
+        m_best_cover_actual = false;
+        m_best_cover_can_try_advance = false;
+        m_best_cover_value = flt_max;
+        m_cover_none_time = 0;
+        on_best_cover_changed(nullptr, previous);
+    }
+}
+
 void CAI_Stalker::subscribe_on_best_cover_changed(const on_best_cover_changed_delegate& delegate)
 {
     VERIFY(m_cover_delegates.end() == std::find(m_cover_delegates.begin(), m_cover_delegates.end(), delegate));

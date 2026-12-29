@@ -333,6 +333,12 @@ void CClimableObject::ObjectContactCallback(
         return;
     }
     VERIFY(ch);
+    // AI follows ladder links. The actor's climb trigger must not block that route.
+    if (ch->CastAICharacter())
+    {
+        do_colide = false;
+        return;
+    }
     VERIFY(usr_data_lad);
     this_object = static_cast<CClimableObject*>(usr_data_lad->ph_ref_object);
     VERIFY(this_object);

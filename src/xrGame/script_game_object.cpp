@@ -703,6 +703,8 @@ pcstr CScriptGameObject::get_smart_cover_description() const
             LuaMessageType::Error, "smart_cover::object : cannot access class member get_smart_cover_description!");
         return nullptr;
     }
+    if (!smart_cover_object->has_cover() || smart_cover_object->getDestroy())
+        return nullptr;
     return smart_cover_object->get_cover().get_description()->table_id().c_str();
 }
 

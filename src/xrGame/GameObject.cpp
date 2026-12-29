@@ -750,6 +750,13 @@ void CGameObject::OnEvent(NET_Packet& P, u16 type)
         SHit HDS;
         HDS.PACKET_TYPE = type;
         HDS.Read_Packet_Cont(P);
+        // A hit can arrive after a visual change. Reject invalid skeletal hits before
+        // callbacks, wounds, impulses and statistics use the same bone index.
+        if (HDS.boneID != u16(-1) && Visual())
+        {
+            if (auto* skeleton = Visual()->dcast_PKinematics(); skeleton && HDS.boneID >= skeleton->LL_BoneCount())
+                break;
+        }
         //			Msg("Hit received: %d[%d,%d]", HDS.whoID, HDS.weaponID, HDS.BulletID);
         IGameObject* Hitter = Level().Objects.net_Find(HDS.whoID);
         IGameObject* Weapon = Level().Objects.net_Find(HDS.weaponID);
@@ -2016,6 +2023,8 @@ void CGameObject::shedule_Update(u32 dt)
                     scriptBinder.shedule_Update(dt);
                 }
                 // after the call: the binder may have changed its interval in it (0 - nothing to schedule)
+                if (npc_combat_stats::enabled() && !is_dead_entity && cast_stalker())
+                    npc_combat_stats::sample(npc_combat_stats::Event::Binder, ID(), spawn_time());
                 binder_interval_schedule(now_ms);
             }
             else if (!gate_run)

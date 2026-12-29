@@ -431,14 +431,26 @@ void CSE_ALifeOnlineOfflineGroup::try_switch_online()
 
     // alife_switch_profiled_*: the virtual can_switch_* (Lua: sim_squad_scripted), timed with -npc_cpp_profile
     // (33-gw-eoc-alife-switch.md)
-    if (!alife_switch_profiled_can_online(this))
+    const CSE_ALifeCreatureActor* actor = alife().graph().actor();
+    if (!actor || !alife_switch_profiled_can_online(this))
         return;
 
+    const auto switch_group = [this]
+    {
+        // Match the base class schedule check before switch_online() removes the offline entry.
+        if (!alife().scheduled().object(ID, true))
+            alife().scheduled().add(this);
+        alife().switch_online(this);
+    };
+
+    // Check both virtual gates once. The base distance test uses the stale group origin.
     if (!alife_switch_profiled_can_offline(this))
     {
-        inherited1::try_switch_online();
+        switch_group();
         return;
     }
+
+    const float online = alife().online_distance(this);
     MEMBERS::iterator I = m_members.begin();
     MEMBERS::iterator E = m_members.end();
     float nearest_member = flt_max; // 36-spawn-model-load.md
@@ -456,35 +468,31 @@ void CSE_ALifeOnlineOfflineGroup::try_switch_online()
             "personal "
             "properties",
             (*I).second->name_replace());
-        const float member_distance = alife().graph().actor()->o_Position.distance_to((*I).second->o_Position);
-        if (member_distance > alife().online_distance())
+        const float distance = actor->o_Position.distance_to((*I).second->o_Position);
+        if (distance <= online)
         {
-            nearest_member = std::min(nearest_member, member_distance);
-            continue;
+            switch_group();
+            return;
         }
-        inherited1::try_switch_online();
-        return;
+        nearest_member = std::min(nearest_member, distance);
     }
-    if (const CSE_ALifeCreatureActor* actor = alife().graph().actor())
+
+    // The marker interpolates the squad's progress between game vertices. Keep a real member inside
+    // the offline radius too, otherwise the next switch pass would immediately send it back offline.
+    const CGameGraph& game_graph = ai().game_graph();
+    if (game_graph.valid_vertex_id(m_tGraphID) && game_graph.valid_vertex_id(actor->m_tGraphID) &&
+        game_graph.vertex(m_tGraphID)->level_id() == game_graph.vertex(actor->m_tGraphID)->level_id())
     {
-        const CGameGraph& game_graph = ai().game_graph();
-        if (game_graph.valid_vertex_id(m_tGraphID) && game_graph.valid_vertex_id(actor->m_tGraphID) &&
-            game_graph.vertex(m_tGraphID)->level_id() == game_graph.vertex(actor->m_tGraphID)->level_id())
+        const float draw_distance = actor->o_Position.distance_to(draw_level_position());
+        if (draw_distance <= online && nearest_member <= alife().offline_distance(this) - 25.f)
         {
-            const float draw_distance = actor->o_Position.distance_to(draw_level_position());
-            const float nearest_member_actual = nearest_member;
-            nearest_member = std::min(nearest_member, draw_distance);
-            if (draw_distance <= alife().online_distance() &&
-                nearest_member_actual <= alife().offline_distance() - 25.f)
-            {
-                inherited1::try_switch_online();
-                return;
-            }
+            switch_group();
+            return;
         }
+        nearest_member = std::min(nearest_member, draw_distance);
     }
-    // 36-spawn-model-load.md (the model prefetch): the squad comes online whole once one member is in - read the
-    // model files of all members ahead when the nearest one is within the margin
-    if (model_prefetch_in_margin(nearest_member, alife().online_distance()))
+
+    if (model_prefetch_in_margin(nearest_member, online))
     {
         for (auto& member : m_members)
             model_prefetch_object(member.second);
@@ -511,9 +519,10 @@ void CSE_ALifeOnlineOfflineGroup::try_switch_offline()
     bool near_member = !switch_actor;
     if (switch_actor)
     {
+        const float offline = alife().offline_distance(this);
         for (const auto& member : m_members)
         {
-            if (switch_actor->o_Position.distance_to(member.second->o_Position) <= alife().offline_distance())
+            if (switch_actor->o_Position.distance_to(member.second->o_Position) <= offline)
             {
                 near_member = true;
                 break;

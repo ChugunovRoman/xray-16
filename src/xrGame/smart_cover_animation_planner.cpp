@@ -17,6 +17,7 @@
 #include "stalker_property_evaluators.h"
 #include "smart_cover_planner_actions.h"
 #include "smart_cover_loophole_planner_actions.h"
+#include "smart_cover.h"
 #include "Hit.h"
 #include "smart_cover_planner_target_selector.h"
 #include "stalker_animation_manager.h"
@@ -61,6 +62,29 @@ void animation_planner::target(StalkerDecisionSpace::EWorldProperties const& wor
 void animation_planner::update()
 {
     ZoneScopedN("animation_planner::update");
+    // Some temporary profiles use the same exposed stance for observation and fire.
+    // Re-entering via idle hides the target, so the script asks to look out again
+    // and the weapon never fires. Switch readiness only at a clip boundary.
+    const auto& goal = target_state().conditions();
+    const auto& params = object().movement().current_params();
+    if (initialized() && !goal.empty() && params.cover() && params.cover()->get_object().script_only())
+    {
+        const auto* hole = params.cover_loophole();
+        const auto target = goal.front().condition();
+        const bool fire = target == eWorldPropertyLoopholeFire;
+        if (hole && (fire || target == eWorldPropertyLookedOut) &&
+            m_storage.property(fire ? eWorldPropertyReadyToLookout : eWorldPropertyReadyToFire) &&
+            hole->is_action_available("lookout") && hole->is_action_available("fire"))
+        {
+            const auto& look = hole->action_animations("lookout", "idle");
+            const auto& aim = hole->action_animations("fire", "idle");
+            if (look.size() == 1 && aim.size() == 1 && look.front() == aim.front())
+            {
+                m_storage.set_property(eWorldPropertyReadyToLookout, !fire);
+                m_storage.set_property(eWorldPropertyReadyToFire, fire);
+            }
+        }
+    }
     inherited::update();
 }
 void animation_planner::initialize()

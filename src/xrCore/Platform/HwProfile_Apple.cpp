@@ -124,8 +124,9 @@ void HwMacClassifyPath(pcstr path, Disk& d, u64& fs_id)
     }
     else
     {
-        d.kind = DiskKind::SataSsd; // local external storage
-        d.seek_penalty = 0;
+        // A local mount alone says nothing about the drive's seek cost.
+        d.kind = DiskKind::Unknown;
+        d.seek_penalty = VALUE_UNKNOWN;
     }
 }
 } // namespace

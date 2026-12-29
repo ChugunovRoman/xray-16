@@ -1,4 +1,7 @@
 #include "pch_script.h"
+#include "ai/zone_tactics/temporary_cover.h"
+#include "ai/zone_tactics/position_reservations.h"
+#include "ai/zone_tactics/geometry_cache.h"
 #include "addon_binders.h"
 #include "WorldCommandBuffer.h"
 #include "addon_event_bus.h"
@@ -178,6 +181,9 @@ CLevel::CLevel()
 {
     ZoneScoped;
 
+    zone_tactics::reset_temporary_covers();
+    zone_tactics::reset_position_reservations();
+    zone_tactics::begin_geometry_cache();
     g_bDebugEvents = strstr(Core.Params, "-debug_ge") != nullptr;
     game_events = xr_new<NET_Queue_Event>();
     eChangeRP = Engine.Event.Handler_Attach("LEVEL:ChangeRP", this);
@@ -235,6 +241,9 @@ CLevel::CLevel()
 
 CLevel::~CLevel()
 {
+    zone_tactics::reset_temporary_covers();
+    zone_tactics::reset_position_reservations();
+    zone_tactics::end_geometry_cache();
     ZoneScoped;
 
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
@@ -1275,19 +1284,19 @@ void CLevel::MakeReconnect()
 #if XR_PERF_METRICS
 extern void OhDepFrame();
 extern void OhDepStage(u32);
+#endif
 #if defined(XR_ARCHITECTURE_X64)
 extern void BeginMemoryPreview();
 extern void EndMemoryPreview();
 extern void ReleaseMemoryPreview();
 #endif
-#endif
 
 void CLevel::VisionBatchPostScheduler()
 {
-#if XR_PERF_METRICS
 #if defined(XR_ARCHITECTURE_X64)
     ReleaseMemoryPreview();
 #endif
+#if XR_PERF_METRICS
     OhDepStage(2);
 #endif
     {
@@ -1312,17 +1321,17 @@ void CLevel::VisionBatchPostScheduler()
     // Plugin binders: the {id, dt} records collected by shedule_Update of this pass go to the plugins now, on the
     // same thread, before anything else of the frame touches the objects.
     gw::addons::binders::FlushUpdates();
-#ifdef XR_PERF_METRICS
+#if XR_PERF_METRICS
     extern void ScheduleObjectHandlerAims();
     ScheduleObjectHandlerAims();
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     extern void ScheduleObjectHandlerGeometry();
     ScheduleObjectHandlerGeometry();
 #endif
-#if XR_PERF_METRICS
+#endif
+#if defined(XR_ARCHITECTURE_X64)
     extern void ScheduleLevelPathBatch();
     ScheduleLevelPathBatch();
-#endif
 #endif
 #if XR_PERF_METRICS
     OhDepStage(3);
@@ -2733,7 +2742,7 @@ void CLevel::OnGameLogicFrame()
 {
     ZoneScoped;
     PERF_SCOPE(game_logic_frame);
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     BeginMemoryPreview();
 #endif
     command_mode::frame(*this);
@@ -2770,10 +2779,10 @@ void CLevel::OnGameLogicFrame()
     // instead of the whole of it on the turn of the scheduler; a no-op with the switch off
     if (CALifeSimulator* alife = const_cast<CALifeSimulator*>(ai().get_alife()))
         alife->spread_frame();
-#if XR_PERF_METRICS
 #if defined(XR_ARCHITECTURE_X64)
     EndMemoryPreview();
 #endif
+#if XR_PERF_METRICS
     OhDepStage(1);
 #endif
 }

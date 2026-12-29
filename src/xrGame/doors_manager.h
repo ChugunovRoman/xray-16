@@ -34,6 +34,7 @@ public:
 
 public:
     bool actualize_doors_state(actor& npc, float average_speed);
+    bool doors_near(const Fvector& position, float speed) const;
 
 private:
     friend class doors::actor;

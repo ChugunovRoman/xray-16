@@ -33,6 +33,8 @@ protected:
 
     bool m_sounds_enabled;
     bool m_needReload;
+    bool m_unmis_pending{false};
+    void UpdateBriefAmmo(II_BriefInfo& info) const;
     // General
     //кадр момента пересчета UpdateSounds
     u32 dwUpdateSounds_Frame;

@@ -332,7 +332,6 @@ SearchEnd search_loop(const CLevelGraph& graph, SearchRun& run, xr_vector<u32>& 
         return cell * 2.f * (float(_abs(dx)) + float(_abs(dz))) + 2.f * y_scale * float(_abs(dy));
     };
 
-    const bool start_on_island = graph.is_sheer_island(start_vertex_id);
     u32 pops = 0;
     while (!open.empty() && max_iteration_count > 0)
     {
@@ -402,11 +401,7 @@ SearchEnd search_loop(const CLevelGraph& graph, SearchRun& run, xr_vector<u32>& 
 
             const u32 neighbor_id = node->link(neighbor_index);
             if (graph.is_sheer_link_blocked(current_node_id, neighbor_index))
-            {
-                if (!start_on_island || !graph.valid_vertex_id(neighbor_id) ||
-                    graph.vertex_plane_y(neighbor_id) >= graph.vertex_plane_y(current_node_id))
-                    continue;
-            }
+                continue;
             if (!search_accessible<Prepare>(graph, neighbor_id, reads))
                 continue;
 
@@ -570,6 +565,7 @@ void CLevelGraph::build_sheer_wall_filter(const xr_vector<SSheerClimable>& clima
     const xr_vector<u32>& protected_vertices, const xr_vector<SheerGGEdge>& gg_edges,
     float min_dy, float climable_margin_xz, float climable_margin_y)
 {
+    const u64 started = xray::perf::Ticks();
     m_sheer_blocked_links.clear();
     m_sheer_island_mask.clear();
 
@@ -594,16 +590,11 @@ void CLevelGraph::build_sheer_wall_filter(const xr_vector<SSheerClimable>& clima
         wz = base_z + float(iz) * cell;
     };
 
-    struct SheerEdge
-    {
-        u32 u;
-        u32 v;
-        u8 link_i;
-    };
-
+    const bool verify = strstr(Core.Params, "-nav_verify") != nullptr;
+    struct Drop { u32 from, slot; };
+    xr_vector<Drop> drops;
+    u32 reported = 0, blocked_links = 0, isolated_vertices = 0;
     xr_vector<u8> cand_blocked(count, 0);
-    xr_vector<SheerEdge> cand_edges;
-    cand_edges.reserve(128);
 
     for (u32 u = 0; u < count; ++u)
     {
@@ -628,7 +619,7 @@ void CLevelGraph::build_sheer_wall_filter(const xr_vector<SSheerClimable>& clima
             {
                 const float cmin = c.pos.y - c.half_height - climable_margin_y;
                 const float cmax = c.pos.y + c.half_height + climable_margin_y;
-                if (ey_max < cmin || ey_min > cmax)
+                if (ey_min < cmin || ey_max > cmax)
                     continue;
                 const float r = c.radius_xz + climable_margin_xz;
                 const float r2 = r * r;
@@ -646,393 +637,94 @@ void CLevelGraph::build_sheer_wall_filter(const xr_vector<SSheerClimable>& clima
             if (!has_climable)
             {
                 cand_blocked[u] |= u8(1u << i);
-                cand_edges.push_back({u, v, u8(i)});
+                ++blocked_links;
+                // Keep the existing way out of unseeded tower platforms (13.98 m on Predban).
+                // This is a one-cell descent on an authored link, never a new climb or a map-scale fall.
+                constexpr float max_escape_drop = 15.f;
+                if (yu > yv && yu - yv <= max_escape_drop &&
+                    _abs(_abs(ux - vx) + _abs(uz - vz) - cell) < EPS_L)
+                    drops.push_back({u, i});
             }
+            if (verify && reported++ < 64)
+                Msg("~ [nav] link %u -> %u dy=%.2f %s", u, v, yv - yu, has_climable ? "ladder" : "candidate");
         }
     }
 
-    if (cand_edges.empty())
-        return;
+    const u64 classified = xray::perf::Ticks();
+    if (blocked_links)
+        m_sheer_blocked_links.swap(cand_blocked);
 
-    // Iterative DSU (path halving + union by size) over non-sheer links
-    xr_vector<u32> parent(count);
-    xr_vector<u32> sz(count, 1);
-    for (u32 i = 0; i < count; ++i)
-        parent[i] = i;
-
-    auto find_root = [&](u32 x) -> u32
+    // A map can already contain disconnected islands even if all of its steep links are ladders.
+    if (!protected_vertices.empty())
     {
-        while (parent[x] != x)
+        // Follow outgoing links only. A goal can seed its own
+        // walkable area, but neither a goal nor a game-graph edge is proof of a climbable wall.
+        m_sheer_island_mask.assign(count, 1);
+        xr_vector<u32> pending;
+        pending.reserve(count);
+        const auto enqueue = [&](u32 id)
         {
-            parent[x] = parent[parent[x]];
-            x = parent[x];
-        }
-        return x;
-    };
-    auto unite = [&](u32 a, u32 b)
-    {
-        a = find_root(a);
-        b = find_root(b);
-        if (a == b)
-            return;
-        if (sz[a] < sz[b])
-            std::swap(a, b);
-        parent[b] = a;
-        sz[a] += sz[b];
-    };
-
-    for (u32 u = 0; u < count; ++u)
-    {
-        const u8 mask = cand_blocked[u];
-        for (u32 i = 0; i < 4; ++i)
-        {
-            if (mask & (1u << i))
-                continue;
-            const u32 v = nodes[u].link(i);
-            if (!valid_vertex_id(v))
-                continue;
-            unite(u, v);
-        }
-    }
-
-    u32 main_root = 0;
-    u32 main_size = 0;
-    for (u32 i = 0; i < count; ++i)
-    {
-        if (parent[i] == i && sz[i] > main_size)
-        {
-            main_size = sz[i];
-            main_root = i;
-        }
-    }
-
-    xr_vector<u8> protected_root(count, 0);
-    protected_root[main_root] = 1;
-    xr_vector<u32> non_main_protected;
-    for (u32 seed : protected_vertices)
-    {
-        if (!valid_vertex_id(seed))
-            continue;
-        const u32 r = find_root(seed);
-        if (!protected_root[r])
-        {
-            protected_root[r] = 1;
-            non_main_protected.push_back(r);
-        }
-    }
-
-    // BFS in component space from main_root to unblock only sheer edges bridging protected smarts/changers
-    if (!non_main_protected.empty())
-    {
-        xr_map<u32, u32> root_to_idx;
-        xr_vector<u32> idx_to_root;
-        auto get_comp_idx = [&](u32 r) -> u32
-        {
-            auto it = root_to_idx.find(r);
-            if (it != root_to_idx.end())
-                return it->second;
-            const u32 id = u32(idx_to_root.size());
-            root_to_idx.insert({r, id});
-            idx_to_root.push_back(r);
-            return id;
+            if (valid_vertex_id(id) && m_sheer_island_mask[id])
+            {
+                m_sheer_island_mask[id] = 0;
+                pending.push_back(id);
+            }
         };
-
-        const u32 main_ci = get_comp_idx(main_root);
-        xr_vector<xr_vector<std::pair<u32, u32>>> comp_adj(1);
-        for (u32 ei = 0; ei < u32(cand_edges.size()); ++ei)
+        for (const u32 id : protected_vertices)
+            enqueue(id);
+        for (size_t head = 0; head < pending.size(); ++head)
         {
-            const u32 ru = find_root(cand_edges[ei].u);
-            const u32 rv = find_root(cand_edges[ei].v);
-            if (ru == rv)
-                continue;
-            const u32 cu = get_comp_idx(ru);
-            const u32 cv = get_comp_idx(rv);
-            if (comp_adj.size() < idx_to_root.size())
-                comp_adj.resize(idx_to_root.size());
-            comp_adj[cu].push_back({cv, ei});
-            comp_adj[cv].push_back({cu, ei});
+            const u32 u = pending[head];
+            for (u32 i = 0; i < 4; ++i)
+                if (!is_sheer_link_blocked(u, i))
+                    enqueue(nodes[u].link(i));
         }
-
-        const u32 num_c = u32(idx_to_root.size());
-        xr_vector<int> bfs_parent(num_c, -1);
-        xr_vector<u32> bfs_q;
-        bfs_q.reserve(num_c);
-        bfs_parent[main_ci] = int(main_ci);
-        bfs_q.push_back(main_ci);
-        for (size_t qh = 0; qh < bfs_q.size(); ++qh)
-        {
-            const u32 cur = bfs_q[qh];
-            for (const auto& [nxt, ei] : comp_adj[cur])
-            {
-                if (bfs_parent[nxt] == -1)
-                {
-                    bfs_parent[nxt] = int(cur);
-                    bfs_q.push_back(nxt);
-                }
-            }
-        }
-
-        for (u32 pr : non_main_protected)
-        {
-            auto it = root_to_idx.find(pr);
-            if (it == root_to_idx.end())
-                continue;
-            u32 cur = it->second;
-            if (bfs_parent[cur] == -1)
-                continue;
-            while (cur != main_ci)
-            {
-                const u32 prev = u32(bfs_parent[cur]);
-                protected_root[idx_to_root[cur]] = 1;
-                protected_root[idx_to_root[prev]] = 1;
-                for (const auto& [nxt, ei] : comp_adj[cur])
-                {
-                    if (nxt == prev)
-                    {
-                        const SheerEdge& e = cand_edges[ei];
-                        cand_blocked[e.u] &= u8(~(1u << e.link_i));
-                    }
-                }
-                cur = prev;
-            }
-        }
+        if (pending.empty())
+            m_sheer_island_mask.clear();
+        else
+            isolated_vertices = count - u32(pending.size());
     }
 
-    u32 gg_unblocked = 0;
-    if (!gg_edges.empty())
+    // Publish the exception in the edge mask, after classifying the islands. Once back on
+    // normal terrain, a path started on an island has exactly the same permissions as any other.
+    for (const auto& drop : drops)
     {
-        u32 pre_blocked = 0;
-        for (const SheerEdge& e : cand_edges)
-        {
-            if (cand_blocked[e.u] & (1u << e.link_i))
-                ++pre_blocked;
-        }
-
-        if (pre_blocked > 0)
-        {
-            xr_vector<u32> stamp(count, 0);
-            xr_vector<u16> hops_arr(count, 0);
-            xr_vector<u32> prev_node(count, u32(-1));
-            xr_vector<OpenPQEntry> heap;
-            heap.reserve(4096);
-            const MinHeapByFirstCmp cmp;
-            u32 cur_gen = 0;
-
-            for (const SheerGGEdge& ge : gg_edges)
-            {
-                const u32 src = ge.from_lv;
-                const u32 dst = ge.to_lv;
-                if (!valid_vertex_id(src) || !valid_vertex_id(dst) || src == dst)
-                    continue;
-
-                const int est = int(ge.dist / cell + 25.0f);
-                const u16 max_hops = u16(std::clamp(std::max(3 * est, 180), 180, 400));
-                constexpr u32 max_vis = 12000;
-
-                u32 dst_ix{}, dst_iz{};
-                unpack_xz(nodes[dst], dst_ix, dst_iz);
-                const int dst_iy = int(nodes[dst].position().y());
-
-                auto h_3d = [&](u32 id) -> float
-                {
-                    u32 ix{}, iz{};
-                    unpack_xz(nodes[id], ix, iz);
-                    const int dx = int(ix) - int(dst_ix);
-                    const int dz = int(iz) - int(dst_iz);
-                    const int dy = int(nodes[id].position().y()) - dst_iy;
-                    return cell * 2.0f * (float(_abs(dx)) + float(_abs(dz))) + 2.0f * y_scale * float(_abs(dy));
-                };
-
-                // Bounded filtered A* on cand_blocked
-                cur_gen += 2;
-                const u32 gen_open = cur_gen;
-                const u32 gen_closed = cur_gen + 1;
-                heap.clear();
-                stamp[src] = gen_open;
-                hops_arr[src] = 0;
-                u32 visited = 1;
-                heap.push_back({h_3d(src), src});
-
-                bool filtered_ok = false;
-                while (!heap.empty())
-                {
-                    const u32 u = heap.front().second;
-                    std::pop_heap(heap.begin(), heap.end(), cmp);
-                    heap.pop_back();
-
-                    if (u == dst)
-                    {
-                        filtered_ok = true;
-                        break;
-                    }
-                    if (stamp[u] == gen_closed)
-                        continue;
-                    stamp[u] = gen_closed;
-
-                    const u16 nh = u16(hops_arr[u] + 1);
-                    if (nh > max_hops)
-                        continue;
-
-                    const u8 mask = cand_blocked[u];
-                    for (u32 i = 0; i < 4; ++i)
-                    {
-                        if (mask & (1u << i))
-                            continue;
-                        const u32 v = nodes[u].link(i);
-                        if (!valid_vertex_id(v))
-                            continue;
-                        const u32 sv = stamp[v];
-                        if (sv == gen_closed)
-                            continue;
-                        if (sv == gen_open)
-                        {
-                            if (nh >= hops_arr[v])
-                                continue;
-                            hops_arr[v] = nh;
-                        }
-                        else
-                        {
-                            if (visited >= max_vis)
-                                continue;
-                            stamp[v] = gen_open;
-                            hops_arr[v] = nh;
-                            ++visited;
-                        }
-                        heap.push_back({float(nh) * cell + h_3d(v), v});
-                        std::push_heap(heap.begin(), heap.end(), cmp);
-                    }
-                }
-
-                if (filtered_ok)
-                    continue;
-
-                // Raw (unfiltered) bounded shortest-hop search (<= 250 hops)
-                constexpr u16 raw_max_hops = 250;
-                auto h_l1 = [&](u32 id) -> u32
-                {
-                    u32 ix{}, iz{};
-                    unpack_xz(nodes[id], ix, iz);
-                    return u32(_abs(int(ix) - int(dst_ix)) + _abs(int(iz) - int(dst_iz)));
-                };
-                if (h_l1(src) > raw_max_hops)
-                    continue;
-
-                cur_gen += 2;
-                const u32 raw_open = cur_gen;
-                const u32 raw_closed = cur_gen + 1;
-                heap.clear();
-                stamp[src] = raw_open;
-                hops_arr[src] = 0;
-                prev_node[src] = src;
-                heap.push_back({float(h_l1(src)), src});
-
-                bool raw_ok = false;
-                while (!heap.empty())
-                {
-                    const u32 u = heap.front().second;
-                    std::pop_heap(heap.begin(), heap.end(), cmp);
-                    heap.pop_back();
-
-                    if (u == dst)
-                    {
-                        raw_ok = true;
-                        break;
-                    }
-                    if (stamp[u] == raw_closed)
-                        continue;
-                    stamp[u] = raw_closed;
-
-                    const u16 nh = u16(hops_arr[u] + 1);
-                    if (nh > raw_max_hops)
-                        continue;
-
-                    for (u32 i = 0; i < 4; ++i)
-                    {
-                        const u32 v = nodes[u].link(i);
-                        if (!valid_vertex_id(v))
-                            continue;
-                        const u32 sv = stamp[v];
-                        if (sv == raw_closed)
-                            continue;
-                        const u32 lb = u32(nh) + h_l1(v);
-                        if (lb > raw_max_hops)
-                            continue;
-                        if (sv == raw_open && nh >= hops_arr[v])
-                            continue;
-                        stamp[v] = raw_open;
-                        hops_arr[v] = nh;
-                        prev_node[v] = u;
-                        heap.push_back({float(lb), v});
-                        std::push_heap(heap.begin(), heap.end(), cmp);
-                    }
-                }
-
-                if (!raw_ok)
-                    continue;
-
-                u32 cur = dst;
-                u32 guard = 0;
-                while (cur != src && guard <= raw_max_hops)
-                {
-                    const u32 p = prev_node[cur];
-                    bool edge_unblocked = false;
-                    for (u32 i = 0; i < 4; ++i)
-                    {
-                        if (nodes[p].link(i) == cur && (cand_blocked[p] & (1u << i)))
-                        {
-                            cand_blocked[p] &= u8(~(1u << i));
-                            ++gg_unblocked;
-                            edge_unblocked = true;
-                        }
-                    }
-                    for (u32 i = 0; i < 4; ++i)
-                    {
-                        if (nodes[cur].link(i) == p && (cand_blocked[cur] & (1u << i)))
-                        {
-                            cand_blocked[cur] &= u8(~(1u << i));
-                            ++gg_unblocked;
-                            edge_unblocked = true;
-                        }
-                    }
-                    if (edge_unblocked)
-                    {
-                        const u32 ra = find_root(p);
-                        const u32 rb = find_root(cur);
-                        const u8 prot = protected_root[ra] | protected_root[rb];
-                        unite(ra, rb);
-                        protected_root[find_root(p)] = prot;
-                    }
-                    cur = p;
-                    ++guard;
-                }
-            }
-        }
+        if (!is_sheer_island(drop.from))
+            continue;
+        m_sheer_blocked_links[drop.from] &= u8(~(1u << drop.slot));
+        --blocked_links;
+        if (verify && reported++ < 128)
+            Msg("~ [nav] island exit %u -> %u", drop.from, nodes[drop.from].link(drop.slot));
     }
 
-    u32 blocked_links = 0;
-    for (const SheerEdge& e : cand_edges)
-    {
-        if (cand_blocked[e.u] & (1u << e.link_i))
-            ++blocked_links;
-    }
+    const u64 finished = xray::perf::Ticks();
+    Msg("~ [GW] sheer wall filter: blocked_links=%u, isolated_vertices=%u/%u, climables=%u, protected_seeds=%u, "
+        "classify=%.2f ms, flood=%.2f ms", blocked_links, isolated_vertices, count, u32(climables.size()),
+        u32(protected_vertices.size()), xray::perf::TicksToMilliseconds(classified - started),
+        xray::perf::TicksToMilliseconds(finished - classified));
 
-    if (blocked_links == 0)
+    if (!verify)
         return;
 
-    m_sheer_blocked_links.swap(cand_blocked);
-    m_sheer_island_mask.assign(count, 0);
-    u32 isolated_vertices = 0;
-    for (u32 u = 0; u < count; ++u)
+    // Check directed routes only on request. A capped search proves nothing about reachability.
+    u32 missing = 0, unchecked = 0;
+    xr_vector<u32> path;
+    for (const auto& edge : gg_edges)
     {
-        if (!protected_root[find_root(u)])
-        {
-            m_sheer_island_mask[u] = 1;
-            ++isolated_vertices;
-        }
+        if (Search(edge.from_lv, edge.to_lv, path, flt_max, u32(-1), 12000))
+            continue;
+        if (last_search_stats().cap_hit && Search(edge.from_lv, edge.to_lv, path, flt_max, u32(-1), 65500))
+            continue;
+        const auto& stats = last_search_stats();
+        if (stats.cap_hit || stats.put_aside)
+            ++unchecked;
+        else if (++missing <= 8)
+            Msg("! [nav] no directed route %u -> %u", edge.from_lv, edge.to_lv);
     }
-
-    Msg("~ [GW] sheer wall filter: blocked_links=%u, isolated_vertices=%u/%u, climables=%u, protected_seeds=%u, gg_unblocked=%u",
-        blocked_links, isolated_vertices, count, u32(climables.size()), u32(protected_vertices.size()), gg_unblocked);
+    Msg("~ [nav] links=%08x islands=%08x routes=%u missing=%u unchecked=%u verify=%.2f ms",
+        m_sheer_blocked_links.empty() ? 0u : crc32(m_sheer_blocked_links.data(), count),
+        m_sheer_island_mask.empty() ? 0u : crc32(m_sheer_island_mask.data(), count),
+        u32(gg_edges.size()), missing, unchecked, xray::perf::TicksToMilliseconds(xray::perf::Ticks() - finished));
 }
 
 CLevelGraph::CLevelVertex* CLevelGraph::lower_bound_xz(u32 xz) const
@@ -1611,7 +1303,7 @@ bool CLevelGraph::search_put_aside()
 // same access mask by m_mask_signature - continues it. Nothing else feeds the A*, so the continued search pops,
 // opens and pushes exactly what the whole one would: the same visited count and the same path, only later. No slot
 // free: the search runs to the end, as before.
-#if XR_PERF_METRICS
+#if defined(XR_ARCHITECTURE_X64)
 CLevelGraph::PreparedSearchBatch*& CLevelGraph::prepared_search_batch()
 {
     thread_local PreparedSearchBatch* batch{};
@@ -1663,7 +1355,7 @@ bool CLevelGraph::Search(u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>
         return false;
     }
 
-#if XR_PERF_METRICS
+#if defined(XR_ARCHITECTURE_X64)
     PreparedSearchBatch* const batch = prepared_search_batch();
     const PreparedSearch* prepared = nullptr;
     if (batch && (batch->budgeted ? slice && !slice->put_aside : !sliced))
@@ -1704,7 +1396,7 @@ bool CLevelGraph::Search(u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>
     bool resumed = false;
     bool no_slot = false;
     u32 dropped = 0;
-#if XR_PERF_METRICS
+#if defined(XR_ARCHITECTURE_X64)
     if (prepared && !batch->shadow && !sliced)
     {
         ++batch->used;
@@ -1743,7 +1435,7 @@ bool CLevelGraph::Search(u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>
             }
         }
 
-#if XR_PERF_METRICS
+#if defined(XR_ARCHITECTURE_X64)
         if (prepared)
         {
             const u32 previousPops = slot ? slot->pops : 0;
@@ -1862,7 +1554,7 @@ bool CLevelGraph::Search(u32 start_vertex_id, u32 dest_vertex_id, xr_vector<u32>
     stats.slice = slice_number;
     stats.pops = run->pops;
 
-#if XR_PERF_METRICS
+#if defined(XR_ARCHITECTURE_X64)
     if (prepared && !batch->shadow)
     {
         stats.visited = prepared->stats.visited;

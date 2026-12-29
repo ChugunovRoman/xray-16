@@ -757,7 +757,8 @@ private:
     float m_best_cover_value;
     bool m_best_cover_actual;
     bool m_best_cover_can_try_advance;
-    const CCoverPoint* m_best_cover_advance_cover;
+    const CCoverPoint* m_best_cover_advance_cover{};
+    void remove_cover_links(const RelcaseBatch& batch);
     // K7 (plans/optimization_mt/26-framemove-game-next.md, npc_cover_none_hold_ms): the last cover search of
     // best_cover that found nothing - when, from where and against which threat position (0 = no such search)
     u32 m_cover_none_time{0};

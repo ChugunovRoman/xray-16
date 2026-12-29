@@ -177,10 +177,12 @@ void CWeaponShotgun::PlayAnimCloseWeapon()
 
 bool CWeaponShotgun::HaveCartridgeInInventory(u8 cnt)
 {
+    if (!m_pInventory || m_ammoTypes.empty())
+        return false;
+    if (m_ammoType >= m_ammoTypes.size())
+        m_ammoType = 0;
     if (unlimited_ammo())
         return true;
-    if (!m_pInventory)
-        return false;
 
     u32 ac = GetAmmoCount(m_ammoType);
     if (ac < cnt)
@@ -213,11 +215,6 @@ u8 CWeaponShotgun::AddCartridge(u8 cnt)
 
     if (!HaveCartridgeInInventory(1))
         return 0;
-
-    if (m_ammoTypes.empty())
-        return 0;
-    if (m_ammoType >= m_ammoTypes.size())
-        m_ammoType = 0;
 
     m_pCurrentAmmo = smart_cast<CWeaponAmmo*>(m_pInventory->GetAny(m_ammoTypes[m_ammoType].c_str()));
     VERIFY((u32)iAmmoElapsed == m_magazine.size());
@@ -267,7 +264,7 @@ void CWeaponShotgun::net_Import(NET_Packet& P)
     for (u32 i = 0; i < AmmoCount; i++)
     {
         u8 LocalAmmoType = P.r_u8();
-        if (i >= m_magazine.size())
+        if (i >= m_magazine.size() || LocalAmmoType >= m_ammoTypes.size())
             continue;
         CCartridge& l_cartridge = *(m_magazine.begin() + i);
         if (LocalAmmoType == l_cartridge.m_LocalAmmoType)

@@ -69,6 +69,15 @@ void manager::unregister_door(door*& door)
     xr_delete(door);
 }
 
+bool manager::doors_near(const Fvector& position, float speed) const
+{
+    if (m_doors.empty())
+        return false;
+    doors_type nearby;
+    m_doors.nearest(position, speed * g_door_open_time + g_door_length, nearby);
+    return !nearby.empty();
+}
+
 bool manager::actualize_doors_state(actor& actor, float const average_speed)
 {
     float const radius = average_speed * g_door_open_time + g_door_length;

@@ -58,8 +58,6 @@ namespace smart_cover
 animation_selector::animation_selector(CAI_Stalker* object)
     : m_object(object)
 {
-    m_skeleton_animated = smart_cast<IKinematicsAnimated*>(object->Visual());
-    VERIFY(m_skeleton_animated);
     m_planner = xr_new<animation_planner>(object, "animation planner");
 }
 
@@ -113,7 +111,7 @@ static void anchor_tree_animation(CAI_Stalker& npc, const shared_str& animation)
 {
     const auto& current = npc.movement().current_params();
     const auto* cover = current.cover();
-    const auto* loophole = current.cover_loophole();
+    const auto* loophole = cover ? current.cover_loophole() : nullptr;
     if (!cover || !loophole)
         return;
 
@@ -124,8 +122,15 @@ static void anchor_tree_animation(CAI_Stalker& npc, const shared_str& animation)
     const pcstr profile = description->table_id().c_str();
     if (!profile)
         return;
-    const bool left = xr_strcmp(profile, "gw_tactical_tree_left") == 0;
-    if (!left && xr_strcmp(profile, "gw_tactical_tree_right") != 0)
+    // Profile-local X/Z and yaw (degrees), measured at the end of the entry clip.
+    Fvector offset;
+    if (pSettings->line_exist(profile, "attack_offset"))
+        offset = pSettings->r_fvector3(profile, "attack_offset");
+    else if (xr_strcmp(profile, "gw_tactical_tree_left") == 0)
+        offset.set(0.908f, 0.159f, -179.6f);
+    else if (xr_strcmp(profile, "gw_tactical_tree_right") == 0)
+        offset.set(-0.666f, 0.196f, 90.f);
+    else
         return;
 
     Fmatrix anchor;
@@ -136,8 +141,8 @@ static void anchor_tree_animation(CAI_Stalker& npc, const shared_str& animation)
     {
         // Last root key of loophole_4_attack_in_0 / loophole_5_attack_in_0.
         Fmatrix step;
-        step.setHPB(deg2rad(left ? -179.6f : 90.f), 0.f, 0.f);
-        step.c.set(left ? 0.908f : -0.666f, 0.f, left ? 0.159f : 0.196f);
+        step.setHPB(deg2rad(offset.z), 0.f, 0.f);
+        step.c.set(offset.x, 0.f, offset.y);
         anchor.mulB_43(step);
     }
 
@@ -148,6 +153,12 @@ static void anchor_tree_animation(CAI_Stalker& npc, const shared_str& animation)
 
 MotionID animation_selector::select_animation(bool& animation_movement_controller)
 {
+    auto* skeleton = smart_cast<IKinematicsAnimated*>(m_object->Visual());
+    if (!skeleton)
+    {
+        animation_movement_controller = false;
+        return MotionID();
+    }
     animation_movement_controller = true;
 
     if (m_callback_called)
@@ -185,11 +196,11 @@ MotionID animation_selector::select_animation(bool& animation_movement_controlle
 
         VERIFY(m_object->movement().current_params().cover());
         if (!m_object->movement().current_params().cover()->can_fire())
-            return (m_skeleton_animated->ID_Cycle(m_animation.c_str()));
+            return (skeleton->ID_Cycle(m_animation.c_str()));
 
 #if 0 // ndef MASTER_GOLD
         if (!psAI_Flags.test((u32)aiUseSmartCoversAnimationSlot))
-            return			(m_skeleton_animated->ID_Cycle(m_animation.c_str()));
+            return			(skeleton->ID_Cycle(m_animation.c_str()));
 
         VERIFY(m_object->inventory().ActiveItem());
         CHudItem* const		hud_item = smart_cast<CHudItem*>(m_object->inventory().ActiveItem());
@@ -201,22 +212,22 @@ MotionID animation_selector::select_animation(bool& animation_movement_controlle
         pstr				result;
         STRCONCAT(result, m_animation, "_slot_", animation_slot_string);
 
-        MotionID			animation_id = m_skeleton_animated->ID_Cycle_Safe(result);
+        MotionID			animation_id = skeleton->ID_Cycle_Safe(result);
         if (animation_id)
             return			(animation_id);
 
         STRCONCAT(result, m_animation, "_slot_2");
-        animation_id = m_skeleton_animated->ID_Cycle_Safe(result);
+        animation_id = skeleton->ID_Cycle_Safe(result);
         VERIFY(animation_id);
         return				(animation_id);
 #else // #ifndef MASTER_GOLD
-        return (m_skeleton_animated->ID_Cycle(m_animation.c_str()));
+        return (skeleton->ID_Cycle(m_animation.c_str()));
 #endif // #ifndef MASTER_GOLD
     }
 
     VERIFY(m_animation._get());
     //	VERIFY				(m_first_time || m_object->animation().global().blend());
-    MotionID result = m_skeleton_animated->ID_Cycle(m_animation.c_str());
+    MotionID result = skeleton->ID_Cycle(m_animation.c_str());
     if (m_first_time)
     {
         m_first_time = false;
@@ -236,7 +247,7 @@ MotionID animation_selector::select_animation(bool& animation_movement_controlle
     }
 
     VERIFY(blend->motionID == result);
-    CMotionDef* motion_def = m_skeleton_animated->LL_GetMotionDef(result);
+    CMotionDef* motion_def = skeleton->LL_GetMotionDef(result);
 
     typedef xr_vector<motion_marks> Marks;
     Marks const& marks = motion_def->marks;
@@ -257,6 +268,19 @@ MotionID animation_selector::select_animation(bool& animation_movement_controlle
     const bool in_fire_window = is_in_smart_cover_fire_window(marks[2], previous_time, time_current);
     auto const* cover = m_object->movement().current_params().cover();
     CWeapon const* active_weapon = smart_cast<CWeapon const*>(m_object->inventory().ActiveItem());
+    // The animation can outlive a script's fire request. Do not start or extend
+    // a shot after the selector has switched to lookout or idle.
+    if (cover && cover->get_object().script_only())
+    {
+        const auto& goal = m_planner->target_state().conditions();
+        if (goal.empty() || (goal.front().condition() != StalkerDecisionSpace::eWorldPropertyLoopholeFire &&
+            goal.front().condition() != StalkerDecisionSpace::eWorldPropertyLoopholeFireNoLookout))
+        {
+            reset_mark_tracking();
+            current_operator()->on_no_mark();
+            return result;
+        }
+    }
     if (in_fire_window)
     {
         if (!m_mark_active && cover && cover->can_fire())
@@ -297,10 +321,11 @@ void animation_selector::on_animation_end()
 
 void animation_selector::modify_animation(CBlend* blend)
 {
-    if (!blend)
+    auto* skeleton = smart_cast<IKinematicsAnimated*>(m_object->Visual());
+    if (!blend || !skeleton)
         return;
 
-    CMotionDef* motion_def = m_skeleton_animated->LL_GetMotionDef(blend->motionID);
+    CMotionDef* motion_def = skeleton->LL_GetMotionDef(blend->motionID);
     VERIFY(motion_def);
     blend->speed = motion_def->Speed() * g_smart_cover_animation_speed_factor;
 }

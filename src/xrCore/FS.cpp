@@ -74,11 +74,13 @@ XRCORE_API void dump_file_mappings()
 //---------------------------------------------------
 void VerifyPath(pcstr path)
 {
-    string1024 tmp;
+    string_path tmp;
     for (int i = 0; path[i]; i++)
     {
         if (path[i] != _DELIMITER || i == 0)
             continue;
+        if (size_t(i) >= sizeof(tmp))
+            return;
         CopyMemory(tmp, path, i);
         tmp[i] = 0;
         convert_path_separators(tmp);

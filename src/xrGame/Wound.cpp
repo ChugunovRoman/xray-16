@@ -61,6 +61,9 @@ void CWound::AddHit(float hit_power, ALife::EHitType hit_type)
 {
     m_Wounds[hit_type] += hit_power;
     clamp(m_Wounds[hit_type], 0.0f, WOUND_MAX);
+    // A second hit can reuse the bone before UpdateWounds removes it.
+    if (hit_power > 0.f && m_Wounds[hit_type] > 0.f)
+        SetDestroy(false);
 }
 
 void CWound::Incarnation(float percent, float min_wound_size)

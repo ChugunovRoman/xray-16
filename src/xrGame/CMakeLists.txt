@@ -1715,6 +1715,13 @@ target_sources(xrGame PRIVATE
     ai/ai_monsters_anims.h
     ai/ai_monsters_misc.cpp
     ai/ai_monsters_misc.h
+    ai/zone_tactics/combat_positions.h
+    ai/zone_tactics/geometry_cache.h
+    ai/zone_tactics/position_reservations.h
+    ai/zone_tactics/squad_coordinator.h
+    ai/zone_tactics/pair_goap.h
+    ai/zone_tactics/temporary_cover.h
+    ai/zone_tactics/obstacle_scan.h
     ai/position_prediction.h
     ai/weighted_random.cpp
     ai/weighted_random.h

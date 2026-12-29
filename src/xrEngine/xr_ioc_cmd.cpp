@@ -19,12 +19,6 @@
 #include "xr_object_list.h"
 #include "GameFont.h"
 
-#if !defined(XR_PLATFORM_WINDOWS)
-#include <cerrno>
-#include <cstdio>
-#include <unistd.h>
-#endif
-
 xr_vector<xr_token> VidQualityToken;
 
 extern xr_vector<xr_token> vid_monitor_token;
@@ -220,66 +214,39 @@ public:
     CCC_SaveCFG(pcstr N) : IConsole_Command(N) { bEmptyArgsHandled = true; };
     virtual void Execute(pcstr args)
     {
-        string_path cfg_full_name;
-        xr_strcpy(cfg_full_name, (xr_strlen(args) > 0) ? args : Console->ConfigFile);
-
-        bool b_abs_name =
+        pcstr name = args && *args ? args : Console->ConfigFile;
+        const size_t length = xr_strlen(name);
 #if defined(XR_PLATFORM_WINDOWS)
-            xr_strlen(cfg_full_name) > 2 && cfg_full_name[1] == ':';
+        const bool absolute = length > 2 && (name[1] == ':' || (name[0] == '\\' && name[1] == '\\'));
 #else
-            cfg_full_name[0] == '/';
+        const bool absolute = name[0] == '/';
 #endif
-
-        if (!b_abs_name)
-            FS.update_path(cfg_full_name, "$app_data_root$", cfg_full_name);
-
+        FS_Path* root = nullptr;
+        if (!absolute && !FS.get_path("$app_data_root$", &root))
+        {
+            Msg("! Cannot store config file [%s]: missing app data path", name);
+            return;
+        }
+        string_path cfg_full_name;
+        const size_t prefix = root ? xr_strlen(root->m_Path) : 0;
+        if (prefix + length + sizeof(".ltx") > sizeof(cfg_full_name))
+        {
+            Msg("! Cannot store config file [%s]: path too long", name);
+            return;
+        }
+        if (root)
+            root->_update(cfg_full_name, name);
+        else
+            xr_strcpy(cfg_full_name, name);
         replace_ltx_extension(cfg_full_name);
 
-        bool b_allow = true;
-#if defined(XR_PLATFORM_WINDOWS)
-        if (FS.exist(cfg_full_name))
-            b_allow = SetFileAttributes(cfg_full_name, FILE_ATTRIBUTE_NORMAL);
-#endif
-        if (b_allow)
-        {
-            if (xr_strlen(cfg_full_name) + 4 >= sizeof(cfg_full_name))
-            {
-                Msg("! Cannot store config file [%s]: path too long for temp file", cfg_full_name);
-                return;
-            }
-            string_path tmp_name;
-            strconcat(sizeof(tmp_name), tmp_name, cfg_full_name, ".tmp");
-
-            IWriter* F = FS.w_open(tmp_name);
-            if (!F)
-            {
-                Msg("! Cannot store config file [%s] (failed to open temp file [%s])", cfg_full_name, tmp_name);
-                return;
-            }
-            for (const auto [name, command] : Console->Commands)
-                command->Save(F);
-            Console->SavePendingConfigCommandValues(F);
-            FS.w_close(F);
-
-            bool replaced = false;
-#if defined(XR_PLATFORM_WINDOWS)
-            replaced = MoveFileExA(tmp_name, cfg_full_name, MOVEFILE_REPLACE_EXISTING) != 0;
-            if (!replaced)
-            {
-                Msg("! Cannot replace config file [%s] from [%s] (err=%lu)", cfg_full_name, tmp_name, GetLastError());
-                DeleteFileA(tmp_name);
-            }
-#else
-            replaced = (::rename(tmp_name, cfg_full_name) == 0);
-            if (!replaced)
-            {
-                Msg("! Cannot replace config file [%s] from [%s] (errno=%d)", cfg_full_name, tmp_name, errno);
-                ::unlink(tmp_name);
-            }
-#endif
-            if (replaced)
-                Msg("Config-file [%s] saved successfully", cfg_full_name);
-        }
+        CMemoryWriter config;
+        config.fName = cfg_full_name;
+        for (const auto& [key, command] : Console->Commands)
+            command->Save(&config);
+        Console->SavePendingConfigCommandValues(&config);
+        if (FS.write_atomic(cfg_full_name, config.pointer(), config.size()))
+            Msg("Config-file [%s] saved successfully", cfg_full_name);
         else
             Msg("! Cannot store config file [%s]", cfg_full_name);
     }

@@ -168,7 +168,10 @@ void stalker_movement_manager_obstacles::build_level_path()
         m_dynamic_obstacles.inactive_query().copy(m_dynamic_obstacles.active_query());
 #endif // MASTER_GOLD
 
-    bool pure_search_tried = false;
+    const bool resume_pure = m_deferred_pure_start == level_path_builder().start_vertex_id() &&
+        m_last_dest_vertex_id == level_path_builder().dest_vertex_id() && m_static_obstacles.active_query().area().empty();
+    m_deferred_pure_start = u32(-1);
+    bool pure_search_tried = resume_pure;
     bool pure_search_result = false;
 
     // 33-level-path.md, items a1/a2 (see the switches above). The cap goes into the evaluator of the level path for
@@ -189,12 +192,8 @@ void stalker_movement_manager_obstacles::build_level_path()
     if (trace)
         trace->visited_cap = 0;
 
-    // 33-level-path.md, sliced A* (CLevelPathBuilder::process sets the slice): only the search without obstacles of
-    // the first pass may be put aside. The searches with obstacles run on an obstacle set taken from the NPC's
-    // position at this build and are capped (visited_cap); a later pass follows simulate_path_navigation(), whose
-    // state a repeated build would not have. That search starts from what a repeated build reaches again: its pair
-    // goes back to the cache of the failed one (the search with obstacles before it failed), and the next build goes
-    // straight to the same search without obstacles, which goes on from where it stopped
+    // Only the first unmasked search can resume. SearchSlice also checks the actual border
+    // and limits before reusing its frontier. New obstacles require a new masked search.
     CLevelGraph::SearchSlice* const slice = CLevelGraph::search_slice();
     const bool slice_allowed = slice && slice->allow;
     if (slice)
@@ -243,6 +242,9 @@ void stalker_movement_manager_obstacles::build_level_path()
             put_aside = true;
             break;
         }
+
+        if (resume_pure && iters == 1)
+            pure_search_result = !level_path().failed();
 
         if (level_path().failed())
         {
@@ -315,7 +317,8 @@ void stalker_movement_manager_obstacles::build_level_path()
     {
         // the build is repeated in the next frame: the NPC keeps the paths it had (save_current_state above)
         if (pure_search_tried)
-            level_path().set_failed_info(level_path_builder().start_vertex_id(), level_path_builder().dest_vertex_id());
+            m_deferred_pure_start = level_path_builder().start_vertex_id();
+        level_path().invalidate_failed_info();
         restore_current_state();
     }
     if (slice)

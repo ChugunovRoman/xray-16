@@ -399,7 +399,11 @@ CWound* CEntityCondition::ConditionHit(SHit* pHDS)
         const float limited = gw::addons::character::BeforeHealthDamage(
             m_object, *pHDS, GetHealth() + m_fDeltaHealth, loss);
         if (loss > 0.f && limited < loss)
+        {
             hit_power *= limited / loss;
+            if (limited <= 0.f)
+                bAddWound = false;
+        }
         m_fHealthLost = limited;
         m_fDeltaHealth -= limited;
     };

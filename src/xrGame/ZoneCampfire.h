@@ -20,7 +20,6 @@ protected:
 public:
     CZoneCampfire();
     virtual ~CZoneCampfire();
-    virtual void Load(LPCSTR section);
     virtual void GoEnabledState();
     virtual void GoDisabledState();
 

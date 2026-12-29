@@ -658,7 +658,7 @@ void CWeapon::Load(LPCSTR section)
 
     // load ammo classes
     m_ammoTypes.clear();
-    LPCSTR S = pSettings->r_string(section, "ammo_class");
+    LPCSTR S = READ_IF_EXISTS(pSettings, r_string, section, "ammo_class", nullptr);
     if (S && S[0])
     {
         string128 _ammoItem;
@@ -666,7 +666,8 @@ void CWeapon::Load(LPCSTR section)
         for (int it = 0; it < count; ++it)
         {
             _GetItem(S, it, _ammoItem);
-            m_ammoTypes.push_back(_ammoItem);
+            if (_ammoItem[0])
+                m_ammoTypes.push_back(_ammoItem);
         }
     }
 
@@ -1308,7 +1309,9 @@ bool CWeapon::net_Spawn(CSE_Abstract* DC)
     }
     else
     {
+        m_ammoType = 0;
         iAmmoElapsed = 0;
+        m_magazine.clear();
     }
 
     UpdateAltScope();
@@ -1523,6 +1526,13 @@ void CWeapon::load(IReader& input_packet)
         m_cur_scope = 0;
     UpdateAddonsVisibility();
     m_ammoType = input_packet.r_u8();
+    if (m_ammoType >= m_ammoTypes.size())
+        m_ammoType = 0;
+    if (m_ammoTypes.empty())
+    {
+        iAmmoElapsed = 0;
+        m_magazine.clear();
+    }
     m_zoom_params.m_bIsZoomModeNow = input_packet.r_u8() == 1 ? true : false;
     m_zoom_params.m_bIsZoomSecondModeNow = input_packet.r_u8() == 1 ? true : false;
 
@@ -1596,7 +1606,7 @@ void CWeapon::OnEvent(NET_Packet& P, u16 type)
         P.r_u8();
         u8 AmmoElapsed = P.r_u8();
         u8 NextAmmo = P.r_u8();
-        if (NextAmmo == undefined_ammo_type)
+        if (NextAmmo == undefined_ammo_type || NextAmmo >= m_ammoTypes.size())
             m_set_next_ammoType_on_reload = undefined_ammo_type;
         else
             m_set_next_ammoType_on_reload = NextAmmo;
@@ -1763,6 +1773,8 @@ u32 CWeapon::NpcSkipReasons()
     const u32 next = GetNextState();
     // hidden: the state test of the hidden skip. The shot timer is not asked - it does not run down while hidden
     const bool hidden = state == eHidden && next == eHidden;
+    if (hidden && fShotTimeCounter > 0.f && npc_combat_stats::enabled())
+        npc_combat_stats::sample(npc_combat_stats::Event::HiddenCooldown);
     // idle: the state test of the owner LOD and dead owner skips - in eIdle the shot timer runs down, and a shot in
     // flight or a queued one keeps the weapon on its full UpdateCL
     const bool idle = (state == eIdle || state == eHidden) && next == state && fShotTimeCounter <= 0.f;
@@ -1926,7 +1938,7 @@ bool CWeapon::AlwaysTheCrow()
     return state == eFire || state == eFire2 || state == eReload ||
         state == eShowing || state == eHiding ||
         state == eMisfire || state == eUnMisfire || state == eMagEmpty || state == eSwitch ||
-        GetNextState() != state || bWorking || fShotTimeCounter > 0.f ||
+        GetNextState() != state || bWorking || (state == eIdle && fShotTimeCounter > 0.f) ||
         m_bStopAtEndAnimIsRunning;
 }
 
@@ -2472,6 +2484,10 @@ bool CWeapon::SwitchAmmoType(u32 flags)
     if (!(flags & CMD_START))
         return false;
 
+    if (!m_pInventory || m_ammoTypes.empty())
+        return false;
+    if (m_ammoType >= m_ammoTypes.size())
+        m_ammoType = 0;
     u8 l_newType = m_ammoType;
     bool b1, b2;
     do
@@ -2584,8 +2600,8 @@ int CWeapon::GetSuitableAmmoTotal(bool use_item_to_spawn) const
 
 int CWeapon::GetAmmoCount(u8 ammo_type) const
 {
-    VERIFY(m_pInventory);
-    R_ASSERT(ammo_type < m_ammoTypes.size());
+    if (!m_pInventory || ammo_type >= m_ammoTypes.size())
+        return 0;
 
     return GetAmmoCount_forType(m_ammoTypes[ammo_type]);
 }
@@ -4566,7 +4582,7 @@ void CWeapon::UpdateHudAdditional(Fmatrix& trans)
 
 void CWeapon::SetAmmoElapsed(int ammo_count)
 {
-    iAmmoElapsed = ammo_count;
+    iAmmoElapsed = _max(0, ammo_count);
 
     u32 uAmmo = u32(iAmmoElapsed);
 
@@ -4918,7 +4934,7 @@ u32 CWeapon::Cost() const
         res += pSettings->r_u32(GetSilencerName(), "cost");
     }
 
-    if (iAmmoElapsed)
+    if (iAmmoElapsed > 0 && m_ammoType < m_ammoTypes.size())
     {
         float w = pSettings->r_float(m_ammoTypes[m_ammoType].c_str(), "cost");
         float bs = pSettings->r_float(m_ammoTypes[m_ammoType].c_str(), "box_size");
