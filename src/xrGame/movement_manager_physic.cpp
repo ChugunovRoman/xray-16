@@ -2158,6 +2158,7 @@ void CMovementManager::move_along_path(CPHMovementControl* movement_control, Fve
         }
     }
     move_along_path_body(movement_control, dest_position, time_delta, branch);
+    m_moved_with_collisions = branch == gb_try_ok || branch == gb_physics;
     if (actual)
     {
         actual->end = dest_position;
@@ -2179,6 +2180,35 @@ void CMovementManager::move_along_path(CPHMovementControl* movement_control, Fve
     UCL_PROFILE_SCOPE(Game, Ground);
     PERF_SCOPE(mv_ground); // 28-updatecl-main.md: movement/ground (ground_diag here, ground_snap in the body)
     ground_diag(movement_control, dest_position, branch);
+}
+
+// The points of the path lie on the AI planes, at a border of two cells on the plane of the cell being left: up to 0.65 m
+// from the tread an NPC really stands on. A point is passed when the step of the frame covers the 3D distance to it.
+// With a neighbour the NPC is moved with collisions, they keep him on the tread, and the height left is more than a
+// step: he stood right under or over the point for as long as the neighbour was there (predban, the stairs of
+// pre_baza2). An NPC held like that for a moment has passed the point: true, the caller takes the next one. Everybody
+// who gets past a point by himself never comes here; kinematic movement reaches the height and is left alone, and so is
+// a ladder link, there the height is the way itself (see ground_route_y).
+bool CMovementManager::held_at_travel_point(const Fvector& position, float step, float time_delta)
+{
+    const auto& path = detail().path();
+    const u32 index = detail().curr_travel_point_index();
+    const Fvector& from = path[index].position;
+    const Fvector& to = path[index + 1].position;
+    const float height = _abs(to.y - position.y);
+    const float rise = to.y - from.y;
+    if (!m_moved_with_collisions || height <= step || height > npc_surface::continued_height_error ||
+        position.distance_to_xz_sqr(to) > _sqr(npc_surface::held_point_distance) ||
+        (_abs(rise) > npc_surface::ladder_rise && rise * rise > from.distance_to_xz_sqr(to)))
+    {
+        m_held_at_point_time = 0.f;
+        return false;
+    }
+    m_held_at_point_time += time_delta;
+    if (m_held_at_point_time < npc_surface::held_point_time)
+        return false;
+    m_held_at_point_time = 0.f;
+    return true;
 }
 
 void CMovementManager::move_along_path_body(
@@ -2279,6 +2309,16 @@ void CMovementManager::move_along_path_body(
     float desirable_speed = old_desirable_speed(); // желаемая скорость объекта
     float desirable_dist = desirable_speed * time_delta;
     float dist;
+
+    if (held_at_travel_point(path_start, desirable_dist, time_delta))
+    {
+        on_travel_point_change(detail().m_current_travel_point);
+        if (++detail().m_current_travel_point + 1 >= detail().path().size())
+        {
+            m_speed = 0.f; // that was the last point: the path is completed
+            return;
+        }
+    }
 
     // position_computation
     Fvector dir_to_target;
