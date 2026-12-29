@@ -180,6 +180,10 @@ constexpr u32 kDiskProbeMinFiles = 20;
 constexpr u64 kDiskProbeUs = 2000000;
 constexpr double kDiskSlowMBps = 80.0;
 constexpr u64 kDiskSlowMedianUs = 4000;
+#if defined(XR_PLATFORM_APPLE)
+// macOS: a USB / Thunderbolt SSD. 11 threads queue on one bridge, so the first chunk waits, but the disk is not slow.
+constexpr double kDiskFastMBps = 400.0;
+#endif
 
 std::atomic_bool s_disk_slow{ false }; // measured slow (the profile's own Slow is read from the profile)
 
@@ -241,7 +245,11 @@ private:
         const u64 median_us = first_us[files / 2];
         // the threads read at the same time: the speed of one of them times their number
         const double mbps = read_us ? double(bytes) / double(1024 * 1024) / (double(read_us) / 1e6) * threads : 0.0;
+#if defined(XR_PLATFORM_APPLE)
+        const bool slow = mbps < kDiskSlowMBps || (median_us > kDiskSlowMedianUs && mbps < kDiskFastMBps);
+#else
         const bool slow = mbps < kDiskSlowMBps || median_us > kDiskSlowMedianUs;
+#endif
         const bool by_profile = disk_slow_by_profile();
         Msg("* [prefetch] disk: %.0f MB/s, median %.2f ms to the first chunk over %u files (%u warm threads) -> %s%s",
             mbps, median_us / 1000.0, static_cast<u32>(files), threads, slow ? "slow" : "fast",

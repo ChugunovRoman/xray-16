@@ -1132,6 +1132,12 @@ void CScriptEngine::init(export_func exporter, bool loadGlobalNamespace)
         luajit::open_lib(lua(), LUA_JITLIBNAME, luaopen_jit);
         // Xottab_DUTY: commented this. Let's use default opt level, which is 3
         // RunJITCommand(lua(), "opt.start(2)");
+#if defined(XR_PLATFORM_APPLE) && defined(XR_ARCHITECTURE_ARM64)
+        // On macOS arm64 the compiler gets no memory within reach of the VM code: every attempt fails and drops
+        // all traces, so it only costs time (over 10 s of a new game) and the scripts run interpreted anyway.
+        // With memory given to it this LuaJIT (2021) crashes in battles. The library stays for scripts that ask for it.
+        luaJIT_setmode(lua(), 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
+#endif
     }
     setup_auto_load();
 
