@@ -521,6 +521,8 @@ void CAI_Stalker::reload(LPCSTR section)
     m_disp_stand_crouch_zoom = pSettings->r_float(section, "disp_stand_crouch_zoom");
     m_disp_scope_k = READ_IF_EXISTS(pSettings, r_float, section, "disp_scope_k", 1.f);
     m_disp_pistol_k = READ_IF_EXISTS(pSettings, r_float, section, "disp_pistol_k", 1.f);
+    if (!_valid(m_disp_pistol_k) || m_disp_pistol_k < 0.f)
+        m_disp_pistol_k = 1.f;
 
     m_can_select_weapon = true;
 

@@ -1540,7 +1540,7 @@ void CObjectList::Update(bool bForce)
 #else
 #ifdef DEBUG
             std::sort(m_primary_crows.begin(), m_primary_crows.end());
-            VERIFY(std::unique(m_primary_crows.begin(), m_primary_crows.end()) == m_primary_crows.end());
+            VERIFY(std::adjacent_find(m_primary_crows.begin(), m_primary_crows.end()) == m_primary_crows.end());
 #endif // ifdef DEBUG
 #endif
 

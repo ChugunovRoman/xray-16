@@ -1250,7 +1250,7 @@ void CLevel::ProcessGameEvents(bool frame_budget)
         }
         TracyPlot("ge_spawn_frame", static_cast<s64>(spawns));
     }
-    if (OnServer() && GameID() != eGameIDSingle)
+    if (game && OnServer() && GameID() != eGameIDSingle && game->m_WeaponUsageStatistic)
         Game().m_WeaponUsageStatistic->Send_Check_Respond();
 }
 

@@ -21,7 +21,8 @@ void rtc9_initialize()
     if (initialized)
         return;
 
-    VERIFY(lzo_init() == LZO_E_OK);
+    const int result = lzo_init();
+    R_ASSERT(result == LZO_E_OK);
 
     string_path file_name;
 

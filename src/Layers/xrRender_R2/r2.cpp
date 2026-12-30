@@ -1631,7 +1631,12 @@ void CRender::add_StaticWallmark(const wm_shader& S, const Fvector& P, float s, 
     add_StaticWallmark(pShader->hShader, P, s, T, V);
 }
 
-void CRender::clear_static_wallmarks() { Wallmarks->clear(); }
+void CRender::clear_static_wallmarks()
+{
+    // A disconnect can interrupt level loading before the wallmark engine exists.
+    if (Wallmarks)
+        Wallmarks->clear();
+}
 void CRender::add_SkeletonWallmark(intrusive_ptr<CSkeletonWallmark> wm) { Wallmarks->AddSkeletonWallmark(wm); }
 void CRender::add_SkeletonWallmark(
     const Fmatrix* xf, CKinematics* obj, ref_shader& sh, const Fvector& start, const Fvector& dir, float size)
@@ -1692,6 +1697,7 @@ void CRender::SetPostProcessParams(const SPPInfo& ppi)
 CRender::CRender()
     : Sectors_xrc("render")
 {
+    Wallmarks = nullptr;
     Glows = xr_new<CGlowManager>();
     m_preview_scene = xr_new<CPreviewSceneRenderer>(*this);
 }
