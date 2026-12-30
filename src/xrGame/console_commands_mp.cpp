@@ -2048,6 +2048,28 @@ public:
     }
 };
 
+// Legacy defaults have no corresponding menu token. Do not write a literal "?" to user.ltx
+// or treat the placeholder left by an older build as a ban duration.
+class CCC_BanTime final : public CCC_Token
+{
+public:
+    using CCC_Token::CCC_Token;
+
+    void Execute(pcstr args) override
+    {
+        if (args && xr_strcmp(args, "?") != 0)
+            CCC_Token::Execute(args);
+    }
+
+    void Save(IWriter* writer) override
+    {
+        TStatus status;
+        GetStatus(status);
+        if (status[0] && xr_strcmp(status, "?") != 0)
+            writer->w_printf("%s %s\r\n", cName, status);
+    }
+};
+
 void register_mp_console_commands()
 {
     ZoneScoped;
@@ -2225,9 +2247,9 @@ void register_mp_console_commands()
 
     //-----------------
     CMD4(CCC_Integer, "sv_max_suspicious_actions", (int*)&g_sv_max_suspicious_actions, 1, 30);
-    CMD3(CCC_Token, "sv_suspicious_actions_ban_time", &g_sv_suspicious_actions_ban_time, g_ban_times); // min
+    CMD3(CCC_BanTime, "sv_suspicious_actions_ban_time", &g_sv_suspicious_actions_ban_time, g_ban_times); // min
 
-    CMD3(CCC_Token, "sv_adm_menu_ban_time", &g_sv_adm_menu_ban_time, g_ban_times); // min
+    CMD3(CCC_BanTime, "sv_adm_menu_ban_time", &g_sv_adm_menu_ban_time, g_ban_times); // min
     //	CMD4(CCC_Integer,		"sv_adm_menu_ban_time",			(int*)&g_sv_adm_menu_ban_time, 1, 60); //min
     CMD4(CCC_Integer, "sv_adm_menu_ping_limit", (int*)&g_sv_adm_menu_ping_limit, 1, 200); // min
 
