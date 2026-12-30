@@ -894,7 +894,7 @@ void CWeapon::Load(LPCSTR section)
 
     xr_sprintf(_prefix, "%s", is_16x9 ? "_16x9" : "");
     xr_sprintf(base_hud_sect, "%s_hud", section);
-    
+
     if (pSettings->line_exist(section, "hud"))
         xr_sprintf(base_hud_sect, "%s", pSettings->r_string(section, "hud"));
 
@@ -1549,7 +1549,7 @@ void CWeapon::load(IReader& input_packet)
     bNVsecondVPstatus = input_packet.r_u8() == 1 ? true : false;
     m_fSecondRTZoomFactor = input_packet.r_float();
     input_packet.r_stringZ(m_section_id);
-    
+
     default_addons_was_loaded = input_packet.r_u8() == 1 ? true : false;
     m_addon_id = input_packet.r_u32();
     u16 const addonCount = input_packet.r_u16();
@@ -1580,7 +1580,7 @@ void CWeapon::load(IReader& input_packet)
     reload(m_section_id.c_str());
 
     if (iAmmoElapsed == (u16)-1)
-        iAmmoElapsed = 0;       
+        iAmmoElapsed = 0;
 }
 
 void CWeapon::OnEvent(NET_Packet& P, u16 type)
@@ -3274,7 +3274,7 @@ void CWeapon::SpawnDefaultAddons()
             data.provided_slot_type = (CWeapon::EWeaponAddonSlotType)pSettings->r_u16(addon_section, "provided_slot_type");
         else
             data.provided_slot_type = CWeapon::EWeaponAddonSlotType::eNone;
-        
+
         if (data.ort != CInventoryItem::EIIAddonOrt::FOrtNone)
             data.has_ort = true;
 
@@ -3297,7 +3297,7 @@ void CWeapon::SpawnDefaultAddons()
                 continue;
             if (addon->was_inited_in_default_slots)
                 continue;
-            
+
             for (auto [slot_name, slot] : addon->addon_slots)
             {
                 shared_str key = make_string("%s.%s.%s", addon->slot.c_str(), addon->addon_item_name.c_str(), slot_name.c_str()).c_str();
@@ -3570,7 +3570,7 @@ void CWeapon::OnZoomOut()
 
 CUIWindow* CWeapon::ZoomTexture()
 {
-    CWeaponBinoculars* binoc = smart_cast<CWeaponBinoculars*>(this); 
+    CWeaponBinoculars* binoc = smart_cast<CWeaponBinoculars*>(this);
     if (UseScopeTexture() && binoc)
         return m_UIScope;
 
@@ -5205,7 +5205,7 @@ bool CWeapon::DeterminateParentSlotForAddon(PIItem& item, PIItem weapon, bool fo
         return false;
     if (!weapon->CanAttach(pScope))
         return false;
-    
+
     auto attach_plnk = [&](addon_slot slot)
     {
         item->attach_to_slot_name = slot.slot_name;
@@ -5226,7 +5226,7 @@ bool CWeapon::DeterminateParentSlotForAddon(PIItem& item, PIItem weapon, bool fo
         item->attach_to_ort = CInventoryItem::EIIAddonOrt::FOrtNone;
     };
 
-    
+
     addon_slot plnk_1_slot;
     addon_slot plnk_1_slot_busy_but_compatible;
     addon_slot plnk_2_slot;
@@ -5429,7 +5429,7 @@ bool CWeapon::DeterminateParentSlotForAddon(PIItem& item, PIItem weapon, bool fo
         attach_scope(free_slot);
         return true;
     }
-    
+
     return false;
 }
 
@@ -5971,13 +5971,13 @@ void CWeapon::addAddon(AddAddonData data)
     addon_item* parent_item = new_addon->parent_id == 0 ? new_addon : m_addon_items[new_addon->parent_id];
     R_ASSERT3(parent_item, "Parent addon not found by id", make_string("%d", new_addon->parent_id).c_str());
     new_addon->parent = parent_item->addon_item_name;
-    
+
     if((new_addon->parent_id == 0 && xr_strcmp(new_addon->slot.c_str(), WPN_MAIN_SLOT) == 0) || parent_item->on_first_line)
         new_addon->on_first_line = true;
 
     addon_slot target_slot = new_addon->parent_id == 0 ? *m_addon_slots[new_addon->slot] : parent_item->addon_slots[new_addon->slot];
     Fmatrix slot_transform = target_slot.transform;
-    
+
     bool has_bone = target_slot.bone_name.c_str() != nullptr && xr_strcmp(target_slot.bone_name.c_str(), "") != 0;
     bool has_bone_2 = target_slot.bone_2_name.c_str() != nullptr && xr_strcmp(target_slot.bone_2_name.c_str(), "") != 0;
     new_addon->bone_name = has_bone ? target_slot.bone_name : parent_item->bone_name;
@@ -5987,12 +5987,12 @@ void CWeapon::addAddon(AddAddonData data)
 
     if (target_slot.bone_2_name.c_str() != nullptr)
         new_addon->addon_item_model_2 = smart_cast<IKinematics*>(GEnv.Render->model_Create(pSettings->r_string(new_addon->addon_item_name.c_str(), "visual")));
-    
+
     Fvector slot_rot;
     slot_transform.getHPB(slot_rot.x, slot_rot.y, slot_rot.z);
 
     // Msg("addAddon slot_name: %s bone_name: %s slot_rot=[%f,%f,%f]", target_slot.slot_name.c_str(), target_slot.bone_name.c_str(), slot_rot.x, slot_rot.y, slot_rot.z);
-    
+
     if (has_bone)
         slot_rot.z = 0.0f;
 
@@ -6061,7 +6061,7 @@ void CWeapon::addAddon(AddAddonData data)
 
     u16 index = 1;
     shared_str slot_name;
-    
+
     while (true)
     {
         slot_name = make_string("slot_%d", index).c_str();
@@ -6292,7 +6292,7 @@ void CWeapon::calc_aim_addon_offset()
         // центр экрана в мировых координатах куда хотим сместить худ в режиме прицеливания
         Fvector hud_aim_target_pos;
         hud_aim_target_pos.mad(hud_cam.c, hud_cam.k, depth);
-    
+
         Fmatrix addon_offset = item->addon_item_pos;
         u8 idx = item->on_first_line ? 3 : 4;
 
@@ -6415,14 +6415,14 @@ void CWeapon::SwitchZoomableAddon(bool forward)
 {
     auto current = FindCurrentZoomedAddon();
     auto found = m_addon_items.end();
-    
+
     if (current != m_addon_items.end())
     {
-        auto next = forward ? std::next(current) : current == m_addon_items.begin() 
+        auto next = forward ? std::next(current) : current == m_addon_items.begin()
                           ? m_addon_items.end() : std::prev(current);
         found = FindNextAddon(next, forward);
     }
-    
+
     if (found == m_addon_items.end())
         found = FindNextAddon(forward ? m_addon_items.begin() : std::prev(m_addon_items.end()), forward);
 
@@ -6437,7 +6437,7 @@ CWeapon::AddonIter CWeapon::FindNextAddon(CWeapon::AddonIter start, bool forward
     auto it = start;
     const auto& end = forward ? m_addon_items.end() : m_addon_items.begin();
 
-    while (it != end) 
+    while (it != end)
     {
         if (it->second && IsAddonSuitableForZoom(*it))
             return it;
@@ -6485,7 +6485,7 @@ void CWeapon::UpdateZoomedAddon(AddonIter current, AddonIter found)
 
     if (current != m_addon_items.end())
         current->second->is_latest_zoomed = false;
-    
+
     found->second->is_latest_zoomed = true;
     m_hands_offset[0][1].set(found->second->calc_second_aim_offset);
     m_hands_offset[1][1].set(found->second->calc_second_aim_rot);

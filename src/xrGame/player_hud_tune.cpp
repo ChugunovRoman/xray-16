@@ -331,7 +331,7 @@ void CHudTuner::UpdateValues()
                         slot->transform_2 = transform_2;
                     }
                 }
-            }   
+            }
             if (wpn->m_addon_items.size() > 0)
             {
                 for (auto& [addon_id, item] : wpn->m_addon_items)
@@ -501,7 +501,7 @@ void CHudTuner::on_tool_frame()
                     {
                         drag3(make_string("%s Pos", slot_id.c_str()).c_str(), (float*)&data.pos, _delta_pos);
                         drag3(make_string("%s Rot", slot_id.c_str()).c_str(), (float*)&data.rot, _delta_rot);
-                        
+
                         if (data.bone_2_name.c_str() != nullptr && xr_strcmp(data.bone_2_name.c_str(), "") != 0)
                         {
                             drag3(make_string("%s Pos 2", slot_id.c_str()).c_str(), (float*)&data.pos_2, _delta_pos);

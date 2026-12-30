@@ -134,7 +134,7 @@ void CWeaponAutomaticShotgun::OnStateSwitch(u32 S, u32 oldState)
         break;
     case eSubstateReloadEnd: switch2_EndReload(); break;
     case eUnMisfire:
-        switch2_Unmis(); 
+        switch2_Unmis();
         break;
     };
 }

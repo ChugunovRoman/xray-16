@@ -143,7 +143,7 @@ void CPHSimpleCharacter::UpdateDynamicDamage(dContact* c, u16 obj_material_idx, 
         {
             Msg("UpdateDynamicDamage, bo1: %s", bo1 ? "true" : "false");
         }
-    
+
     }
 }
 

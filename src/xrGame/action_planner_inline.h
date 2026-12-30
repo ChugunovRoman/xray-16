@@ -117,7 +117,7 @@ void CPlanner::update_using(Solve&& solvePlan, Select selectTransition)
     }
 #else
 	if (bDbgAct && this->m_failed && current_action().m_action_name)
-        GEnv.ScriptEngine->script_log(LuaMessageType::Error, 
+        GEnv.ScriptEngine->script_log(LuaMessageType::Error,
             "! ERROR: there is no action sequence, which can transfer current world state to the target one: action[%s] object_name[%s]", current_action().m_action_name, m_object->cName().c_str());
 #endif
 

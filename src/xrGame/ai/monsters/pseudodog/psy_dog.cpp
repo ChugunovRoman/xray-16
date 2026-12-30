@@ -416,7 +416,7 @@ bool CPsyDogPhantom::try_to_register_to_parent()
     if (obj)
     {
         CPsyDog* dog = smart_cast<CPsyDog*>(obj);
-        
+
         if (!dog)
             return false;
 

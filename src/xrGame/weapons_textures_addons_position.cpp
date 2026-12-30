@@ -246,7 +246,7 @@ void CUITexturesAddonsPosition::on_tool_frame()
             ImGui::SliderInt("Position step", &item_2_delta_pos, 0, 10, "%d");
 
             ImGui::NewLine();
-            
+
             ImGui::DragInt2(addons_pos[SCOPE_POS], (int*)&new_pos[1][0], (float)item_2_delta_pos, min_v, max_v, "%d");
             ImGui::DragInt2(addons_pos[SIL_POS], (int*)&new_pos[1][1], (float)item_2_delta_pos, min_v, max_v, "%d");
             ImGui::DragInt2(addons_pos[GL_POS], (int*)&new_pos[1][2], (float)item_2_delta_pos, min_v, max_v, "%d");

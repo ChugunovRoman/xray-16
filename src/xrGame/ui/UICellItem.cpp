@@ -132,10 +132,10 @@ void CUICellItem::init()
     {
         // Try progress first and then progess
         m_pConditionState = UIHelper::CreateProgressBar(uiXml, "condition_progress_bar", this, false);
-    
+
         if (!m_pConditionState)
             m_pConditionState = UIHelper::CreateProgressBar(uiXml, "condition_progess_bar", this, false);
-    
+
         if (m_pConditionState)
         {
             m_conditionBackground = m_pConditionState->IsShownBackground();
@@ -180,7 +180,7 @@ void CUICellItem::Update()
     if (create_flags.test(needUpgradeIcon))
     {
         m_has_upgrade = item ? item->has_any_upgrades() : false;
-    
+
         if (m_upgrade)
         {
             if (item)
@@ -218,18 +218,18 @@ void CUICellItem::Update()
                 m_faction->Show(false);
                 return;
             }
-    
+
             pcstr icon = pSettingsFE->read_if_exists<pcstr>(faction.c_str(), "icon", make_string("icons\\patches\\%s", faction.c_str()).c_str());
             std::string iconPath{icon};
             if (strstr(iconPath.c_str(), "ui\\"))
                 iconPath.erase(0, 3);
             m_faction->SetShader(InventoryUtilities::GetEquipmentIconShader(iconPath.c_str()));
-            
+
             Fvector2 pos;
             pos.set(m_faction_pos);
             pos.x = 0;
             pos.y = 13;
-    
+
             m_faction->SetWndPos(pos);
             m_faction->SetStretchTexture(true);
             m_faction->Show(true);
@@ -374,17 +374,17 @@ void CUICellItem::UpdateConditionProgressBar()
                 if (max_uses > 0)
                 {
                     const u8 remaining_uses = eitm->GetRemainingUses();
-    
+
                     if (max_uses < 8)
                         m_pConditionState->ShowBackground(false);
-    
+
                     if (remaining_uses < 1)
                         cond = 0.f;
                     else if (max_uses > 8)
                         cond = (float)remaining_uses / (float)max_uses;
                     else
                         cond = (float)remaining_uses * 0.125f - 0.0625f;
-    
+
                     m_pConditionState->UseGradient(false);
                 }
             }
@@ -402,12 +402,12 @@ void CUICellItem::UpdateConditionProgressBar()
             Ivector2 itm_grid_size = GetGridSize();
             if (m_pParentList->GetVerticalPlacement())
                 std::swap(itm_grid_size.x, itm_grid_size.y);
-    
+
             Ivector2 cell_size = m_pParentList->CellSize();
             Ivector2 cell_space = m_pParentList->CellsSpacing();
             float x = 1.f;
             float y = itm_grid_size.y * (cell_size.y + cell_space.y) - m_pConditionState->GetHeight() - 2.f;
-    
+
             m_pConditionState->SetWndPos(Fvector2().set(x, y));
             m_pConditionState->UseColor(true);
             m_pConditionState->ForceSetProgressPos(iCeil(cond * 13.0f) / 13.0f);

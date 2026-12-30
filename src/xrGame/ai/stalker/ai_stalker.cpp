@@ -383,7 +383,7 @@ void CAI_Stalker::reinit()
     }
 
     m_update_rotation_on_frame = false;
-    
+
     // Initialize LOD throttling timers
     m_next_agent_manager_update_time = 0;
     m_agent_manager_update_interval = 0;
@@ -2996,10 +2996,10 @@ void CAI_Stalker::shedule_Update(u32 DT)
         // Optimization: throttle agent_manager updates based on LOD
         {
             ZoneScopedN("sh_stalker_agent_manager");
-            const bool run_agent_manager = should_run_stalker_lod_stage(*this, 
+            const bool run_agent_manager = should_run_stalker_lod_stage(*this,
                 m_next_agent_manager_update_time, m_agent_manager_update_interval,
                 get_stalker_agent_manager_interval(update_lod), now_ms);
-        
+
             if (run_agent_manager)
             {
                 // calls = the stalkers whose throttle let it through; CAgentManager::update itself runs the group
@@ -3054,7 +3054,7 @@ void CAI_Stalker::shedule_Update(u32 DT)
                 const bool run_memory_update = should_run_stalker_lod_stage(*this,
                     m_next_memory_update_time, m_memory_update_interval,
                     get_stalker_memory_update_interval(update_lod), now_ms);
-            
+
                 if (run_memory_update)
                 {
                     PERF_SCOPE(stk_shed_memory);

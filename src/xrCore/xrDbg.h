@@ -93,7 +93,7 @@ public:
     xrDbg();
 
     xr_map<shared_str, NpcProfile> profiles;
-    
+
     xr_vector<pcstr> GetSections(ESectionTypeName type);
 
     void ClearAll();

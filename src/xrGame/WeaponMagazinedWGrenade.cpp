@@ -862,7 +862,7 @@ void CWeaponMagazinedWGrenade::PlayAnimShoot()
             }
             else
                 PlayHUDMotion("anm_shot_g_l", TRUE, this, GetState());
-        }		
+        }
     }
     else
     {
@@ -922,7 +922,7 @@ void CWeaponMagazinedWGrenade::PlayAnimModeSwitch()
         PlayHUDMotion(animation, TRUE, this, eSwitch);
     else
     {
-        PlayHUDMotion("anm_switch", "anim_switch_grenade_off", /*FALSE*/ TRUE, this, eSwitch); //AVO: fix fast anim switch   
+        PlayHUDMotion("anm_switch", "anim_switch_grenade_off", /*FALSE*/ TRUE, this, eSwitch); //AVO: fix fast anim switch
         inherited::PlayCamAnim("cam_anm_swicth_gl");
         SwitchState(eSwitch);
     }

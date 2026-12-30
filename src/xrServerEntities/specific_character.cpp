@@ -167,7 +167,7 @@ void CSpecificCharacter::load_shared(LPCSTR)
             profile.icons.push_back(data()->m_icon_name.c_str());
             profile.exist = true;
             Dbg.profiles[data()->m_sVisual.c_str()] = profile;
-    
+
         }
         else
         {
@@ -252,7 +252,7 @@ void CSpecificCharacter::load_shared(LPCSTR)
         }
         else
             data()->m_sound_voice_prefix = "";
-    
+
         if (data()->m_is_leader)
         {
             if (pSettingsFE->line_exist(team, "snd_config_leader") && pSettingsFE->r_string(team, "snd_config_leader") != NULL && pSettingsFE->r_string(team, "snd_config_leader") != "")

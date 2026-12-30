@@ -132,7 +132,7 @@ bool xrDbg::IsParentSection(const shared_str section)
 {
     if (!pSettings->line_exist(section, "parent_section"))
         return true;
-        
+
     const shared_str parent_section = pSettings->r_string(section, "parent_section");
 
     if (xr_strcmp(parent_section.c_str(), section.c_str()) == 0)

@@ -808,7 +808,7 @@ void CKinematics::LL_ClearAdditionalTransform(u16 bone_id)
         if (it->m_bone_id == bone_id)
         {
             it = m_bones_offsets.erase(it);
-        } 
+        }
         else
             ++it;
     }

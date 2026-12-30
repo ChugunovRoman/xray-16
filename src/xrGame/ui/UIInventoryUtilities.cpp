@@ -70,7 +70,7 @@ void InventoryUtilities::DestroyShaders()
 Irect InventoryUtilities::GetInvGridRect(shared_str m_section_id)
 {
     u32 x, y, w, h;
-    
+
     x = 0;
     y = 0;
     w = pSettings->r_u32(m_section_id.c_str(), "inv_grid_width");

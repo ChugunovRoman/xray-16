@@ -561,11 +561,11 @@ void CAI_Stalker::on_after_take(const CGameObject* object)
         const CSilencer* pSilencer = smart_cast<const CSilencer*>(object);
         if (pSilencer)
             on_after_take_silencer(pSilencer);
-    
+
         const CScope* pScope = smart_cast<const CScope*>(object);
         if (pScope)
             on_after_take_scope(pScope);
-    
+
         const CGrenadeLauncher* pGrenadeLauncher = smart_cast<const CGrenadeLauncher*>(object);
         if (pGrenadeLauncher)
             on_after_take_gl(pGrenadeLauncher);

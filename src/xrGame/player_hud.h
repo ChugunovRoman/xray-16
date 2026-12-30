@@ -261,4 +261,4 @@ private:
     mutable u16 hud_aim_offset_update_interval = 0;
 };
 
-extern player_hud* g_player_hud[2]; // 0 - right hand | 1 - left hand 
+extern player_hud* g_player_hud[2]; // 0 - right hand | 1 - left hand

@@ -93,7 +93,7 @@ void CUIDragDropListEx::script_register(lua_State* luaState)
                 {
                     if (!pSettings->line_exist(weapon_section_id, "scopes"))
                         return;
-                        
+
                     pcstr scopesStr = pSettings->r_string(weapon_section_id, "scopes");
                     if (xr_strcmp(scopesStr, "none") == 0 || xr_strcmp(scopesStr, "wpn_scope_name") == 0)
                         return;
@@ -261,7 +261,7 @@ void CUIDragDropListEx::script_register(lua_State* luaState)
                 auto* selected_item = self->GetSelectedItem();
                 if (selected_item && selected_item->data_is_string)
                     return selected_item->m_section_id.c_str();
-              
+
                 return nullptr;
             })
             .def("GetItem", +[](CUIDragDropListEx* self, pcstr item_name) -> CUICellItem*

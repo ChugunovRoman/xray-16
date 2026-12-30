@@ -914,7 +914,7 @@ void CObjectList::SingleUpdate(IGameObject* O)
 
     if (auto* parent = O->H_Parent())
         SingleUpdate(parent);
-    stats.Updated++;    
+    stats.Updated++;
     O->SetUpdateFrame(Device.dwFrame);
 
     // Msg ("[%d][0x%08x]IAmNotACrowAnyMore (CObjectList::SingleUpdate)", Device.dwFrame, dynamic_cast<void*>(O));

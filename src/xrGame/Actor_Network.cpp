@@ -719,7 +719,7 @@ bool CActor::net_Spawn(CSE_Abstract* DC)
             {
                 for  (u32 i = 0; i < atoi(value); i++)
                     Level().spawn_item(name, Position(), false, ID());
-                
+
             }
             else
             {

@@ -36,7 +36,7 @@ void blend_rest_pose(Fmatrix& dst, const Fmatrix& hip, const Fmatrix& aim, float
 }
 } // namespace
 
-player_hud* g_player_hud[2]{}; // 0 - right hand | 1 - left hand 
+player_hud* g_player_hud[2]{}; // 0 - right hand | 1 - left hand
 
 BOOL debug_show_second_wpn_model = 0;
 BOOL debug_show_thrid_wpn_model = 0;
@@ -65,8 +65,8 @@ extern float g_hud_shot_aim_kick_fade;
 #define INERT_MIN_ANGLE_AIM    3.5f     // (Для прицеливания)
 
 // Пределы смещения при инерции (лево / право / верх / низ)
-#define ORIGIN_OFFSET          0.04f,  0.04f,  0.04f, 0.02f 
-#define ORIGIN_OFFSET_AIM      0.015f, 0.015f, 0.01f, 0.005f   
+#define ORIGIN_OFFSET          0.04f,  0.04f,  0.04f, 0.02f
+#define ORIGIN_OFFSET_AIM      0.015f, 0.015f, 0.01f, 0.005f
 
 // Outdated - old inertion
 #define TENDTO_SPEED_OLD       5.f      // Скорость нормализации положения ствола
@@ -469,7 +469,7 @@ void attachable_hud_item::render(u32 context_id, IRenderable* root)
             }
 
             GEnv.Render->add_Visual(context_id, root, item->addon_item_model->dcast_RenderVisual(), item->addon_item_transform);
-            
+
             if (item->has_bone_2 && item->addon_item_model_2 != nullptr)
                 GEnv.Render->add_Visual(context_id, root, item->addon_item_model_2->dcast_RenderVisual(), addon_item_transform_2);
         }
@@ -735,7 +735,7 @@ attachable_hud_item::attachable_hud_item(player_hud* parent, const shared_str& s
     };
 
     load_hud_materials("hud_material_%d");
-    
+
     m_model = smart_cast<IKinematics*>(GEnv.Render->model_Create(m_visual_name.c_str(), model_suffix.c_str()));
     m_model_2 = smart_cast<IKinematics*>(GEnv.Render->model_Create(m_visual_name.c_str()));
     m_model_3 = smart_cast<IKinematics*>(GEnv.Render->model_Create(m_visual_name.c_str()));

@@ -121,7 +121,7 @@ private:
         Fvector rot_2{};
         Fvector rot_w{};
     };
-    
+
     xr_map<shared_str, SlotTransform> m_weapon_slots;
 
     struct AddonWeaponTune

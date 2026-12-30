@@ -203,7 +203,7 @@ void CWeaponMagazined::FireStart()
                     return;
                 if (GetState() == eMisfire)
                     return;
-                if (GetState() == eUnMisfire) 
+                if (GetState() == eUnMisfire)
                     return;
 
                 inherited::FireStart();
@@ -1091,7 +1091,7 @@ shared_str CWeaponMagazined::GetReloadAnimationName()
     anm = make_string("anim_reload%s_%d", magType.c_str(), iAmmoElapsed).c_str();
     if (isHUDAnimationExist(anm.c_str()))
         return anm.c_str();
-    
+
     anm = make_string("anim_reload%s%s_%d", gripType.c_str(), magType.c_str(), iAmmoElapsed).c_str();
     if (isHUDAnimationExist(anm.c_str()))
         return anm.c_str();
@@ -1143,7 +1143,7 @@ shared_str CWeaponMagazined::GetReloadAnimationName()
         if (isHUDAnimationExist(anm.c_str()))
             return anm.c_str();
     }
-        
+
     anm = make_string("anm_reload%s%s", gripType.c_str(), magType.c_str(), iAmmoElapsed).c_str();
     if (isHUDAnimationExist(anm.c_str()))
         return anm.c_str();

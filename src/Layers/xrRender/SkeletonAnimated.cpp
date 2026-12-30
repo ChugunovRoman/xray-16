@@ -498,14 +498,14 @@ CBlend* CKinematicsAnimated::LL_SetInitialPartPose(u16 part, MotionID motion_ID,
     // Force first frame
     B->timeCurrent = 1;
     B->playing = false; // Don't play animation
-    
+
     // Apply to bones
     for (u32 i = 0; i < P.bones.size(); i++)
         Bone_Motion_Start((*bones)[P.bones[i]], B);
-    
+
     // Update transforms immediately
     UpdateTracks();
-    
+
     // Free blend slot
     B->set_free_state();
 
@@ -1746,7 +1746,7 @@ void CKinematicsAnimated::LL_BoneMatrixBuild(CBoneInstance& bi, const Fmatrix* p
 
 void CKinematicsAnimated::LL_BoneMatrixBuildAddon(CBoneInstance& bi, const CBoneData* bd, const Fmatrix* parent, const SKeyTable& keys)
 {
-    // 1. Смешиваем ключи (так как мы в Dequantize выставили 0 и Identity, 
+    // 1. Смешиваем ключи (так как мы в Dequantize выставили 0 и Identity,
     // Result тоже будет нулевым/identity смещением)
     CKey channel_keys[MAX_CHANNELS];
     animation::channel_def BC[MAX_CHANNELS];

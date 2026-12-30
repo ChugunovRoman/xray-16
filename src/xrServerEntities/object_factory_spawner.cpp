@@ -381,7 +381,7 @@ void CObjectFactory::on_tool_frame()
         {
             ImGui::PushStyleColor(ImGuiCol_Button, 0);
 
-            
+
             for (const CInifile::Sect* section : sections)
             {
                 const float w = pSettings->read_if_exists<float>(section->Name, "inv_grid_width", 0) * ICON_GRID_WIDTH;

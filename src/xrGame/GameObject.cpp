@@ -1834,7 +1834,7 @@ CScriptGameObject* CGameObject::lua_game_object() const
 {
     if (!m_spawned)
     {
-         GEnv.ScriptEngine->script_log(LuaMessageType::Error, 
+         GEnv.ScriptEngine->script_log(LuaMessageType::Error,
             "! ERROR: you are trying to use a destroyed object [%s]", cName().c_str());
         xrDebug::Fatal(DEBUG_INFO, make_string("! ERROR: you are trying to use a destroyed object [%s]", cName().c_str()).c_str());
     }
@@ -2397,12 +2397,12 @@ void CGameObject::UpdateCL()
     CEntityAlive* entity_alive = cast_entity_alive();
     const bool is_dead_entity = entity_alive && !entity_alive->g_Alive();
     const u32 time_since_death = is_dead_entity ? (Device.dwTimeGlobal - entity_alive->GetLevelDeathTime()) : 0;
-    
+
     // Grace period: don't skip updates for the first 3 seconds after death
     // This ensures death animation plays smoothly
     constexpr u32 DEATH_ANIMATION_GRACE_PERIOD_MS = 3000;
     const bool in_grace_period = is_dead_entity && (time_since_death < DEATH_ANIMATION_GRACE_PERIOD_MS);
-    
+
     const bool is_long_dead =
         is_dead_entity && !in_grace_period && (time_since_death > 5000) && corpse_ragdoll_settled(entity_alive);
 

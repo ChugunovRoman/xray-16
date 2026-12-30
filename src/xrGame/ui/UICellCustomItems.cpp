@@ -377,7 +377,7 @@ void CUIInventoryCellItem::SetIsHelper(bool is_helper)
     if (data_is_string)
         return;
 
-    object()->set_is_helper(is_helper); 
+    object()->set_is_helper(is_helper);
 }
 
 //Alundaio

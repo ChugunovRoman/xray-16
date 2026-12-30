@@ -487,7 +487,7 @@ extern ENGINE_API CLoadScreenRenderer load_screen_renderer;
 ENGINE_API void LoadingScreenPump();
 
 class CDeviceResetNotifier : public pureDeviceReset
-{    
+{
 public:
     CDeviceResetNotifier(const int prio = REG_PRIORITY_NORMAL)
     {

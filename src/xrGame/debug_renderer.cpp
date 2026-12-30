@@ -123,9 +123,9 @@ void CDebugRenderer::draw_ellipse(const Fmatrix& matrix, const u32& color)
 void CDebugRenderer::draw_debug_char(char c, const Fvector& pos, float size, u32 color)
 {
     auto draw_l = [&](float x1, float y1, float x2, float y2) {
-        draw_line(Fidentity, 
+        draw_line(Fidentity,
             Fvector().set(pos.x + x1 * size, pos.y + y1 * size, pos.z),
-            Fvector().set(pos.x + x2 * size, pos.y + y2 * size, pos.z), 
+            Fvector().set(pos.x + x2 * size, pos.y + y2 * size, pos.z),
             color);
     };
 

@@ -3,11 +3,11 @@
 
 Checker::Checker()
 {
-    // 
+    //
 }
 Checker::~Checker()
 {
-    // 
+    //
 }
 
 void Checker::AddToCheckLog(shared_str type, shared_str msg)
@@ -40,7 +40,7 @@ void Checker::AddToCheckLog(shared_str type, shared_str msg)
         w = discriptors[discriptor_name.c_str()];
     else
         w = FS.w_open(log_file_name);
-    
+
     if (w)
     {
         discriptors[discriptor_name.c_str()] = w;
@@ -48,7 +48,7 @@ void Checker::AddToCheckLog(shared_str type, shared_str msg)
         cpcstr s = msg.c_str();
         w->w_printf("%s\r\n", s ? s : "");
     }
-    
+
 }
 void Checker::AddToDictLog(shared_str type, shared_str msg)
 {
@@ -80,7 +80,7 @@ void Checker::AddToDictLog(shared_str type, shared_str msg)
         w = discriptors[discriptor_name.c_str()];
     else
         w = FS.w_open(log_file_name);
-    
+
     if (w)
     {
         discriptors[discriptor_name.c_str()] = w;

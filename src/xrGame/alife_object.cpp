@@ -199,7 +199,7 @@ void CSE_ALifeObject::spawn_supplies(LPCSTR ini_string)
                             {
                                 W->m_addon_flags.set(CSE_ALifeItemWeapon::eWeaponAddonScope, bScope);
                                 W->cur_scope = cur_scope;
-                            }							
+                            }
                             if (W->m_silencer_status == ALife::eAddonAttachable)
                                 W->m_addon_flags.set(CSE_ALifeItemWeapon::eWeaponAddonSilencer, bSilencer);
                             if (W->m_grenade_launcher_status == ALife::eAddonAttachable)
