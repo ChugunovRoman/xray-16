@@ -31,7 +31,7 @@
 // Lain: added
 #include "steering_behaviour.h"
 
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
 #include "xrCore/Threading/TaskManager.hpp"
 #include <mutex>
 #include <xmmintrin.h>
@@ -467,7 +467,6 @@ u32 s_level_path_spike_lines = 0;
 u32 s_level_path_spike_dropped = 0;
 } // namespace
 
-#if XR_PERF_METRICS
 #if defined(XR_ARCHITECTURE_X64)
 namespace
 {
@@ -588,11 +587,9 @@ void end_path_batch()
     }
 }
 } // namespace
-#endif
 
-void CLevelPathBuilder::remember_batch_request([[maybe_unused]] bool prepare_budget_tail)
+void CLevelPathBuilder::remember_batch_request(bool prepare_budget_tail)
 {
-#if defined(XR_ARCHITECTURE_X64)
     auto& batch = path_batch();
     if (!batch.enabled)
         return;
@@ -629,12 +626,10 @@ void CLevelPathBuilder::remember_batch_request([[maybe_unused]] bool prepare_bud
     extern int ai_obstacle_path_visited_cap;
     if (ai_obstacle_path_visited_cap > 0 && u32(ai_obstacle_path_visited_cap) < evaluator->max_visited_node_count)
         enqueue(u32(ai_obstacle_path_visited_cap));
-#endif
 }
 
 void ScheduleLevelPathBatch()
 {
-#if defined(XR_ARCHITECTURE_X64)
     auto& batch = path_batch();
     if (!batch.enabled || !TaskScheduler)
         return;
@@ -652,7 +647,6 @@ void ScheduleLevelPathBatch()
     }
     Device.seqParallel.insert(Device.seqParallel.begin(), fastdelegate::FastDelegate0<>(&begin_path_batch));
     Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(&end_path_batch));
-#endif
 }
 #endif
 
@@ -692,7 +686,7 @@ void CLevelPathBuilder::process()
         m_deferred = true;
         m_deferred_frame = Device.dwFrame;
         PERF_INC(level_path_deferred);
-#if XR_PERF_METRICS
+#if defined(XR_ARCHITECTURE_X64)
         remember_batch_request();
 #endif
         Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(this, &CLevelPathBuilder::process));
@@ -737,7 +731,7 @@ void CLevelPathBuilder::process()
     CLevelGraph::SearchSlice* const outer_slice = thread_slice;
     thread_slice = sliced ? &slice : nullptr;
 
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     auto& prepared = CLevelGraph::prepared_search_batch();
     auto* const previous = prepared;
     auto& batch = path_batch();
@@ -746,7 +740,7 @@ void CLevelPathBuilder::process()
         prepared = &batch.view;
 #endif
     m_object->build_level_path();
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     prepared = previous;
 #endif
 
@@ -765,7 +759,7 @@ void CLevelPathBuilder::process()
         ++m_put_aside;
         m_deferred = true;
         m_deferred_frame = Device.dwFrame;
-#if XR_PERF_METRICS
+#if defined(XR_ARCHITECTURE_X64)
         remember_batch_request();
 #endif
         Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(this, &CLevelPathBuilder::process));
@@ -799,7 +793,7 @@ void CLevelPathBuilder::trace_search(level_path_trace& trace, u32 search_seq, [[
         return;
     }
 
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     auto* const batch = CLevelGraph::prepared_search_batch();
     if (batch && batch->expectPublicationCheck && batch->expectedSeq == stats.seq)
     {

@@ -147,48 +147,19 @@ void CUIComboBox::SetCurrentOptValue()
 {
     m_list_box.Clear();
     const xr_token* tok = GetOptToken();
-
-	R_ASSERT3(tok, "Option token doesnt exist:", m_entry.c_str());
-
-	while (tok->name)
+    const pcstr value = tok && tok->name ? GetOptTokenValue() : nullptr;
+    CUIListBoxItem* selected = nullptr;
+    for (; tok && tok->name; ++tok)
     {
-        if (m_disabled.end() == std::find(m_disabled.begin(), m_disabled.end(), tok->id))
-        {
-            AddItem_(tok->name, tok->id);
-        }
-        tok++;
+        if (std::find(m_disabled.begin(), m_disabled.end(), tok->id) != m_disabled.end())
+            continue;
+        auto* item = AddItem_(tok->name, tok->id);
+        if (!selected || (value && xr_stricmp(tok->name, value) == 0))
+            selected = item;
     }
-
-    pcstr opt_val = GetOptTokenValue();
-    cpcstr cur_val = StringTable().translate(opt_val).c_str();
-    m_text.SetText(cur_val);
-    m_list_box.SetSelectedText(cur_val);
-
-    if (CUIListBoxItem* itm = m_list_box.GetSelectedItem())
-        m_itoken_id = (int)(__int64)itm->GetData();
-    else
-    {
-        bool matched = false;
-        if (opt_val && opt_val[0])
-        {
-            for (const xr_token* t = GetOptToken(); t && t->name; ++t)
-            {
-                if (xr_stricmp(t->name, opt_val) == 0)
-                {
-                    m_itoken_id = t->id;
-                    matched = true;
-                    break;
-                }
-            }
-        }
-        if (!matched)
-        {
-            if (CUIListBoxItem* first = m_list_box.GetItemByIDX(0))
-                m_itoken_id = (int)(__int64)first->GetData();
-            else
-                m_itoken_id = 0;
-        }
-    }
+    m_list_box.SetSelected(selected);
+    m_itoken_id = selected ? int(intptr_t(selected->GetData())) : -1;
+    m_text.SetText(selected ? m_list_box.GetSelectedText() : "");
 }
 
 void CUIComboBox::SaveBackUpOptValue()
@@ -206,12 +177,18 @@ void CUIComboBox::UndoOptValue()
 
 void CUIComboBox::SaveOptValue()
 {
-    CUIOptionsItem::SaveOptValue();
+    auto* selected = m_list_box.GetSelectedItem();
+    if (!selected || int(intptr_t(selected->GetData())) != m_itoken_id ||
+        std::find(m_disabled.begin(), m_disabled.end(), m_itoken_id) != m_disabled.end())
+        return;
 
-    if (const xr_token* tok = GetOptToken())
+    for (const xr_token* token = GetOptToken(); token && token->name; ++token)
     {
-        cpcstr cur_val = get_token_name(tok, m_itoken_id);
-        SaveOptStringValue(cur_val);
+        if (token->id != m_itoken_id)
+            continue;
+        CUIOptionsItem::SaveOptValue();
+        SaveOptStringValue(token->name);
+        return;
     }
 }
 

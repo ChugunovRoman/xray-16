@@ -244,6 +244,7 @@ void CPHSimpleCharacter::SetBox(const dVector3& sizes)
         m_hat_transform->gflags |= GEOM_REV_LOCAL;
         m_cap_transform->gflags |= GEOM_REV_LOCAL;
     }
+    SetAiDisc(false);
     m_radius = std::min(sizes[0], sizes[2]) / 2.f;
     m_cyl_hight = sizes[1] - 2.f * m_radius;
     if (m_cyl_hight < 0.f)
@@ -289,6 +290,7 @@ void CPHSimpleCharacter::Create(dVector3 sizes)
     m_creation_step = ph_world->m_steps_num;
     ////////////////////////////////////////////////////////
 
+    SetAiDisc(false);
     m_radius = std::min(sizes[0], sizes[2]) / 2.f;
     m_current_object_radius = m_radius;
     m_cyl_hight = sizes[1] - 2.f * m_radius;
@@ -1912,6 +1914,20 @@ void CPHSimpleCharacter::set_State(const SPHNetState& state) { CPHCharacter::set
 void CPHSimpleCharacter::get_spatial_params()
 {
     spatialParsFromDGeom((dGeomID)m_space, spatial.sphere.P, AABB, spatial.sphere.R);
+
+    // In XZ the path probe is a disc of radius 2r at local height 2.5r.
+    // The other spheres and cylinder have radius <= r and their axis points
+    // are at most h + 3r from that centre. Only certify the disc when the
+    // projected axis displacement fits well inside the spare radius.
+    bool disc = false;
+    if (CastAICharacter() && m_body && dSpaceGetNumGeoms(m_space) == 4)
+    {
+        const dReal* rotation = dBodyGetRotation(m_body);
+        const float tilt = _abs(rotation[1]) + _abs(rotation[9]);
+        disc = tilt * (m_cyl_hight + 3.f * m_radius) <= .9f * m_radius &&
+            AABB.x >= 2.f * m_radius - .001f && AABB.z >= 2.f * m_radius - .001f;
+    }
+    SetAiDisc(disc);
 }
 
 float CPHSimpleCharacter::FootRadius()

@@ -26,11 +26,6 @@ CZoneCampfire::~CZoneCampfire()
     m_disabled_sound.destroy();
 }
 
-void CZoneCampfire::Load(LPCSTR section)
-{
-    inherited::Load(section);
-    m_zone_flags.set(eAlwaysFastmode, true);
-}
 void CZoneCampfire::GoEnabledState()
 {
     inherited::GoEnabledState();

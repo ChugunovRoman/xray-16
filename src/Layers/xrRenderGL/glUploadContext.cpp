@@ -80,7 +80,18 @@ pcstr GlErrorName(GLenum error)
 }
 } // namespace
 
-u32 g_gl_draw_trace_until = 0;
+thread_local u32 g_gl_draw_trace_until = 0;
+static thread_local GLenum t_checkpoint_error = GL_NO_ERROR;
+
+u32 GlTakePhaseError()
+{
+    GLenum first = t_checkpoint_error;
+    t_checkpoint_error = GL_NO_ERROR;
+    for (GLenum error = glGetError(); error != GL_NO_ERROR; error = glGetError())
+        if (first == GL_NO_ERROR)
+            first = error;
+    return first;
+}
 
 void GlCheckpoint(pcstr where, pcstr detail)
 {
@@ -90,6 +101,8 @@ void GlCheckpoint(pcstr where, pcstr detail)
     xr_sprintf(t_gl_last_checkpoint, "%s%s%s", where, detail ? ": " : "", detail ? detail : "");
     if (error == GL_NO_ERROR)
         return;
+    if (t_checkpoint_error == GL_NO_ERROR)
+        t_checkpoint_error = error;
     // one call can set several flags; all of them belong to the same span
     for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; ++i) {}
     // trace the draws of the next frames to name the one that fails (the frame checkpoints only bound a pass)

@@ -25,7 +25,9 @@ protected:
     Fvector m_position;
     u32 m_flags;
     u32 m_level_vertex_id;
-    GameGraph::_GRAPH_ID m_game_vertex_id;
+    GameGraph::_GRAPH_ID m_game_vertex_id{GameGraph::_GRAPH_ID(-1)};
+    // Derived once at level load, before path users run. Never serialize a level-specific repair.
+    GameGraph::_GRAPH_ID m_resolved_game_vertex_id{GameGraph::_GRAPH_ID(-1)};
 
 private:
     // Lazy level_vertex_id remap cache (see plans/patrol_point_remap/plan.md).
@@ -80,7 +82,8 @@ public:
     IC const shared_str& name() const;
     // for xrGame; returns by value: may lazily remap the stored vertex id for the loaded level.ai
     u32 level_vertex_id() const;
-    // for xrGame
+    GameGraph::_GRAPH_ID stored_game_vertex_id() const { return m_game_vertex_id; }
+    u32 resolve_on_level(const CLevelGraph& level, const CGameGraph& game);
     const GameGraph::_GRAPH_ID& game_vertex_id() const;
 
 #ifdef DEBUG

@@ -15,6 +15,7 @@
 #include "pda_space.h"
 #include "memory_space.h"
 #include "cover_point.h"
+#include <luabind/copy_policy.hpp>
 #include "script_hit.h"
 #include "script_binder_object.h"
 #include "script_ini_file.h"
@@ -372,7 +373,7 @@ luabind::class_<CScriptGameObject>& script_register_game_object1(luabind::class_
 
         .def("register_in_combat", &CScriptGameObject::register_in_combat)
         .def("unregister_in_combat", &CScriptGameObject::unregister_in_combat)
-        .def("find_best_cover", &CScriptGameObject::find_best_cover)
+        .def("find_best_cover", &CScriptGameObject::find_best_cover, luabind::policy::copy<0>())
 
         .def("use_smart_covers_only", (bool (CScriptGameObject::*)() const) & CScriptGameObject::use_smart_covers_only)
         .def("use_smart_covers_only", (void (CScriptGameObject::*)(bool)) & CScriptGameObject::use_smart_covers_only)
@@ -383,7 +384,7 @@ luabind::class_<CScriptGameObject>& script_register_game_object1(luabind::class_
         .def("set_dest_smart_cover", (void (CScriptGameObject::*)(LPCSTR)) & CScriptGameObject::set_dest_smart_cover)
         .def("set_dest_smart_cover", (void (CScriptGameObject::*)()) & CScriptGameObject::set_dest_smart_cover)
         .def("get_dest_smart_cover",
-            (CCoverPoint const* (CScriptGameObject::*)()) & CScriptGameObject::get_dest_smart_cover)
+            (CCoverPoint const* (CScriptGameObject::*)()) & CScriptGameObject::get_dest_smart_cover, luabind::policy::copy<0>())
         .def("get_dest_smart_cover_name", &CScriptGameObject::get_dest_smart_cover_name)
 
         .def("set_dest_loophole", (void (CScriptGameObject::*)(LPCSTR)) & CScriptGameObject::set_dest_loophole)

@@ -7,12 +7,17 @@
 
 #if defined(XR_PLATFORM_WINDOWS)
 #include <direct.h>
+#include <fcntl.h>
+#include <io.h>
+#include <share.h>
 #include <sys/stat.h>
 #include <sys/utime.h>
 #include "xrCore/Text/Utf8Utils.hpp"
 #elif defined(XR_PLATFORM_POSIX)
 #include <SDL.h>
 #include <glob.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include "FS_internal.h"
@@ -27,6 +32,10 @@
 #include "xrCore/Profiling/SysDiag.hpp"
 
 #include <atomic>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
 #include "ContentPatches.h"
 #include "ContentMerge/Plan.h" // the rules of the walk shared with gw_merge plan
 
@@ -2927,6 +2936,108 @@ void CLocatorAPI::r_close(CStreamReader*& fs)
         _unregister_open_file(fs);
 
     fs->close();
+}
+
+bool CLocatorAPI::write_atomic(pcstr path, const void* data, size_t size)
+{
+    if (!path || !*path || xr_strlen(path) >= sizeof(string_path) || !data || !size || size > UINT32_MAX)
+        return false;
+
+    // Resolve the destination once, just as w_open does. Never put the temporary name in the VFS.
+    string_path name, physical;
+    NormalizeIndexName(name, path);
+    if (writable_layer_name(name, physical))
+        NormalizeIndexName(name, physical);
+    VerifyPath(name);
+
+#if defined(XR_PLATFORM_WINDOWS)
+    const auto target = XRay::Utf8::ToWide(name);
+    if (target.empty())
+        return false;
+    static std::atomic<u32> nextId{0};
+    std::wstring temp;
+    int fd = -1;
+    for (unsigned attempt = 0; attempt < 64; ++attempt)
+    {
+        temp = target + L".tmp." + std::to_wstring(GetCurrentProcessId()) + L"." +
+            std::to_wstring(nextId.fetch_add(1, std::memory_order_relaxed));
+        const auto error = _wsopen_s(&fd, temp.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY | _O_NOINHERIT,
+            _SH_DENYRW, _S_IREAD | _S_IWRITE);
+        if (!error)
+            break;
+        if (error != EEXIST)
+            return false;
+    }
+    if (fd < 0)
+        return false;
+    FILE* stream = _wfdopen(fd, L"wb");
+    if (!stream)
+        _close(fd);
+    const auto discard = [&] { DeleteFileW(temp.c_str()); };
+#else
+    string_path target;
+    xr_strcpy(target, name);
+    convert_path_separators(target);
+    std::string temp = std::string(target) + ".tmp.XXXXXX";
+    const int fd = ::mkstemp(temp.data());
+    if (fd < 0)
+        return false;
+    FILE* stream = ::fdopen(fd, "wb");
+    if (!stream)
+        ::close(fd);
+    const auto discard = [&] { ::unlink(temp.c_str()); };
+#endif
+
+    bool complete = stream && std::fwrite(data, 1, size, stream) == size && std::fflush(stream) == 0 &&
+        !std::ferror(stream);
+    if (stream && std::fclose(stream) != 0)
+        complete = false;
+
+    // Check metadata before replacing the old file. A failed stat must not leave the index stale.
+#if defined(XR_PLATFORM_WINDOWS)
+    struct _stat64 st{};
+    complete = complete && _wstat64(temp.c_str(), &st) == 0;
+#else
+    struct stat st{};
+    complete = complete && ::stat(temp.c_str(), &st) == 0;
+#endif
+    if (!complete || static_cast<size_t>(st.st_size) != size)
+    {
+        discard();
+        return false;
+    }
+
+    // Serialize the rename and registration with other commits to the same VFS name.
+    ScopeLock files_scope(m_files_lock);
+#if defined(XR_PLATFORM_WINDOWS)
+    const DWORD attributes = GetFileAttributesW(target.c_str());
+    const bool readOnly = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY);
+    if (readOnly && !SetFileAttributesW(target.c_str(), attributes & ~FILE_ATTRIBUTE_READONLY))
+    {
+        discard();
+        return false;
+    }
+    if (!MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING))
+    {
+        const auto error = GetLastError();
+        if (readOnly)
+            SetFileAttributesW(target.c_str(), attributes);
+        Msg("! Cannot replace [%s] (err=%lu)", name, error);
+        discard();
+        return false;
+    }
+#else
+    if (::rename(temp.c_str(), target) != 0)
+    {
+        Msg("! Cannot replace [%s] (errno=%d)", name, errno);
+        discard();
+        return false;
+    }
+#endif
+    string_path virtualName;
+    const u16 layer = writable_layer_of(name, virtualName);
+    Register(layer ? virtualName : name, VFS_STANDARD_FILE, 0, 0, u32(size), u32(size), u32(st.st_mtime), layer);
+    return true;
 }
 
 IWriter* CLocatorAPI::w_open(pcstr path, pcstr _fname)

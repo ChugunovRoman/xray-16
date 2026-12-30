@@ -2158,6 +2158,9 @@ void CMovementManager::move_along_path(CPHMovementControl* movement_control, Fve
         }
     }
     move_along_path_body(movement_control, dest_position, time_delta, branch);
+    m_step_collision = branch == gb_try_ok || branch == gb_physics;
+    if (!m_step_collision)
+        m_step_wait = 0.f;
     if (actual)
     {
         actual->end = dest_position;
@@ -2278,6 +2281,39 @@ void CMovementManager::move_along_path_body(
 
     float desirable_speed = old_desirable_speed(); // желаемая скорость объекта
     float desirable_dist = desirable_speed * time_delta;
+    // A neighbour can pin a walker to a tread below the AI waypoint.
+    // Advance before resolving buffered motion so an old segment cannot be reused.
+    const auto stepIndex = detail().m_current_travel_point;
+    const auto& steps = detail().path();
+    bool held = false;
+    if (m_step_collision && desirable_dist > EPS && stepIndex < steps.size() && stepIndex + 1 < steps.size())
+    {
+        const auto& from = steps[stepIndex].position;
+        const auto& to = steps[stepIndex + 1].position;
+        const float gap = _abs(to.y - path_start.y);
+        const float rise = to.y - from.y;
+        held = gap > desirable_dist && gap <= npc_surface::continued_height_error &&
+            path_start.distance_to_xz_sqr(to) <= .0025f &&
+            !(_abs(rise) > npc_surface::ladder_rise && rise * rise > from.distance_to_xz_sqr(to));
+    }
+    if (!held || m_step_path != detail().time_path_built() || m_step_index != stepIndex)
+        m_step_wait = 0.f;
+    if (held)
+    {
+        m_step_path = detail().time_path_built();
+        m_step_index = stepIndex;
+        m_step_wait += time_delta;
+        if (m_step_wait >= .25f)
+        {
+            m_step_wait = 0.f;
+            on_travel_point_change(stepIndex);
+            if (++detail().m_current_travel_point + 1 >= steps.size())
+            {
+                m_speed = 0.f;
+                return;
+            }
+        }
+    }
     float dist;
 
     // position_computation
@@ -2477,6 +2513,17 @@ void CMovementManager::move_along_path_body(
 
         const u32 substeps = compute_physics_substeps(time_delta);
         const float step_dt = time_delta / float(substeps);
+        static const bool verify_steps = strstr(Core.Params, "-nav_verify") != nullptr;
+        u32 attempted = 0;
+        const auto report_steps = [&]
+        {
+            if (!verify_steps)
+                return;
+            static std::atomic<u32> reports{0};
+            if (reports.fetch_add(1, std::memory_order_relaxed) < 12)
+                Msg("~ [nav] npc=%u dt=%.1f ms steps=%u/%u attempted_dt=%.1f ms",
+                    u32(object().ID()), time_delta * 1000.f, attempted, substeps, attempted * step_dt * 1000.f);
+        };
         Fvector step_pos = path_start;
         dest_position = object().Position();
         float step_surface_offset = surface_offset;
@@ -2503,6 +2550,7 @@ void CMovementManager::move_along_path_body(
 
             if (step_dist_to_target < EPS_L)
             {
+                report_steps();
                 if (detail().m_current_travel_point != step_travel_point)
                     on_travel_point_change(detail().m_current_travel_point);
                 if (step_travel_point + 1 < detail().path().size())
@@ -2539,6 +2587,7 @@ void CMovementManager::move_along_path_body(
             UCL_PROFILE_SCOPE(Game, Collision);
             PERF_SCOPE(mv_collision_move);
 
+            ++attempted;
             if (!movement_control->TryPosition(step_dest))
             {
                 NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementTryPositionFail);
@@ -2578,6 +2627,7 @@ void CMovementManager::move_along_path_body(
                 break;
         }
 
+        report_steps();
         if (!collided && any_ground_snapped)
             PERF_INC(ai_npc_ground_snap_try);
 

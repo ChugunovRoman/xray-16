@@ -17,7 +17,7 @@ void CCoverPoint::script_register(lua_State* luaState)
     module(luaState)
     [
         class_<CCoverPoint>("cover_point")
-            .def("position", &CCoverPoint::position)
+            .def("position", +[](const CCoverPoint* point) { return point->position(); })
             .def("level_vertex_id", &CCoverPoint::level_vertex_id)
             .def("is_smart_cover", +[](const CCoverPoint* cover)
             {

@@ -199,7 +199,7 @@ ICF static bool grenade_hit_callback(collide::rq_result& result, LPVOID params)
             mtl_idx = T->material;
         }
     }
-    if (mtl_idx == GAMEMTL_NONE_IDX)
+    if (mtl_idx == GAMEMTL_NONE_IDX || mtl_idx >= GMLib.CountMaterial())
         return true;
     SGameMtl* mtl = GMLib.GetMaterialByIdx(mtl_idx);
     if (!mtl)

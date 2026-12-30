@@ -207,9 +207,8 @@ void CStalkerCombatPlanner::update()
         else
         {
             Fvector const& pos = object().Position();
-            float const dx = pos.x - m_move_stall_pos.x;
-            float const dz = pos.z - m_move_stall_pos.z;
-            if (m_move_stall_since == 0 || dx * dx + dz * dz >= _sqr(0.35f) ||
+            // Climbing a ladder can make progress almost entirely along Y.
+            if (m_move_stall_since == 0 || pos.distance_to_sqr(m_move_stall_pos) >= _sqr(0.35f) ||
                 (m_move_stall_seen != 0 && now > m_move_stall_seen && now - m_move_stall_seen > 1500))
             {
                 m_move_stall_pos = pos;

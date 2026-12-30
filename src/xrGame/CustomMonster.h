@@ -95,6 +95,7 @@ public:
 
     virtual void Think() = 0;
 
+    void profile_visual_detection(const IGameObject* target);
     // Performance: per-NPC LOD-aware cap on vision rays (overridden by CAI_Stalker)
     virtual u32 vision_rays_budget() const { return static_cast<u32>(npc_perf_vision_rays_per_npc); }
 

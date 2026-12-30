@@ -137,6 +137,16 @@ private:
     int m_start_index;
 
     float m_path_distance;
+
+    struct CrowdMove
+    {
+        Fvector origin{}, heading{}, step{};
+        u32 last = 0, since = 0;
+        bool tracking = false, trial = false, sealed = false, yielding = false;
+    } m_crowd;
+    void crowd_step(const Fvector& position, Fvector& direction);
+    void crowd_result(const Fvector& position);
+
     u16 m_material;
 
     float fLastMotionMag;

@@ -52,6 +52,15 @@
 #include "xrCDB/xr_collide_defs.h"
 #include "xrCDB/xrCDB_ray_filter.h"
 #include "xrMaterialSystem/GameMtlLib.h"
+#include "cover_point.h"
+#include "ai/zone_tactics/squad_coordinator.h"
+#include "ai/zone_tactics/combat_positions.h"
+#include "entity_alive.h"
+#include "npc_cpp_profile.h"
+#include "ai/zone_tactics/temporary_cover.h"
+#include "ai/zone_tactics/position_reservations.h"
+#include "ai/zone_tactics/geometry_cache.h"
+#include "ai/zone_tactics/obstacle_scan.h"
 #include "xrMaterialSystem/GameMtlRayFilter.h"
 #include "xrNetServer/NET_Messages.h"
 #include "bodycam_motion.h"
@@ -306,7 +315,23 @@ bool is_sheer_island(u32 level_vertex_id)
 
 bool is_sheer_link(u32 from_vertex_id, u32 to_vertex_id)
 {
-    return ai().get_level_graph() && ai().level_graph().is_sheer_link_blocked_to(from_vertex_id, to_vertex_id);
+    const auto* graph = ai().get_level_graph();
+    // A false result alone cannot establish adjacency. Report missing data separately in diagnostics.
+    static const bool verify = strstr(Core.Params, "-nav_verify") != nullptr;
+    if (verify)
+    {
+        static std::atomic<u32> reports{0};
+        bool adjacent = false;
+        if (graph && graph->valid_vertex_id(from_vertex_id) && graph->valid_vertex_id(to_vertex_id))
+        {
+            const auto* from = graph->vertex(from_vertex_id);
+            for (u32 slot = 0; slot < 4; ++slot)
+                adjacent |= from->link(slot) == to_vertex_id;
+        }
+        if (!adjacent && reports.fetch_add(1, std::memory_order_relaxed) < 12)
+            Msg("~ [nav] Lua link %u -> %u: %s", from_vertex_id, to_vertex_id, graph ? "no edge" : "no graph");
+    }
+    return graph && graph->is_sheer_link_blocked_to(from_vertex_id, to_vertex_id);
 }
 
 Fvector vertex_position(u32 level_vertex_id)
@@ -1211,6 +1236,34 @@ u32 g_get_target_element()
 	return 0;
 }
 
+namespace zone_tactics
+{
+static std::atomic<unsigned> geometryGeneration{0};
+static thread_local GeometryCache geometry;
+// Script execution can migrate between workers. Aggregate diagnostics only;
+// cached geometry remains thread-local and never requires a lock.
+static std::atomic<unsigned> queries{0}, hits{0}, emptyHits{0}, trees{0}, verified{0}, mismatches{0};
+
+static void report_geometry()
+{
+    if (queries.load())
+        Msg("* [zt_geometry] queries=%u hits=%u empty_hits=%u tree_hits=%u verified=%u mismatches=%u",
+            queries.load(), hits.load(), emptyHits.load(), trees.load(), verified.load(), mismatches.load());
+}
+
+void begin_geometry_cache()
+{
+    queries = hits = emptyHits = trees = verified = mismatches = 0;
+    ++geometryGeneration;
+}
+
+void end_geometry_cache()
+{
+    report_geometry();
+    ++geometryGeneration;
+}
+} // namespace zone_tactics
+
 // Find the first surface that can serve as a wall for an animated cover pose.
 // The ordinary ray still sees passable and fully penetrable surfaces.
 static float ray_pick_solid(const Fvector& start, const Fvector& direction, float range, bool tree_only)
@@ -1235,31 +1288,325 @@ static float ray_pick_solid(const Fvector& start, const Fvector& direction, floa
     const auto is_solid = [](u32 prim_id, float /*hit_range*/, void* raw_ctx) -> bool
     {
         const auto& c = *static_cast<const SolidFilterCtx*>(raw_ctx);
-        if (prim_id >= c.count)
+        if (prim_id >= c.count || c.triangles[prim_id].material >= GMLib.CountMaterial())
             return false;
         const auto* material = GMLib.GetMaterialByIdx(c.triangles[prim_id].material);
         return !game_mtl_ray::is_bullet_passable(material->Flags.get(), material->fShootFactor);
     };
 
-    // Single-pass filtered BVH query: OPT_ONLYNEAREST shrinks rRange on each accepted solid hit
-    // (pruning all farther subtrees), while skipping flPassable / fShootFactor <= EPS foliage
-    // without a second untruncated RayQuery, heap allocation, or sort.
-    static thread_local CDB::COLLIDER collider;
-    CDB::ray_query_filtered(
-        collider, CDB::OPT_ONLYNEAREST | CDB::OPT_CULL, model, start, direction, range, is_solid, &ctx);
-    if (!collider.r_count())
-        return -1.f;
+    using namespace zone_tactics;
+    static const bool verify = strstr(Core.Params, "-zt_verify_geometry") != nullptr;
+    auto& cache = zone_tactics::geometry;
+    const unsigned generation = geometryGeneration.load(std::memory_order_relaxed);
+    if (cache.generation != generation)
+    {
+        cache = GeometryCache{};
+        cache.generation = generation;
+    }
 
-    const auto& hit = *collider.r_begin();
-    if (hit.id < 0 || static_cast<u32>(hit.id) >= count)
-        return -1.f;
-    const auto* material = GMLib.GetMaterialByIdx(triangles[hit.id].material);
-    return !tree_only || xr_strcmp(material->m_Name.c_str(), "materials\\tree_trunk") == 0 ? hit.range : -1.f;
+    auto& entry = cache.slot(start, direction);
+    CoverSurface hit;
+    const bool reused = GeometryCache::lookup(entry, start, direction, range, hit);
+    static const bool metrics = verify || strstr(Core.Params, "-npc_combat_stats");
+    if (metrics && reused)
+    {
+        hits.fetch_add(1, std::memory_order_relaxed);
+        if (hit.distance < 0.f)
+            emptyHits.fetch_add(1, std::memory_order_relaxed);
+        if (tree_only)
+            trees.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (!reused || verify)
+    {
+        // Keep the original material filter and nearest-hit semantics on misses.
+        static thread_local CDB::COLLIDER collider;
+        CDB::ray_query_filtered(
+            collider, CDB::OPT_ONLYNEAREST | CDB::OPT_CULL, model, start, direction, range, is_solid, &ctx);
+        CoverSurface actual;
+        if (collider.r_count())
+        {
+            const auto& result = *collider.r_begin();
+            if (result.id < 0 || static_cast<u32>(result.id) >= count)
+                return -1.f;
+            const auto* material = GMLib.GetMaterialByIdx(triangles[result.id].material);
+            actual = {result.range, xr_strcmp(material->m_Name.c_str(), "materials\\tree_trunk") == 0};
+        }
+        if (reused)
+        {
+            ++verified;
+            if (actual.distance != hit.distance || actual.tree != hit.tree)
+            {
+                ++mismatches;
+                entry.range = 0.f;
+            }
+        }
+        else
+            entry = {start, direction, range, actual};
+        hit = actual;
+    }
+    if (metrics && (queries.fetch_add(1, std::memory_order_relaxed) & 511u) == 511u)
+        report_geometry();
+    return !tree_only || hit.tree ? hit.distance : -1.f;
 }
 
 static float ray_pick_cover(const Fvector& start, const Fvector& direction, float range)
 {
     return ray_pick_solid(start, direction, range, false);
+}
+
+namespace zone_tactics
+{
+static PositionReservations positions;
+
+bool pin_position(u32 seat, u32 owner, u32 token)
+{
+    return positions.pin(seat, owner, token);
+}
+
+bool unpin_position(u32 seat, u32 token)
+{
+    return positions.release(seat, token, true);
+}
+
+void reset_position_reservations()
+{
+    positions.reset();
+}
+
+static bool valid_position(u32 v)
+{
+    const auto* graph = ai().get_level_graph();
+    return g_pGameLevel && graph && graph->valid_vertex_id(v);
+}
+
+static bool combat_order_free(u32 vid, u32 owner)
+{
+    return valid_position(vid) && positions.free(vid, owner, Device.dwTimeGlobal);
+}
+
+static bool combat_cover_reserved(u32 vid, u32 except)
+{
+    return positions.occupied(vid, except);
+}
+
+static u32 reserve_combat_position(u32 vid, u32 owner, u32 ttl)
+{
+    return valid_position(vid) ? positions.claim(vid, owner, ttl, Device.dwTimeGlobal) : 0;
+}
+
+static bool renew_combat_position(u32 vid, u32 token, u32 ttl)
+{
+    return valid_position(vid) && positions.renew(vid, token, ttl, Device.dwTimeGlobal);
+}
+
+static u32 reserve_combat_cover(u32 seat, u32 step, u32 owner, u32 order)
+{
+    if (!valid_position(seat) || !valid_position(step))
+        return 0;
+    return positions.cover(seat, step, owner, order, Device.dwTimeGlobal);
+}
+
+static bool release_combat_position(u32 vid, u32 token)
+{
+    return positions.release(vid, token);
+}
+} // namespace zone_tactics
+
+static int expire_squads(zone_tactics::SquadQueue* queue, u32 now, u32 ttl, luabind::object rows)
+{
+    if (luabind::type(rows) != LUA_TTABLE)
+        return 0;
+    int index = 0;
+    queue->expire(now, ttl, [&](u32 id) { rows[++index] = id; });
+    return index;
+}
+
+static luabind::object choose_combat_pair(const luabind::object& list, double radius, double close,
+    u32 oldLead, u32 oldWing, u32 focus)
+{
+    auto result = luabind::newtable(list.interpreter());
+    if (luabind::type(list) != LUA_TTABLE || !(radius > 0 && radius <= 100 && close >= 0 && close <= 25))
+        return result;
+    zone_tactics::Fighter members[20]{};
+    int count = 0;
+    for (; count <= 20; ++count)
+    {
+        const luabind::object row = list[count + 1];
+        if (luabind::type(row) == LUA_TNIL)
+            break;
+        if (count == 20 || luabind::type(row) != LUA_TTABLE)
+            return result;
+        auto& f = members[count];
+        const luabind::object slot = row["slot"], sight = row["sight"], pos = row["pos"];
+        const auto* p = luabind::object_cast_nothrow<const Fvector*>(pos, static_cast<const Fvector*>(nullptr));
+        if (!p || !_valid(*p) || luabind::type(slot) != LUA_TTABLE)
+            return result;
+        f.position = *p;
+        f.id = luabind::object_cast_nothrow<u32>(slot["id"], u32(-1));
+        f.target = luabind::object_cast_nothrow<u32>(row["target"], u32(-1));
+        f.range = luabind::object_cast_nothrow<double>(row["limit"], -1.);
+        if (f.id >= 65535 || f.target >= 65535 || !(f.range >= close && f.range <= 150))
+            return result;
+        f.travelling = luabind::object_cast_nothrow<bool>(row["travelling"], false);
+        f.resting = luabind::object_cast_nothrow<bool>(row["resting"], false);
+        f.sees = luabind::type(sight) == LUA_TTABLE;
+        if (f.sees)
+        {
+            const luabind::object contact = sight["pos"];
+            const auto* seen = luabind::object_cast_nothrow<const Fvector*>(contact, static_cast<const Fvector*>(nullptr));
+            if (!seen || !_valid(*seen))
+                return result;
+            f.contact = *seen;
+            f.score = luabind::object_cast_nothrow<double>(row["score"], 1.e9);
+            if (!(f.score >= -5. && f.score < 1.e9))
+                return result;
+        }
+    }
+    const auto pair = zone_tactics::choose_pair(members, count, radius, close, oldLead, oldWing, focus);
+    result["valid"] = true;
+    if (pair.lead >= 0)
+    {
+        result["lead"] = pair.lead + 1;
+        result["wing"] = pair.wing + 1;
+    }
+    return result;
+}
+
+// Rank the first few metres only. A straight line is not a prediction of
+// the entire level path, especially around static obstacles.
+static unsigned lane_pressure(const Fvector& delta, const Fvector& lane)
+{
+    const float d2 = lane.x * lane.x + lane.z * lane.z;
+    const float along = delta.x * lane.x + delta.z * lane.z;
+    if (d2 < 1.f || along <= 0.f || along > d2 || delta.y * delta.y > .5625f)
+        return 0;
+    const float cross = delta.x * lane.z - delta.z * lane.x;
+    return cross * cross < .36f * d2 ? (along * along < 2.25f * d2 ? 2 : 1) : 0;
+}
+
+static luabind::object combat_positions(CScriptGameObject* npc, const Fvector& pos, const Fvector& anchor,
+    const Fvector& target, const Fvector& aim, const luabind::object& options, bool guided)
+{
+    auto* L = options.interpreter();
+    auto result = luabind::newtable(L);
+    auto* graph = ai().get_level_graph();
+    if (!g_pGameLevel || !graph || !npc || !npc->IsStalker() || !_valid(pos) || !_valid(anchor) ||
+        !_valid(target) || !_valid(aim) || luabind::type(options) != LUA_TTABLE)
+        return result;
+    const auto number = [&](pcstr key) {
+        const luabind::object value = options[key];
+        return luabind::object_cast_nothrow<float>(value, -1.f);
+    };
+    const zone_tactics::PositionLimits limits{number("radius"), number("step"), number("spacing2"),
+        number("floor_delta"), number("close"), number("range"), number("weapon")};
+    const u32 from = npc->level_vertex_id();
+    if (!limits.valid() || !graph->valid_vertex_id(from) || graph->is_sheer_island(from))
+        return result;
+    const zone_tactics::PositionSearch search{from, graph->vertex_position(from), pos, anchor, target, limits};
+    u32 seen[8];
+    int count = 0;
+    const auto emit = [&](u32 id, pcstr kind) {
+        if (id == from || !graph->valid_vertex_id(id) || count >= 8)
+            return;
+        for (int i = 0; i < count; ++i)
+            if (seen[i] == id)
+                return;
+        seen[count++] = id;
+        const auto q = graph->vertex_position(id);
+        auto entry = luabind::newtable(L);
+        entry["vid"] = id;
+        entry["kind"] = kind;
+        entry["p"] = q;
+        if (const auto reason = search.reject(q, true))
+            entry["reject"] = reason;
+        if (!guided)
+            entry["ordinary"] = !search.reject(q, false);
+        result[count] = entry;
+    };
+    result["valid"] = true;
+    if (guided)
+    {
+        result["rays"] = 0;
+        Fvector direction;
+        direction.set(aim.x - search.origin.x, 0.f, aim.z - search.origin.z);
+        const float length = direction.magnitude();
+        if (!_valid(length) || length < limits.close)
+            return result;
+        direction.mul(1.f / length);
+        const auto scan = zone_tactics::scan_obstacles(search.origin, direction, limits.radius, ray_pick_cover);
+        result["rays"] = int(scan.rays);
+        if (scan.count)
+            result["nearest"] = scan.hits[0].distance;
+        for (unsigned i = 0; i < scan.count; ++i)
+            search.around(scan.hits[i].point, aim, vertex_in_direction, emit);
+    }
+    else
+    {
+        const auto* cover = npc->best_cover(pos, target, limits.radius, limits.close, limits.range);
+        if (cover && !cover->m_is_smart_cover)
+            emit(cover->level_vertex_id(), "cover");
+        u32 flank[2];
+        unsigned n = 0;
+        search.flanks(vertex_in_direction, [&](u32 id, pcstr) {
+            if (n < 2 && id != from && graph->valid_vertex_id(id))
+                flank[n++] = id;
+        });
+        static const bool off = strstr(Core.Params, "-npc_crowd_off") != nullptr;
+        if (!off && n == 2 && flank[0] != flank[1])
+        {
+            Fvector lanes[2];
+            for (unsigned i = 0; i < 2; ++i)
+                lanes[i].sub(graph->vertex_position(flank[i]), pos);
+            unsigned pressure[2] = {};
+            xr_vector<IGameObject*> neighbours;
+            Level().ObjectSpace.GetNearest(neighbours, pos, 3.f, &npc->object());
+            for (auto* other : neighbours)
+            {
+                if (!other->cast_stalker() || !other->cast_entity_alive()->g_Alive())
+                    continue;
+                Fvector delta;
+                delta.sub(other->Position(), pos);
+                if (delta.square_magnitude() > 9.f)
+                    continue;
+                for (unsigned i = 0; i < 2; ++i)
+                    pressure[i] += lane_pressure(delta, lanes[i]);
+            }
+            // Preserve squad spacing on ties and minor differences.
+            if (pressure[0] >= pressure[1] + 2)
+            {
+                if (npc_combat_stats::enabled())
+                    Msg("[crowd_lane] prefer_second=%u/%u", pressure[0], pressure[1]);
+                std::swap(flank[0], flank[1]);
+            }
+        }
+        for (unsigned i = 0; i < n; ++i)
+            emit(flank[i], "flank");
+    }
+    return result;
+}
+
+static luabind::object scan_cover_obstacles(lua_State* L, const Fvector& origin, const Fvector& aim, float radius)
+{
+    luabind::object result = luabind::newtable(L);
+    result["rays"] = 0;
+    if (!g_pGameLevel || !_valid(origin) || !_valid(aim) || !_valid(radius) || radius <= 0.f || radius > 12.f)
+        return result;
+    Fvector forward;
+    forward.set(aim.x - origin.x, 0.f, aim.z - origin.z);
+    const float length = forward.magnitude();
+    if (!_valid(length) || length < EPS_L)
+        return result;
+    forward.mul(1.f / length);
+    const auto scan = zone_tactics::scan_obstacles(origin, forward, radius, ray_pick_cover);
+    result["rays"] = int(scan.rays);
+    for (unsigned i = 0; i < scan.count; ++i)
+    {
+        luabind::object hit = luabind::newtable(L);
+        hit["p"] = scan.hits[i].point;
+        hit["d"] = scan.hits[i].distance;
+        result[int(i) + 1] = hit;
+    }
+    return result;
 }
 
 static float ray_pick_tree(const Fvector& start, const Fvector& direction, float range)
@@ -1293,16 +1640,20 @@ static float ray_vision_transparency(const Fvector& start, const Fvector& direct
         const CDB::TRI* triangles;
         const Fvector* verts;
         u32 count;
+        u32 vertices;
         Fvector dir;
         float visibility;
     };
-    VisionTransparencyFilterCtx ctx{triangles, verts, count, direction, 1.f};
+    VisionTransparencyFilterCtx ctx{triangles, verts, count, u32(model->get_verts_count()), direction, 1.f};
     const auto check_opaque = [](u32 prim_id, float /*hit_range*/, void* raw_ctx) -> bool
     {
         auto& c = *static_cast<VisionTransparencyFilterCtx*>(raw_ctx);
         if (prim_id >= c.count)
             return false;
         const CDB::TRI& T = c.triangles[prim_id];
+        if (T.material >= GMLib.CountMaterial() || T.verts[0] >= c.vertices ||
+            T.verts[1] >= c.vertices || T.verts[2] >= c.vertices)
+            return true; // Unknown surface blocks vision.
         const auto* material = GMLib.GetMaterialByIdx(T.material);
         return game_mtl_ray::apply_static_vision_hit(
             c.verts[T.verts[0]], c.verts[T.verts[1]], c.verts[T.verts[2]],
@@ -1358,6 +1709,412 @@ bool ray_pick(const Fvector& start, const Fvector& dir, float range,
         return true;
     }
     return false;
+}
+
+static bool combat_lane(CScriptGameObject* npc, const Fvector& origin, const Fvector& aim, u32 target, float range)
+{
+    if (!npc || !_valid(origin) || !_valid(aim) || target > 65535 || !(range > 0 && range <= 150))
+        return false;
+    Fvector dir;
+    dir.sub(aim, origin);
+    const float distance = dir.magnitude();
+    if (!(distance > 0.2f && distance <= range + 2.f))
+        return false;
+    dir.normalize_safe();
+    if (ray_pick_cover(origin, dir, distance) >= 0 || ray_vision_transparency(origin, dir, distance) <= 0)
+        return false;
+    // Dynamic friends and doors must never be cached.
+    collide::rq_result hit;
+    return !Level().ObjectSpace.RayPick(origin, dir, distance, collide::rqtObject, hit, &npc->object()) ||
+        (target != 65535 && hit.O && hit.O->ID() == target);
+}
+
+// Test low cover first, then both corners. A narrow obstacle may still be a corner.
+static int combat_pose(CScriptGameObject* npc, const Fvector& p, const Fvector& f,
+    const Fvector& aim, u32 target, float range, luabind::object out, bool scan)
+{
+    if (!npc || !_valid(p) || !_valid(f) || !_valid(aim) || luabind::type(out) != LUA_TTABLE ||
+        fabsf(f.square_magnitude() - 1.f) > 0.001f || fabsf(f.y) > 0.001f)
+        return 0;
+    int probes = 0, lanes = 0;
+    const auto point = [&](const Fvector& dir, float side, float h, float ahead = 0.f)
+    {
+        return Fvector{p.x - dir.z * side + dir.x * ahead, p.y + h, p.z + dir.x * side + dir.z * ahead};
+    };
+    const auto solid = [&](const Fvector& pos, const Fvector& dir, float distance)
+    {
+        ++probes;
+        return ray_pick_cover(pos, dir, distance);
+    };
+    const auto clear = [&](const Fvector& a, const Fvector& b)
+    {
+        ++lanes;
+        return combat_lane(npc, a, b, target, range);
+    };
+    const auto finish = [&](int kind, pcstr reason)
+    {
+        out["probes"] = probes;
+        out["lanes"] = lanes;
+        if (reason)
+            out["reason"] = reason;
+        return kind;
+    };
+    const auto success = [&](int kind, float yaw, const Fvector& muzzle)
+    {
+        out["yaw"] = yaw;
+        out["muzzle"] = Fvector(muzzle);
+        return finish(kind, nullptr);
+    };
+    const auto eye = point(f, 0, 1.5f);
+    const float wall = solid(eye, f, scan ? 4.5f : 1.8f);
+    if (scan && wall >= 0)
+        out["front"] = wall;
+    if (wall >= 0 && wall <= 1.8f)
+    {
+        if (wall < 0.35f || ray_pick_tree(eye, f, 1.8f) < 0)
+            return finish(0, "reject_wall");
+        return finish(5, nullptr);
+    }
+    const float d = solid(point(f, 0, 0.82f), f, scan ? 4.1f : 2.1f);
+    if (scan && d >= 0 && (wall < 0 || d < wall))
+        out["front"] = d;
+    pcstr failure = wall >= 0 || d >= 0 ? "reject_offset" : "reject_open";
+    if (d >= 0.45f && d <= 2.1f)
+    {
+        const auto wide = [&](float side)
+        {
+            const float edge = solid(point(f, side, 0.82f), f, 2.1f);
+            return edge >= 0.4f && fabsf(edge - d) <= 0.4f;
+        };
+        failure = "reject_width";
+        if (wide(-0.32f) && wide(0.32f))
+        {
+            const bool low = solid(point(f, 0, 1.06f), f, d + 0.4f) < 0;
+            const auto muzzle = point(f, -0.16f, low ? 0.99f : 1.38f, low ? 0.74f : 0.22f);
+            failure = "reject_low_lane";
+            if (clear(point(f, 0, 1.4f), aim) && clear(muzzle, aim))
+            {
+                if (!low)
+                    return success(1, atan2f(-f.z, -f.x), muzzle);
+                if (solid(point(f, -0.16f, 0.99f), f, 0.74f) < 0 && clear(eye, point(f, 0, 1.5f, -1.2f)))
+                    return success(2, atan2f(f.x, -f.z), muzzle);
+                failure = "reject_back";
+            }
+        }
+    }
+    float nearest = 4.f;
+    for (int sign : {1, -1})
+    {
+        const Fvector face{(f.x + sign * f.z) * 0.707107f, 0, (f.z - sign * f.x) * 0.707107f};
+        const auto idle = point(face, -0.2f * sign, 1.5f);
+        const float edge = solid(idle, face, scan ? 3.f : 1.55f);
+        if (edge < 0)
+            continue;
+        if (scan && edge < nearest)
+        {
+            nearest = edge;
+            out["edge"] = edge;
+            out["side"] = -sign;
+        }
+        if (!xr_strcmp(failure, "reject_open"))
+            failure = "reject_offset";
+        if (edge < 0.4f || edge > 1.55f)
+            continue;
+        if (xr_strcmp(failure, "reject_corner_lane"))
+            failure = "reject_lip";
+        Fvector line;
+        line.sub(aim, idle);
+        if (line.magnitude() < 0.1f || solid(idle, line.normalize_safe(), 1.8f) < 0.3f)
+            continue;
+        failure = "reject_corner_lane";
+        const auto muzzle = point(f, 0.35f * sign, 1.45f);
+        if (clear(eye, aim) && clear(eye, muzzle) && clear(muzzle, aim))
+            return success(sign == 1 ? 3 : 4, atan2f(-face.z, -face.x), muzzle);
+    }
+    return finish(0, failure);
+}
+
+// The GW bridge checks script-owned restrictions and animation occupancy.
+static bool combat_tree_step(CScriptGameObject* npc, const Fvector& p, const Fvector& dir,
+    const Fvector& aim, u32 target, float range, luabind::object out, const luabind::functor<bool>& available)
+{
+    if (!npc || !available || !ai().get_level_graph() || !_valid(p) || !_valid(dir) || !_valid(aim) ||
+        fabsf(dir.square_magnitude() - 1.f) > 0.001f || fabsf(dir.y) > 0.001f || luabind::type(out) != LUA_TTABLE)
+        return false;
+    const auto point = [&](double side, float h, double ahead)
+    {
+        return Fvector{float(p.x - dir.z * side + dir.x * ahead), p.y + h, float(p.z + dir.x * side + dir.z * ahead)};
+    };
+    int lanes = 0;
+    const auto clear = [&](const Fvector& a, const Fvector& b)
+    {
+        ++lanes;
+        return combat_lane(npc, a, b, target, range);
+    };
+    // Two distinct firing frames in each tree clip.
+    static constexpr double offsets[][6] = {{0.908,-0.159,0.89,0.73,0.75,0.89},
+        {-0.666,-0.196,-0.80,-0.93,-0.93,0.79}};
+    for (int i = 0; i < 2; ++i)
+    {
+        const auto& a = offsets[i];
+        const auto dest = point(a[0], 0, a[1]);
+        const auto& graph = ai().level_graph();
+        const u32 step = graph.vertex_id(dest);
+        if (!graph.valid_vertex_id(step) || !available(step))
+            continue;
+        const auto foot = graph.vertex_position(step);
+        if (foot.distance_to_sqr(dest) > 0.30f || fabsf(foot.y - p.y) >= 0.3f)
+            continue;
+        const auto muzzle = point(a[4], 1.4f, a[5]);
+        if (clear(point(0,1.5f,0), point(a[0],1.5f,a[1])) &&
+            clear(point(a[2],1.54f,0), aim) && clear(point(a[3],1.4f,0.16), muzzle) && clear(muzzle, aim))
+        {
+            out["step"] = step;
+            out["left"] = i == 0;
+            out["yaw"] = atan2f(dir.x, -dir.z);
+            out["muzzle"] = Fvector(muzzle);
+            out["checks"] = lanes;
+            return true;
+        }
+    }
+    out["checks"] = lanes;
+    return false;
+}
+
+static bool combat_neighbors(u32 from, const Fvector& dir, luabind::object scan,
+    const luabind::functor<bool>& accept)
+{
+    if (!accept || !ai().get_level_graph() || !ai().level_graph().valid_vertex_id(from) ||
+        !_valid(dir) || fabsf(dir.square_magnitude()-1.f)>0.001f || fabsf(dir.y)>0.001f ||
+        luabind::type(scan)!=LUA_TTABLE)
+        return false;
+    const float front = luabind::object_cast_nothrow<float>(scan["front"], -1.f);
+    int sign = luabind::object_cast_nothrow<int>(scan["side"], 0);
+    if (sign != 1 && sign != -1)
+        sign = 0;
+    if (front < 0 && !sign)
+    {
+        const auto p = ai().level_graph().vertex_position(from);
+        float nearest = 4.f;
+        for (int s : {1,-1})
+        {
+            const Fvector eye{p.x-dir.z*s*0.7f,p.y+1.5f,p.z+dir.x*s*0.7f};
+            const float hit = ray_pick_cover(eye,dir,3.8f);
+            if (hit >= 0 && hit < nearest)
+            {
+                sign = s;
+                nearest = hit;
+            }
+        }
+        scan["extra"] = 2;
+        if (!sign)
+            return false;
+        scan["side"] = sign;
+    }
+    u32 seen[9];
+    int count = 0;
+    const auto check = [&](Fvector direction, float distance) -> bool
+    {
+        const auto id = vertex_in_direction(from,direction,distance);
+        if (id == from || std::find(seen,seen+count,id) != seen+count)
+            return false;
+        seen[count++] = id;
+        return accept(id);
+    };
+    if (front > 1.8f && (check(dir,std::min(2.8f,front-1.1f)) ||
+        check(dir,front<2.5f ? 0.7f : std::min(2.8f,front-1.3f)) ||
+        (front<3.9f && check(dir,std::min(2.8f,front-0.8f)))))
+        return true;
+    const float s = sign ? float(sign) : 1.f;
+    Fvector side{-dir.z*s,0,dir.x*s};
+    for (float distance : {0.7f,1.4f})
+    {
+        if (check(side,distance) || (front>=0 && check(Fvector{-side.x,0,-side.z},distance)))
+            return true;
+    }
+    if (sign)
+        for (float ahead : {1.f,-1.f})
+        {
+            Fvector diagonal{side.x+dir.x*ahead,0,side.z+dir.z*ahead};
+            if (check(diagonal.normalize_safe(),1.f))
+                return true;
+        }
+    return false;
+}
+
+// The callback supplies GW eligibility, line of fire, destination and planner binding.
+static bool combat_orders(luabind::object group, luabind::object lead, luabind::object wing, u32 now,
+    u32 memory, u32 ttl, bool move, const luabind::functor<bool>& bridge)
+{
+    using O = luabind::object;
+    const auto table = [](const O& t){ return luabind::type(t)==LUA_TTABLE; };
+    const auto number = [](const O& t, pcstr key){ return luabind::object_cast_nothrow<u32>(t[key],u32(-1)); };
+    const auto yes = [](const O& t, pcstr key){ return luabind::object_cast_nothrow<bool>(t[key],false); };
+    const auto same = [](const O& a, const O& b){ return a == b; };
+    if (!bridge || !ttl || ttl > 10000 || memory > ttl || !table(group) || !table(lead) || !table(wing) || !table(lead["sight"]) ||
+        !table(lead["slot"]) || !table(wing["slot"]))
+        return false;
+    O a = lead["slot"], b = wing["slot"];
+    const O route = a["role"], holder = b["role"], sight = lead["sight"];
+    const auto target = number(lead,"target");
+    const u32 squad = number(group, "id");
+    if (squad >= 0xffff || number(a, "id") >= 0xffff || number(b, "id") >= 0xffff ||
+        number(a, "id") == number(b, "id") || target >= 0xffff || number(sight, "id") != target ||
+        number(wing, "target") >= 0xffff ||
+        (table(wing["sight"]) && number(O(wing["sight"]), "id") != number(wing, "target")))
+        return false;
+    // Never carry arrival, obstruction or reservation state into a new assignment.
+    const auto active = [&](const O& role, const O& slot)
+    {
+        return table(role) && number(role, "squad") == squad && number(role, "id") == number(slot, "id") &&
+            luabind::object_cast_nothrow<double>(role["expires"], 0.) > now;
+    };
+    const bool liveRoute = active(route, a), liveHolder = active(holder, b);
+    const auto kind = [](const O& role, pcstr name)
+    {
+        const auto value = luabind::object_cast_nothrow<pcstr>(role["kind"], static_cast<pcstr>(nullptr));
+        return value && !xr_strcmp(value,name);
+    };
+    // Extra members share the primary observer. Never replace its live order
+    // or change its own firing sector when adding another moving member.
+    const bool extra = yes(group, "additional");
+    if (extra && (!liveRoute || !kind(route, "hold") || number(route, "target") != target ||
+        !same(route["name"], sight["name"]) || !table(wing["sight"])))
+        return false;
+    if (!extra && move && same(group["wing"],a) && same(group["lead"],b) && liveRoute && liveHolder &&
+        (kind(route,"smart") || kind(route,"assault")) && number(route,"vid")!=u32(-1) && !yes(route,"arrived") &&
+        number(route,"squad")==number(group,"id") && number(route,"target")==target && same(route["name"],sight["name"]) &&
+        kind(holder,"hold") && number(holder,"squad")==number(group,"id") &&
+        number(holder,"target")==number(wing,"target") && now-number(holder,"seen")<memory && bridge("preserve",lead,wing,group))
+        return true;
+    if (!extra && move && table(wing["sight"]) && target==number(wing,"target") && !table(a["cover"]) && !table(b["cover"]) &&
+        (!liveHolder || number(holder,"vid")==u32(-1) || yes(holder,"arrived")))
+    {
+        const bool holding = liveRoute && kind(route,"hold");
+        const bool edge = holding && number(route,"target")==target && number(route,"edge_vid")!=u32(-1) &&
+            bridge("edge",lead,wing,group);
+        if ((edge || ((!holding || number(route,"blocked")!=u32(-1)) && !bridge("lane",lead,wing,group))) &&
+            bridge("lane",wing,lead,group))
+        {
+            std::swap(lead,wing);
+            std::swap(a,b);
+        }
+    }
+    const O threat = lead["sight"], own = wing["sight"], sector = table(own) ? own : threat;
+    group["focus"] = threat;
+    O order = luabind::newtable(group.interpreter());
+    order["sector"] = sector;
+    const O previous = b["role"], pose = b["cover"];
+    const bool matching = active(previous, b) && number(previous,"target")==number(sector,"id") &&
+        same(previous["name"],sector["name"]);
+    const bool keep = matching && table(pose) && !yes(pose,"closing") && same(pose["role"],previous);
+    if (keep || (move && matching && number(previous,"vid")!=u32(-1) && bridge("reuse",lead,wing,order)))
+    {
+        if (number(previous,"vid")!=u32(-1))
+        {
+            order["vid"] = number(previous,"vid");
+            order["point"] = O(previous["point"]);
+            order["kind"] = O(previous["kind"]);
+        }
+    }
+    else if (move)
+    {
+        const bool stationary = table(own) && bridge("stationary",lead,wing,order);
+        if (!stationary || !matching)
+        {
+            order["stationary"] = stationary;
+            bridge("search",lead,wing,order);
+        }
+    }
+    if (!keep && number(order,"vid")==u32(-1) && !table(own) && (!move || !bridge("probe",lead,wing,order)))
+        return false;
+    if (luabind::type(order["kind"])==LUA_TNIL)
+        order["kind"] = number(sector,"id")==number(threat,"id") ? "support" : "sector";
+    order["group"] = group;
+    if (!bridge("prepare", lead, wing, order))
+        return false;
+    const auto assign = [&](O slot, const O& contact, bool moving)
+    {
+        const O label = moving ? O(order["kind"]) : O(group.interpreter(), "hold");
+        const u32 vertex = moving ? number(order, "vid") : u32(-1);
+        O role = slot["role"];
+        // Swapping stationary roles must not cancel an active cover animation.
+        const bool replace = !active(role, slot) ||
+            number(role, "target") != number(contact, "id") || !same(role["name"], contact["name"]) ||
+            number(role, "vid") != vertex || (vertex != u32(-1) && !same(role["kind"], label));
+        slot["squad"] = number(group, "id");
+        if (replace)
+        {
+            if (!bridge("replace", slot, contact, order))
+                return false;
+            slot["sent"] = luabind::nil;
+            role = luabind::newtable(group.interpreter());
+            role["id"] = number(slot, "id");
+            role["squad"] = number(group, "id");
+            role["target"] = number(contact, "id");
+            role["name"] = O(contact["name"]);
+            if (vertex != u32(-1))
+            {
+                role["vid"] = vertex;
+                role["point"] = O(order["point"]);
+                role["issued"] = now;
+                role["ordered_vid"] = vertex;
+            }
+        }
+        // Renewal checks the old deadline before writing the new one.
+        if (!bridge("claim", slot, role, order))
+            return false;
+        role["kind"] = label;
+        role["anchor"] = luabind::nil;
+        role["last"] = O(contact["pos"]);
+        role["seen"] = number(contact, "seen");
+        role["expires"] = double(now) + ttl;
+        if (replace)
+        {
+            slot["role"] = role;
+            bridge("issued", slot, role, order);
+        }
+        return true;
+    };
+    if ((!extra && !assign(a, threat, false)) || !assign(b, sector, true))
+        return false;
+    O hold = a["role"], support = b["role"];
+    if (!table(hold) || !table(support))
+        return false;
+    support["anchor"] = O(lead["pos"]);
+    support["relay"] = luabind::nil;
+    if (extra)
+        return true;
+    hold["relay"] = luabind::nil;
+    if (move && table(own) && number(wing,"target")==number(lead,"target") && !table(b["cover"]) &&
+        bridge("checked",lead,wing,order))
+        hold["relay"] = O(wing["pos"]);
+    return true;
+}
+
+static int combat_fire_state(luabind::object role, bool moving, bool visible, bool clear,
+    u32 now, u32 memory, u32 interval)
+{
+    if (luabind::type(role) != LUA_TTABLE || !memory || !interval)
+        return -1;
+    const auto elapsed = [&](pcstr key, bool active)
+    {
+        if (!active)
+        {
+            role[key] = luabind::nil;
+            return 0u;
+        }
+        const u32 since = luabind::object_cast_nothrow<u32>(role[key], now);
+        role[key] = since;
+        return now - since;
+    };
+    const u32 blind = elapsed("blind", !moving && !visible);
+    const u32 blocked = elapsed("blocked", !moving && visible && !clear);
+    if (blind >= memory)
+        return -1;
+    if (blocked >= interval)
+        return -2;
+    return moving ? 2 : !visible ? 0 : clear ? 1 : 3;
 }
 
 // Graff46
@@ -1496,6 +2253,28 @@ void CLevel::script_register(lua_State* luaState)
         def("get_target_obj", &g_get_target_obj),
         def("get_target_dist", &g_get_target_dist),
         def("get_target_element", &g_get_target_element), // Can get bone cursor is targeting
+        def("combat_order_free", &zone_tactics::combat_order_free),
+        def("combat_cover_reserved", &zone_tactics::combat_cover_reserved),
+        def("reserve_combat_position", &zone_tactics::reserve_combat_position),
+        def("renew_combat_position", &zone_tactics::renew_combat_position),
+        def("reserve_combat_cover", &zone_tactics::reserve_combat_cover),
+        def("release_combat_position", &zone_tactics::release_combat_position),
+        class_<zone_tactics::SquadQueue>("combat_squads")
+            .def(constructor<>())
+            .def("report", &zone_tactics::SquadQueue::report)
+            .def("remove", &zone_tactics::SquadQueue::remove)
+            .def("begin_frame", &zone_tactics::SquadQueue::begin)
+            .def("take", &zone_tactics::SquadQueue::take)
+            .def("expire", &expire_squads),
+        def("combat_neighbors", &combat_neighbors),
+        def("combat_orders", &combat_orders),
+        def("combat_tree_step", &combat_tree_step),
+        def("combat_pose", &combat_pose),
+        def("combat_lane", &combat_lane),
+        def("combat_fire_state", &combat_fire_state),
+        def("choose_combat_pair", &choose_combat_pair),
+        def("combat_positions", &combat_positions),
+        def("scan_cover_obstacles", &scan_cover_obstacles),
         def("ray_pick_cover", &ray_pick_cover),
         def("ray_pick_tree", &ray_pick_tree),
         def("ray_vision_transparency", &ray_vision_transparency),

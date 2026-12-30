@@ -354,13 +354,18 @@ bool CUIGlobalMap::OnMouseAction(float x, float y, EUIMessages mouse_action)
 
     Fvector2 cursor_pos;
     cursor_pos.set(x, y);
-    WINDOW_LIST children_snapshot(m_ChildWndList);
-    for (auto it = children_snapshot.rbegin(); it != children_snapshot.rend(); ++it)
+    // Only snapshot the hits before dispatch. A callback can change the window lists.
+    struct Hit
     {
-        CUIWindow* w = *it;
-        if (!w)
-            continue;
-        CUILevelMap* lm = smart_cast<CUILevelMap*>(w);
+        CUILevelMap* map;
+        CUIWindow* spot;
+        float x, y;
+        bool inside;
+    };
+    xr_vector<Hit> hits;
+    for (auto it = m_ChildWndList.rbegin(); it != m_ChildWndList.rend(); ++it)
+    {
+        auto* lm = smart_cast<CUILevelMap*>(*it);
         if (!lm || !lm->IsShown() || !lm->IsEnabled())
             continue;
         const Frect lmRect = lm->GetWndRect();
@@ -369,27 +374,39 @@ bool CUIGlobalMap::OnMouseAction(float x, float y, EUIMessages mouse_action)
 
         Fvector2 local_cursor;
         local_cursor.set(cursor_pos.x - lmRect.left, cursor_pos.y - lmRect.top);
-        WINDOW_LIST spot_snapshot(lm->GetChildWndList());
-        for (auto sit = spot_snapshot.rbegin(); sit != spot_snapshot.rend(); ++sit)
+        const auto& spots = lm->GetChildWndList();
+        for (auto sit = spots.rbegin(); sit != spots.rend(); ++sit)
         {
             CUIWindow* spot = *sit;
             if (!spot || !spot->IsShown() || !spot->IsEnabled())
                 continue;
-            const Frect spotRect = spot->GetWndRect();
-            if (spotRect.in(local_cursor) || spot->CursorOverWindow())
-            {
-                if (spot->OnMouseAction(local_cursor.x - spotRect.left, local_cursor.y - spotRect.top, mouse_action))
-                    return true;
-                if (mouse_action == WINDOW_MOUSE_MOVE && (FALSE == pInput->iGetAsyncKeyState(MOUSE_1)) &&
-                    spotRect.in(local_cursor))
-                {
-                    if (MapWnd())
-                    {
-                        MapWnd()->Hint(lm->MapName());
-                        return true;
-                    }
-                }
-            }
+            const Frect rect = spot->GetWndRect();
+            const bool inside = rect.in(local_cursor);
+            if (inside || spot->CursorOverWindow())
+                hits.push_back({lm, spot, local_cursor.x - rect.left, local_cursor.y - rect.top, inside});
+        }
+    }
+
+    bool dispatched = false;
+    for (const auto& hit : hits)
+    {
+        if (dispatched)
+        {
+            if (std::find(m_ChildWndList.begin(), m_ChildWndList.end(), hit.map) == m_ChildWndList.end())
+                continue;
+            const auto& children = hit.map->GetChildWndList();
+            if (std::find(children.begin(), children.end(), hit.spot) == children.end() ||
+                !hit.spot->IsShown() || !hit.spot->IsEnabled())
+                continue;
+        }
+        const shared_str name = hit.map->MapName();
+        dispatched = true;
+        if (hit.spot->OnMouseAction(hit.x, hit.y, mouse_action))
+            return true;
+        if (mouse_action == WINDOW_MOUSE_MOVE && !pInput->iGetAsyncKeyState(MOUSE_1) && hit.inside && MapWnd())
+        {
+            MapWnd()->Hint(name);
+            return true;
         }
     }
 

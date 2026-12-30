@@ -3,6 +3,7 @@
 //////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "npc_cpp_profile.h"
 #include "Weapon.h"
 #include "ParticlesObject.h"
 #include "Entity.h"
@@ -101,10 +102,14 @@ void CWeapon::FireTrace(const Fvector& P, const Fvector& D)
     }
 
     bool SendHit = SendHitAllowed(H_Parent());
+    // One advance per cartridge, shared by every pellet of the shot.
+    m_tracer_phase = (m_tracer_phase + 1u) % 5u;
+    if (npc_combat_stats::enabled() && H_Parent() && H_Parent()->cast_stalker())
+        npc_combat_stats::sample(npc_combat_stats::Event::Shot);
     //выстерлить пулю (с учетом возможной стрельбы дробью)
     for (int i = 0; i < l_cartridge.param_s.buckShot; ++i)
     {
-        FireBullet(P, D, fire_disp, l_cartridge, H_Parent()->ID(), ID(), SendHit, iAmmoElapsed);
+        FireBullet(P, D, fire_disp, l_cartridge, H_Parent()->ID(), ID(), SendHit, m_tracer_phase);
     }
 
     StartShotParticles();

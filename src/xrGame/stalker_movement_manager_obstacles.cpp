@@ -205,9 +205,15 @@ void stalker_movement_manager_obstacles::move_along_path(
     }();
     if (!doorsReady)
     {
-        //		Msg							( "%6d stalker %s waits for the some door to be open/closed",
-        //Device.dwTimeGlobal,
-        // object().cName().c_str() );
+        // A locked leaf intersects the next movement segment. Ask the normal obstacle solver
+        // for a detour, throttling retries when the doorway is the only route.
+        if (!m_door_retry_time || Device.dwTimeGlobal - m_door_retry_time >= fail_check_time)
+        {
+            m_door_retry_time = Device.dwTimeGlobal ? Device.dwTimeGlobal : 1;
+            m_static_obstacles.update();
+            if (m_static_obstacles.need_path_to_rebuild())
+                rebuild_path();
+        }
         float desirable_speed = old_desirable_speed();
         set_desirable_speed(0.f);
 
@@ -217,7 +223,7 @@ void stalker_movement_manager_obstacles::move_along_path(
         return;
     }
 
-//	Msg								( "%6d stalker %s is going", Device.dwTimeGlobal, object().cName().c_str() );
+    m_door_retry_time = 0;
 
 #ifndef MASTER_GOLD
     if (!psAI_Flags.test(aiObstaclesAvoiding))
@@ -244,10 +250,9 @@ void stalker_movement_manager_obstacles::move_along_path(
 
 bool stalker_movement_manager_obstacles::ucl_worker_frame_safe()
 {
-    // 28-plan.md S4 (-ucl_workers 1): the plain CMovementManager gate (idle/kinematic body, no path build, no nearest
-    // query, no ODE step). The doors state and the obstacle queries of this class are skipped on a worker (see
-    // move_along_path above): only the frames whose step does not depend on them are allowed.
-    return CMovementManager::ucl_worker_frame_safe();
+    // A worker skips door handling entirely. Keep both approaching and departing users on the owner.
+    return CMovementManager::ucl_worker_frame_safe() && (!m_doors_actor ||
+        (!m_doors_actor->need_update() && !ai().doors().doors_near(object().Position(), old_desirable_speed())));
 }
 
 const float& stalker_movement_manager_obstacles::prediction_speed() const
@@ -273,40 +278,42 @@ void stalker_movement_manager_obstacles::remove_links_batch(const RelcaseBatch& 
 static float get_distance(Fvector const& a_first, Fvector const& a_second, Fvector const& b_first,
     Fvector const& b_second, float const safe_distance)
 {
-    Fvector2 intersection;
-    switch (ai().level_graph().intersect(a_first.x, a_first.z, a_second.x, a_second.z, b_first.x, b_first.z, b_second.x,
-        b_second.z, &intersection.x, &intersection.y))
+    // Work in local XZ coordinates. The generic line test treats disjoint collinear
+    // segments as equal, which can stop a stalker after it has passed a locked leaf.
+    const Fvector2 step = Fvector2().set(a_second.x - a_first.x, a_second.z - a_first.z);
+    const Fvector2 leaf = Fvector2().set(b_second.x - b_first.x, b_second.z - b_first.z);
+    const Fvector2 offset = Fvector2().set(b_first.x - a_first.x, b_first.z - a_first.z);
+    const float det = step.crossproduct(leaf);
+    if (_abs(det) > EPS)
     {
-    case LevelGraph::eLineIntersectionEqual: return 0.f;
-
-    case LevelGraph::eLineIntersectionCollinear:
-    {
-        Fvector2 const as_af =
-            Fvector2().sub(Fvector2().set(a_second.x, a_second.z), Fvector2().set(a_first.x, a_first.z));
-        Fvector2 const bf_af =
-            Fvector2().sub(Fvector2().set(b_first.x, b_first.z), Fvector2().set(a_first.x, a_first.z));
-        float const as_af_magnitude = as_af.magnitude();
-        float const bf_af_magnitude = bf_af.magnitude();
-        if (as_af_magnitude < EPS_L)
-            return (bf_af_magnitude < safe_distance) ? 0.f : -1.f;
-        Fvector2 const as_af_dir = Fvector2(as_af).div(as_af_magnitude);
-        float const t = std::clamp(as_af_dir.dotproduct(bf_af), 0.f, as_af_magnitude);
-        Fvector2 const closest = Fvector2(as_af_dir).mul(t);
-        float const distance = closest.distance_to(bf_af);
-        if (distance >= safe_distance)
-            return -1.f;
-
-        return 0.f;
+        const float t = offset.crossproduct(leaf) / det;
+        const float u = offset.crossproduct(step) / det;
+        if (t >= 0.f && t <= 1.f && u >= 0.f && u <= 1.f)
+            return t * step.magnitude();
     }
 
-    case LevelGraph::eLineIntersectionIntersect: return intersection.distance_to(Fvector2().set(a_first.x, a_first.z));
-
-    default: NODEFAULT;
+    // Otherwise the closest pair contains an endpoint. Check both ends of each segment
+    // for body clearance, including a zero-length step on a ladder.
+    const auto near_segment = [safe_distance](const Fvector2& p, const Fvector2& segment, float& t)
+    {
+        const float length_sq = segment.square_magnitude();
+        t = length_sq > EPS_S ? std::clamp(p.dotproduct(segment) / length_sq, 0.f, 1.f) : 0.f;
+        return _sqr(p.x - t * segment.x) + _sqr(p.y - t * segment.y) < _sqr(safe_distance);
+    };
+    float t;
+    if (near_segment(Fvector2().set(-offset.x, -offset.y), leaf, t))
+    {
+        const Fvector2 contact = Fvector2().set(offset.x + t * leaf.x, offset.y + t * leaf.y);
+        return contact.dotproduct(step) > 0.f ? 0.f : -1.f; // allow moving away
     }
-
-#ifdef DEBUG
-    return -1.f;
-#endif // #ifdef DEBUG
+    float nearest = flt_max;
+    if (near_segment(offset, step, t))
+        nearest = t;
+    if (near_segment(Fvector2().set(offset.x + leaf.x, offset.y + leaf.y), step, t))
+        nearest = std::min(nearest, t);
+    if (nearest <= 1.f)
+        return nearest * step.magnitude();
+    return near_segment(Fvector2().sub(step, offset), leaf, t) ? step.magnitude() : -1.f;
 }
 
 float stalker_movement_manager_obstacles::is_going_through(
@@ -315,7 +322,7 @@ float stalker_movement_manager_obstacles::is_going_through(
     if (!actual())
         return -1.f;
 
-    if (path().empty())
+    if (path().empty() || detail().path().empty())
         return -1.f;
 
     if (detail().curr_travel_point_index() >= detail().path().size() - 1)
@@ -326,26 +333,29 @@ float stalker_movement_manager_obstacles::is_going_through(
     matrix.transform_tiny(stop_position, vector);
 
     float current_distance = 0.f;
-    float min_distance = flt_max;
     typedef xr_vector<STravelPathPoint> detail_path_type;
     detail_path_type::const_iterator i = detail().path().begin() + detail().curr_travel_point_index() + 1;
     detail_path_type::const_iterator e = detail().path().end();
-    for (; i != e; ++i)
+    Fvector from = object().Position();
+    for (; i != e && current_distance < max_distance; ++i)
     {
-        float const seg_y = 0.5f * ((*(i - 1)).position.y + (*i).position.y);
-        float const dy = seg_y - start_position.y;
+        Fvector to = i->position;
+        const float length = from.distance_to(to);
+        const float remaining = max_distance - current_distance;
+        if (length > remaining)
+            to.lerp(from, i->position, remaining / length);
+        const float dy = .5f * (from.y + to.y) - start_position.y;
         if (dy >= -3.1f && dy <= 1.8f)
         {
-            float const distance = get_distance((*(i - 1)).position, (*i).position, start_position, stop_position, .35f);
-            min_distance = distance > -1.f ? std::min(min_distance, distance) : min_distance;
+            const float distance = get_distance(from, to, start_position, stop_position, .35f);
+            if (distance >= 0.f)
+                return current_distance + distance;
         }
-
-        current_distance += (*(i - 1)).position.distance_to((*i).position);
-        if (current_distance > max_distance)
-            return min_distance == flt_max ? -1.f : min_distance;
+        current_distance += length;
+        from = to;
     }
 
-    return min_distance == flt_max ? -1.f : min_distance;
+    return -1.f;
 }
 
 void stalker_movement_manager_obstacles::on_death()

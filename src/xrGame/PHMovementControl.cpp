@@ -32,6 +32,11 @@
 #include "CharacterPhysicsSupport.h"
 #include "CustomMonster.h"
 #include "MutantEvolution.h"
+#include "npc_cpp_profile.h"
+#include "movement_manager.h"
+#include "restricted_object.h"
+#include "ai_space.h"
+#include "xrAICore/Navigation/level_graph.h"
 
 namespace
 {
@@ -413,6 +418,198 @@ bool CPHMovementControl::MakeJumpPath(
     return true;
 }
 
+namespace
+{
+// Local coordinates relative to the intended path. Prefer passing on the
+// right for symmetric encounters. Never displace the blocking character.
+struct CrowdGap
+{
+    bool blocked = false;
+    float right = 1.f, left = 1.f;
+
+    static bool give_way(float forward, float lateral, float closing, unsigned self, unsigned other)
+    {
+        // Stagger the response instead of having both walkers stop.
+        return forward > 0.f && forward < .85f && lateral * lateral < .16f &&
+            closing > .15f && self > other;
+    }
+
+    void consider(float forward, float lateral)
+    {
+        const float distance2 = forward * forward + lateral * lateral;
+        if (distance2 > 1.44f)
+            return;
+        if (forward > 0.f && distance2 < .64f && lateral * lateral < .16f)
+            blocked = true;
+        // Score the closest approach along each short swept segment.
+        for (int side : {1, -1})
+        {
+            float along = .28f * forward + side * .96f * lateral;
+            if (along <= 0.f)
+                continue;
+            const float length = along < .65f ? along : .65f;
+            float& gap = side > 0 ? right : left;
+            const float clearance = distance2 - length * (2.f * along - length);
+            if (clearance < gap)
+                gap = clearance;
+        }
+    }
+};
+
+bool crowd_walkable(CCustomMonster& npc, const Fvector& position, const Fvector& step)
+{
+    const auto& graph = ai().level_graph();
+    const u32 start = npc.ai_location().level_vertex_id();
+    if (!graph.valid_vertex_id(start) || !graph.inside(start, position))
+        return false;
+    Fvector end;
+    end.mad(position, step, .8f);
+    u32 finish = start;
+    graph.farthest_vertex_in_direction(start, position, end, finish, nullptr, true);
+    if (!graph.valid_vertex_id(finish) || !graph.inside(finish, end) ||
+        _abs(graph.vertex_plane_y(finish, end.x, end.z) - position.y) > .35f ||
+        !npc.movement().restrictions().accessible(finish))
+        return false;
+    Fvector waist = position;
+    waist.y += .8f;
+    collide::rq_result hit;
+    return !Level().ObjectSpace.RayPick(waist, step, .95f, collide::rqtStatic, hit, &npc);
+}
+}
+
+void CPHMovementControl::crowd_result(const Fvector& position)
+{
+    auto& c = m_crowd;
+    const u32 age = Device.dwTimeGlobal - c.since;
+    if (!c.trial || age < 750)
+        return;
+    if (age <= 1200 && npc_combat_stats::enabled())
+    {
+        Fvector delta;
+        delta.sub(position, c.origin);
+        Msg("[crowd] npc=%u forward=%.3f", pObject->ID(), delta.dotproduct(c.heading));
+    }
+    c = {};
+}
+
+void CPHMovementControl::crowd_step(const Fvector& position, Fvector& direction)
+{
+    auto& c = m_crowd;
+    const u32 now = Device.dwTimeGlobal;
+    static const bool off = strstr(Core.Params, "-npc_crowd_off") != nullptr;
+    if (off)
+        return;
+    static const bool observe = strstr(Core.Params, "-npc_crowd_observe") != nullptr;
+    if (!c.tracking || now - c.last > 300 || c.heading.dotproduct(direction) < .7f ||
+        (!c.trial && position.distance_to_sqr(c.origin) > .0144f))
+    {
+        if (c.trial)
+        {
+            c.step.set(0.f, 0.f, 0.f);
+            return;
+        }
+        c.origin = position;
+        c.heading = direction;
+        c.since = now;
+        c.tracking = true;
+        c.sealed = false;
+        c.yielding = false;
+    }
+    c.last = now;
+    if (c.yielding && now - c.since < 260)
+    {
+        if (!observe)
+            direction.set(0.f, 0.f, 0.f);
+        return;
+    }
+    c.yielding = false;
+    if (!c.trial)
+    {
+        if (now - c.since < (c.sealed ? 1200u : 400u))
+            return;
+        c.since = now;
+        c.origin = position;
+        c.heading = direction;
+        auto* npc = smart_cast<CCustomMonster*>(pObject);
+        if (!npc || !npc->cast_stalker() || !npc->g_Alive())
+            return;
+        c.sealed = false;
+        const bool stats = npc_combat_stats::enabled();
+        const auto started = stats ? CPU::QPC() : 0;
+        CrowdGap gap;
+        bool incoming = false;
+        static thread_local xr_vector<IGameObject*> nearby;
+        nearby.clear();
+        Level().ObjectSpace.GetNearest(nearby, position, 1.2f, npc);
+        for (auto* other : nearby)
+        {
+            if (other == npc || !other->cast_stalker() || !other->cast_entity_alive()->g_Alive())
+                continue;
+            Fvector delta;
+            delta.sub(other->Position(), position);
+            if (_abs(delta.y) >= .75f)
+                continue;
+            const float forward = delta.dotproduct(direction);
+            const float lateral = delta.x * direction.z - delta.z * direction.x;
+            gap.consider(forward, lateral);
+            if (!incoming && other->ID() < npc->ID() && forward > 0.f && forward < .85f)
+            {
+                auto* support = other->cast_entity_alive()->character_physics_support();
+                auto* motion = support ? support->movement() : nullptr;
+                if (motion)
+                    incoming = CrowdGap::give_way(forward, lateral,
+                        -motion->GetVelocity().dotproduct(direction), npc->ID(), other->ID());
+            }
+            if (gap.blocked && gap.right < .09f && gap.left < .09f)
+                break;
+        }
+        if (!gap.blocked)
+            return;
+
+        int side = gap.right >= gap.left ? 1 : -1;
+        for (int i = 0; i < 2; ++i, side = -side)
+        {
+            if ((side > 0 ? gap.right : gap.left) < .09f)
+                continue;
+            c.step.set(.28f * direction.x + side * .96f * direction.z, 0.f,
+                .28f * direction.z - side * .96f * direction.x);
+            if (crowd_walkable(*npc, position, c.step))
+            {
+                c.trial = true;
+                break;
+            }
+        }
+        c.sealed = !c.trial;
+        // A free side step has priority. Otherwise release forward pressure
+        // briefly, without changing the route, velocity or collision flags.
+        if (incoming && c.sealed)
+        {
+            c.yielding = true;
+            if (!observe)
+                direction.set(0.f, 0.f, 0.f);
+            if (stats)
+                Msg("[crowd_yield] npc=%u", npc->ID());
+        }
+        if (stats)
+        {
+            // Batch rejected probes to keep forced log flushing off the hot path.
+            static thread_local unsigned rejected = 0;
+            static thread_local u64 ticks = 0;
+            ticks += CPU::QPC() - started;
+            if (c.trial || ++rejected == 128)
+            {
+                Msg("[crowd] npc=%u trial=%d observe=%d rejected=%u us=%.2f", npc->ID(),
+                    int(c.trial), int(observe), rejected, double(ticks) * 1e6 / CPU::qpc_freq);
+                ticks = 0;
+                rejected = 0;
+            }
+        }
+    }
+    if (c.trial && !observe && now - c.since < 320 && c.step.square_magnitude() > .9f &&
+        position.distance_to_sqr(c.origin) < .25f)
+        direction = c.step;
+}
+
 void CPHMovementControl::Calculate(
     const xr_vector<DetailPathManager::STravelPathPoint>& in_path, float speed, u32& travel_point, float& precision)
 {
@@ -537,6 +734,14 @@ void CPHMovementControl::Calculate(
     dir.normalize_safe();
 
     /////////////////////////////////////////////////////////////////
+    crowd_result(new_position);
+    if (!add_deviation && !bExernalImpulse && !b_exect_position && speed > .3f &&
+        travel_point + 1 < path.size() && dir.square_magnitude() > .9f &&
+        Environment() == peOnGround && !m_character->JumpState())
+        crowd_step(new_position, dir);
+    else
+        m_crowd = {};
+
     if (bExernalImpulse)
     {
         // vAccel.add(vExternalImpulse);
@@ -1092,6 +1297,8 @@ void CPHMovementControl::SetPosition(const Fvector& P)
 }
 bool CPHMovementControl::TryPosition(Fvector& pos)
 {
+    if (m_crowd.trial && pObject)
+        crowd_result(pObject->Position());
     UCL_PROFILE_SCOPE(Game, Try);
     VERIFY_BOUNDARIES2(
         pos, ph_boundaries(), m_character->PhysicsRefObject(), "CPHMovementControl::TryPosition	arqument pos");
@@ -1110,6 +1317,14 @@ bool CPHMovementControl::TryPosition(Fvector& pos)
     {
         bool ret = m_character->TryPosition(pos, b_exect_position) && !bExernalImpulse;
         m_character->GetPosition(vPosition);
+        if (ret && m_crowd.tracking)
+        {
+            // Normal movement resumed. Keep only the pending outcome sample.
+            if (m_crowd.trial)
+                m_crowd.step.set(0.f, 0.f, 0.f);
+            else
+                m_crowd = {};
+        }
         return (ret);
     }
 

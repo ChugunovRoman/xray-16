@@ -362,6 +362,8 @@ void CStalkerPlanner::update(u32 time_delta)
         m_solution_changed = false;
         const bool can_skip_actuality_check = m_actuality && !m_current_state.conditions().empty() &&
             !should_run_stalker_planner_actuality_check(object(), m_next_actuality_check_time, m_actuality_check_interval, now_ms);
+        if (!can_skip_actuality_check && npc_combat_stats::enabled())
+            npc_combat_stats::sample(npc_combat_stats::Event::Actual);
         if (can_skip_actuality_check)
         {
             ZoneScopedN("brain_update/actuality_skipped");

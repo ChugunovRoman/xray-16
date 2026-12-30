@@ -101,12 +101,8 @@ public:
         ref_shader new_shader, new_shader_occlusion;
         if (name && name[0])
         {
-            // Reuse the existing flare additive shader for world-space glow sprites.
             new_shader.create("effects\\flare", name);
-            // CGlowManager::Render already tests occlusion itself. effects\gw_glow is not in shaders.xr, and a
-            // missing shader is replaced by the opaque stub_default (a black quad round the glow), so the flare
-            // shader serves the occluded glows too.
-            new_shader_occlusion = new_shader;
+            new_shader_occlusion.create("effects\\gw_glow", name);
         }
 
         std::unique_lock<std::mutex> guard;
@@ -245,6 +241,7 @@ void CGlowManager::Render()
     {
         CGlow* glow;
         ref_shader shader;
+        bool depth_test;
     };
     xr_vector<glow_item> glows;
     {
@@ -267,7 +264,7 @@ void CGlowManager::Render()
 
             // Depth-tested sprite for world glows; the plain flare shader stays
             // only for ignore_occlusion glows (they lie on the picked surface).
-            glows.push_back({ glow, glow->m_ignore_occlusion ? glow->shader : glow->shader_occlusion });
+            glows.push_back({ glow, glow->m_ignore_occlusion ? glow->shader : glow->shader_occlusion, !glow->m_ignore_occlusion });
         }
     }
 
@@ -294,10 +291,8 @@ void CGlowManager::Render()
     FVF::LIT* const start = static_cast<FVF::LIT*>(RImplementation.Vertex.Lock(glows.size() * 4, vb_stride, v_offset));
     FVF::LIT* cursor = start;
 
-    xr_vector<u32> vertex_offsets;
-    vertex_offsets.reserve(glows.size());
-    xr_vector<ref_shader> shaders;
-    shaders.reserve(glows.size());
+    xr_vector<glow_item*> draws;
+    draws.reserve(glows.size());
     u32 draw_count = 0;
 
     for (glow_item& item : glows)
@@ -325,7 +320,7 @@ void CGlowManager::Render()
         Fvector ray_dir;
         ray_dir.div(to_glow, dist);
 
-        if (!glow->m_ignore_occlusion && g_pGameLevel && dist > 0.05f)
+        if (item.depth_test && g_pGameLevel && dist > 0.05f)
         {
             PERF_SCOPE_IF(perf_main, rcomb_glows_occ);
             PERF_ADD_IF(perf_main && glow->m_world_glow, rcomb_glows_world, 1);
@@ -404,8 +399,7 @@ void CGlowManager::Render()
         Fvector draw_position;
         draw_position.mad(lens_pos, Device.vCameraDirection, -0.001f);
 
-        vertex_offsets.push_back(v_offset + draw_count * 4);
-        shaders.push_back(item.shader);
+        draws.push_back(&item);
         FillGlowSprite(cursor, draw_position, glow->radius, packed_color);
         ++draw_count;
     }
@@ -420,16 +414,17 @@ void CGlowManager::Render()
     RCache.set_CullMode(CULL_NONE);
     RCache.set_Stencil(FALSE);
     RCache.set_ColorWriteEnable();
-    RCache.set_Z(TRUE);
     RCache.set_Geometry(m_hGeom);
 
     for (u32 i = 0; i < draw_count; ++i)
     {
-        if (!shaders[i])
+        auto& draw = *draws[i];
+        if (!draw.shader)
             continue;
-
-        RCache.set_Shader(shaders[i]);
-        RCache.Render(D3DPT_TRIANGLELIST, vertex_offsets[i], 0, 4, 0, 2);
+        RCache.set_Shader(draw.shader);
+        // A flare fallback may change Z when its pass is bound.
+        RCache.set_Z(draw.depth_test);
+        RCache.Render(D3DPT_TRIANGLELIST, v_offset + i * 4, 0, 4, 0, 2);
     }
 }
 

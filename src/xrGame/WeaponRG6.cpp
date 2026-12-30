@@ -31,6 +31,8 @@ void CWeaponRG6::Load(LPCSTR section)
 
 shared_str CWeaponRG6::GetFakeGrenadeName() const
 {
+    if (m_ammoType >= m_ammoTypes.size())
+        return shared_str();
     return pSettings->r_string(m_ammoTypes[m_ammoType].c_str(), "fake_grenade_name");
 }
 

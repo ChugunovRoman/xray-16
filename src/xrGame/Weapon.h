@@ -992,6 +992,7 @@ public:
     u8 m_ammoType;
     //-	shared_str				m_ammoName; <== deleted
     bool m_bHasTracers;
+    u8 m_tracer_phase{0}; // per weapon, across magazines, never serialized
     u8 m_u8TracerColorID;
     u8 m_set_next_ammoType_on_reload;
     // Multitype ammo support

@@ -32,6 +32,11 @@ protected:
 protected:
     _vertex_id_type m_failed_start_vertex_id;
     _vertex_id_type m_failed_dest_vertex_id;
+    // The level graph's border is applied only between before_search() and after_search().
+    u64 m_failed_mask_signature{};
+    u32 m_failed_visited_limit{};
+    u32 m_failed_iteration_limit{};
+    float m_failed_max_range{};
 
 protected:
     IC _vertex_id_type intermediate_vertex_id() const;
@@ -59,9 +64,6 @@ public:
     IC virtual void select_intermediate_vertex();
     IC CRestrictedObject& object() const;
     IC void invalidate_failed_info();
-    // 33-level-path.md (plans/optimization_mt), sliced A*: the pair a later build_path answers "failed" without a
-    // search (the stalker obstacle loop puts it back when the search without obstacles after it was put aside)
-    IC void set_failed_info(const _vertex_id_type start_vertex_id, const _vertex_id_type dest_vertex_id);
 
 public:
     IC const PATH& path() const;

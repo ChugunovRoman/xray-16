@@ -71,6 +71,24 @@ bool CCoverEvaluatorBase::inertia(Fvector const& position, float radius)
     return true;
 }
 
+void CCoverEvaluatorBase::remove_links(const RelcaseBatch& batch)
+{
+    const auto released = [&batch](const CCoverPoint* point)
+    {
+        return point && point->m_is_smart_cover &&
+            batch.contains(&static_cast<const smart_cover::cover*>(point)->get_object());
+    };
+    if (released(m_previous_selected))
+        m_previous_selected = nullptr;
+    if (released(m_selected))
+    {
+        m_selected = nullptr;
+        m_loophole = nullptr;
+        m_actuality = false;
+        invalidate();
+    }
+}
+
 void CCoverEvaluatorBase::evaluate(CCoverPoint const* cover_point, float weight)
 {
     if (!cover_point->m_is_smart_cover)
@@ -85,7 +103,7 @@ void CCoverEvaluatorBase::evaluate(CCoverPoint const* cover_point, float weight)
 #endif // #ifndef MASTER_GOLD
 
     smart_cover::cover const* tmp = static_cast<smart_cover::cover const*>(cover_point);
-    if (tmp->is_combat_cover())
+    if (tmp->is_combat_cover() && !tmp->get_object().getDestroy())
         evaluate_smart_cover(tmp, weight);
 }
 

@@ -43,7 +43,7 @@ void CWeaponMagazinedWGrenade::Load(LPCSTR section)
 
     // load ammo classes SECOND (grenade_class)
     m_ammoTypes2.clear();
-    LPCSTR S = pSettings->r_string(section, "grenade_class");
+    LPCSTR S = READ_IF_EXISTS(pSettings, r_string, section, "grenade_class", nullptr);
     if (S && S[0])
     {
         string128 _ammoItem;
@@ -51,7 +51,8 @@ void CWeaponMagazinedWGrenade::Load(LPCSTR section)
         for (int it = 0; it < count; ++it)
         {
             _GetItem(S, it, _ammoItem);
-            m_ammoTypes2.push_back(_ammoItem);
+            if (_ammoItem[0])
+                m_ammoTypes2.push_back(_ammoItem);
         }
     }
 
@@ -88,6 +89,12 @@ bool CWeaponMagazinedWGrenade::net_Spawn(CSE_Abstract* DC)
 
     if (!m_ammoTypes2.empty())
         m_DefaultCartridge2.Load(m_ammoTypes2[m_ammoType2].c_str(), m_ammoType2);
+    else
+    {
+        m_ammoType2 = 0;
+        iAmmoElapsed2 = 0;
+        m_magazine2.clear();
+    }
 
     if (!IsGameTypeSingle())
     {
@@ -471,7 +478,7 @@ void CWeaponMagazinedWGrenade::ReloadMagazine()
     inherited::ReloadMagazine();
 
     //перезарядка подствольного гранатомета
-    if (iAmmoElapsed && !getRocketCount() && m_bGrenadeMode)
+    if (iAmmoElapsed && !getRocketCount() && m_bGrenadeMode && m_ammoType < m_ammoTypes.size())
     {
         shared_str fake_grenade_name = pSettings->r_string(m_ammoTypes[m_ammoType].c_str(), "fake_grenade_name");
 
@@ -482,8 +489,6 @@ void CWeaponMagazinedWGrenade::ReloadMagazine()
 void CWeaponMagazinedWGrenade::OnStateSwitch(u32 S, u32 oldState)
 {
     inherited::OnStateSwitch(S, oldState);
-
-    CInventoryOwner* owner = smart_cast<CInventoryOwner*>(this->H_Parent());
 
     switch (S)
     {
@@ -501,11 +506,6 @@ void CWeaponMagazinedWGrenade::OnStateSwitch(u32 S, u32 oldState)
         }
         break;
     }
-    case eUnMisfire:
-        if (owner)
-            m_sounds_enabled = owner->CanPlayShHdRldSounds();
-        switch2_Unmis(); 
-        break;
     }
 
     UpdateGrenadeVisibility(!!iAmmoElapsed || S == eReload);
@@ -991,7 +991,12 @@ void CWeaponMagazinedWGrenade::load(IReader& input_packet)
         sz = (u32)iMagazineSize2;
     }
     if (m_ammoTypes2.empty())
+    {
+        m_ammoType2 = 0;
+        iAmmoElapsed2 = 0;
+        m_magazine2.clear();
         return;
+    }
 
     // In the grenade mode SwitchMode above swapped in the index CWeapon::load read from the save (not checked yet: an
     // ammo or grenade type of an addon that is gone may be past the list). net_Spawn sets and checks m_ammoType2 later
@@ -1196,18 +1201,7 @@ bool CWeaponMagazinedWGrenade::GetBriefInfo(II_BriefInfo& info)
         //-Alundaio
     }
 
-    if (ae != 0 && m_magazine.size() != 0)
-    {
-        LPCSTR ammo_type = m_ammoTypes[m_magazine.back().m_LocalAmmoType].c_str();
-        info.name._set(StringTable().translate(pSettings->r_string(ammo_type, "inv_name_short")));
-        info.icon._set(ammo_type);
-    }
-    else
-    {
-        LPCSTR ammo_type = m_ammoTypes[m_ammoType].c_str();
-        info.name._set(StringTable().translate(pSettings->r_string(ammo_type, "inv_name_short")));
-        info.icon._set(ammo_type);
-    }
+    UpdateBriefAmmo(info);
 
     if (!IsGrenadeLauncherAttached())
     {
@@ -1232,8 +1226,8 @@ bool CWeaponMagazinedWGrenade::GetBriefInfo(II_BriefInfo& info)
 
 int CWeaponMagazinedWGrenade::GetAmmoCount2(u8 ammo2_type) const
 {
-    VERIFY(m_pInventory);
-    R_ASSERT(ammo2_type < m_ammoTypes2.size());
+    if (!m_pInventory || ammo2_type >= m_ammoTypes2.size())
+        return 0;
 
     return GetAmmoCount_forType(m_ammoTypes2[ammo2_type]);
 }

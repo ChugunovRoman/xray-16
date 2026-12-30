@@ -3,6 +3,7 @@
 //////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "xrMaterialSystem/GameMtlLib.h"
 #include "Level.h"
 #include "Level_Bullet_Manager.h"
 #include "game_cl_base.h"
@@ -707,6 +708,8 @@ bool CBulletManager::firetrace_callback(collide::rq_result& result, LPVOID param
         if (!tris || result.element < 0 || static_cast<u32>(result.element) >= count)
             return (FALSE);
         CDB::TRI const& triangle = *(tris + result.element);
+        if (triangle.material >= GMLib.CountMaterial())
+            return FALSE;
         bullet_manager.RegisterEvent(EVENT_HIT, FALSE, &bullet, collide_position, result, triangle.material);
         return (FALSE);
     }
@@ -718,6 +721,8 @@ bool CBulletManager::firetrace_callback(collide::rq_result& result, LPVOID param
         return (FALSE);
 
     CBoneData const& bone_data = kinematics->LL_GetData(static_cast<u16>(result.element));
+    if (bone_data.game_mtl_idx >= GMLib.CountMaterial())
+        return FALSE;
     bullet_manager.RegisterEvent(EVENT_HIT, TRUE, &bullet, collide_position, result, bone_data.game_mtl_idx);
     return (FALSE);
 }

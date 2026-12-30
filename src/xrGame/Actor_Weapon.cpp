@@ -348,7 +348,7 @@ void CActor::RemoveAmmoForWeapon(CInventoryItem* pIItem)
         return;
 
     CWeaponMagazined* pWM = smart_cast<CWeaponMagazined*>(pIItem);
-    if (!pWM || !pWM->AutoSpawnAmmo())
+    if (!pWM || !pWM->AutoSpawnAmmo() || pWM->m_ammoTypes.empty())
         return;
 
     CWeaponAmmo* pAmmo = smart_cast<CWeaponAmmo*>(inventory().GetAny(pWM->m_ammoTypes[0].c_str()));

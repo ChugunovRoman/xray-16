@@ -36,6 +36,7 @@ public:
     Fmatrix const& get_matrix() const;
     Fvector const& get_vector(door_state state) const;
     bool is_locked(door_state state) const;
+    bool locked_leaf(Fmatrix& matrix, Fvector& span) const;
     bool is_blocked(door_state state) const;
 
 private:

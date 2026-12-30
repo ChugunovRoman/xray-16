@@ -44,6 +44,7 @@ private:
 
 private:
     u32 m_last_enemy_change;
+    u32 m_last_far_recheck{u32(-1)};
 
 private:
     IC bool enemy_inertia(const CEntityAlive* previous_enemy) const;

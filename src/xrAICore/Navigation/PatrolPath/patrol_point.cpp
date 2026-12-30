@@ -46,6 +46,7 @@ CPatrolPoint::CPatrolPoint(const CPatrolPath* path, const Fvector& position, u32
 CPatrolPoint::CPatrolPoint(const CPatrolPoint& other)
     : ISerializable(other), m_name(other.m_name), m_position(other.m_position), m_flags(other.m_flags),
       m_level_vertex_id(other.m_level_vertex_id), m_game_vertex_id(other.m_game_vertex_id),
+      m_resolved_game_vertex_id(other.m_resolved_game_vertex_id),
       m_remapped_level_vertex_id(other.m_remapped_level_vertex_id.load(std::memory_order_relaxed)),
       m_remap_level_id(other.m_remap_level_id.load(std::memory_order_relaxed))
 #ifdef DEBUG
@@ -64,6 +65,7 @@ CPatrolPoint& CPatrolPoint::operator=(const CPatrolPoint& other)
     m_flags = other.m_flags;
     m_level_vertex_id = other.m_level_vertex_id;
     m_game_vertex_id = other.m_game_vertex_id;
+    m_resolved_game_vertex_id = other.m_resolved_game_vertex_id;
     m_remapped_level_vertex_id.store(
         other.m_remapped_level_vertex_id.load(std::memory_order_relaxed), std::memory_order_relaxed);
     m_remap_level_id.store(other.m_remap_level_id.load(std::memory_order_relaxed), std::memory_order_release);
@@ -128,6 +130,7 @@ CPatrolPoint::CPatrolPoint(const CLevelGraph* level_graph, const CGameLevelCross
 CPatrolPoint& CPatrolPoint::load_raw(
     const CLevelGraph* level_graph, const CGameLevelCrossTable* cross, const CGameGraph* game_graph, IReader& stream)
 {
+    m_resolved_game_vertex_id = GameGraph::_GRAPH_ID(-1);
     stream.r_fvector3(m_position);
     m_flags = stream.r_u32();
     stream.r_stringZ(m_name);
@@ -153,6 +156,7 @@ void CPatrolPoint::load(IReader& stream)
     load_data(m_flags, stream);
     load_data(m_level_vertex_id, stream);
     load_data(m_game_vertex_id, stream);
+    m_resolved_game_vertex_id = GameGraph::_GRAPH_ID(-1);
 
     // all.spawn data is the main source of stale vertex ids, drop any previously cached remap
     reset_remap_cache();
@@ -177,7 +181,8 @@ u32 CPatrolPoint::level_vertex_id() const
 
     // fast path: the stored id is valid for the loaded level.ai and covers the point position
     // (covers 99.9% of calls; a stale id that merely fits the range but points elsewhere is rejected too)
-    if (levelGraph.valid_vertex_id(m_level_vertex_id) && levelGraph.inside(m_level_vertex_id, m_position))
+    if (levelGraph.valid_vertex_id(m_level_vertex_id) && levelGraph.inside(m_level_vertex_id, m_position) &&
+        _abs(levelGraph.vertex_plane_y(m_level_vertex_id, m_position.x, m_position.z) - m_position.y) <= 1.f)
         return m_level_vertex_id;
 
     // A point of another level keeps an id which is correct for ITS level.ai, and the offline
@@ -186,8 +191,8 @@ u32 CPatrolPoint::level_vertex_id() const
     // them against the loaded level graph would always fail and return u32(-1), and then
     // CALifeMonsterDetailPathManager::completed() would never match m_tNodeID again.
     const CGameGraph& gameGraph = GEnv.AISpace->game_graph();
-    if (gameGraph.valid_vertex_id(m_game_vertex_id) &&
-        gameGraph.vertex(m_game_vertex_id)->level_id() != levelGraph.level_id())
+    const auto gid = game_vertex_id();
+    if (gameGraph.valid_vertex_id(gid) && gameGraph.vertex(gid)->level_id() != levelGraph.level_id())
         return m_level_vertex_id;
 
     const GameGraph::_LEVEL_ID levelId = levelGraph.level_id();
@@ -231,28 +236,35 @@ u32 CPatrolPoint::level_vertex_id() const
     return newVertexId;
 }
 
+// Only called for a point known to belong to the loaded level (its own id or a verified sibling).
+u32 CPatrolPoint::resolve_on_level(const CLevelGraph& level, const CGameGraph& game)
+{
+    m_resolved_game_vertex_id = GameGraph::_GRAPH_ID(-1);
+    reset_remap_cache();
+    if (!level.valid_vertex_position(m_position) ||
+        (game.valid_vertex_id(m_game_vertex_id) && game.vertex(m_game_vertex_id)->level_id() != level.level_id()))
+        return u32(-1);
+
+    const u32 id = level_vertex_id();
+    const auto& cross = game.cross_table();
+    if (!level.valid_vertex_id(id) || id >= cross.header().level_vertex_count() ||
+        !level.inside(id, m_position) ||
+        !(_abs(level.vertex_plane_y(id, m_position.x, m_position.z) - m_position.y) <= 1.f))
+        return u32(-1);
+
+    const auto gid = cross.vertex(id).game_vertex_id();
+    if (!game.valid_vertex_id(gid) || game.vertex(gid)->level_id() != level.level_id())
+        return u32(-1);
+
+    if (id != m_level_vertex_id || !game.valid_vertex_id(m_game_vertex_id))
+        m_resolved_game_vertex_id = gid;
+    return id;
+}
+
 const GameGraph::_GRAPH_ID& CPatrolPoint::game_vertex_id() const
 {
-    const CGameGraph& gameGraph = GEnv.AISpace->game_graph();
-    const CLevelGraph& levelGraph = GEnv.AISpace->level_graph();
-    // CGameGraph::vertex() does not bounds-check on its own; a stale all.spawn may store
-    // an id beyond the current game graph, which would read garbage memory on dereference
-    if (!gameGraph.valid_vertex_id(m_game_vertex_id))
-    {
-        const u32 lvid = level_vertex_id();
-        if (levelGraph.valid_vertex_id(lvid))
-            return game_vertex_id(&levelGraph, &gameGraph.cross_table(), &gameGraph);
-        if (m_level_vertex_id != u32(-1))
-        {
-            static std::atomic<u32> s_invalidGameVertexIdLogs{0};
-            if (s_invalidGameVertexIdLogs.fetch_add(1) < 16)
-                Msg("! [GW] patrol point[%s] position[%f][%f][%f] has invalid game_vertex_id[%u] for the loaded game graph",
-                    m_name.c_str(), VPUSH(m_position), u32(u16(m_game_vertex_id)));
-        }
-        return m_game_vertex_id;
-    }
-    const CGameGraph::CGameVertex* vertex = gameGraph.vertex(m_game_vertex_id);
-    if (vertex->level_id() == levelGraph.level_id())
-        return game_vertex_id(&levelGraph, &gameGraph.cross_table(), &gameGraph);
-    return m_game_vertex_id;
+    // Do not call the raw overload: its DEBUG check is against the original, possibly stale LV.
+    static constexpr GameGraph::_GRAPH_ID invalid = GameGraph::_GRAPH_ID(-1);
+    const auto& gid = m_resolved_game_vertex_id != invalid ? m_resolved_game_vertex_id : m_game_vertex_id;
+    return GEnv.AISpace->game_graph().valid_vertex_id(gid) ? gid : invalid;
 }

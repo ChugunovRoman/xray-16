@@ -1174,6 +1174,16 @@ Shader* CResourceManager::Create(LPCSTR s_shader, LPCSTR s_textures, LPCSTR s_co
             }
             else
             {
+                // Resolve the optional world-glow resource under the same creation lock
+                // as both shader registries. An opaque stub would draw a black square.
+                if (s_shader && xr_strcmp(s_shader, "effects\\gw_glow") == 0)
+                {
+                    constexpr pcstr flare = "effects\\flare";
+                    if (_lua_HasShader(flare))
+                        return _lua_Create(flare, s_textures);
+                    if (auto* fallback = _cpp_Create(flare, s_textures, s_constants, s_matrices))
+                        return fallback;
+                }
                 if (_lua_HasShader("stub_default"))
                     return _lua_Create("stub_default", s_textures);
                 else

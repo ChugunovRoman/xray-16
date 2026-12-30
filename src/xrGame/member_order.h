@@ -54,6 +54,7 @@ public:
     };
 
     CAI_Stalker* m_object;
+    u32 m_visual_scan_cursor{0};
 
 protected:
     mutable const CCoverPoint* m_cover;
