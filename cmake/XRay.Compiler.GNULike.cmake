@@ -143,6 +143,28 @@ endif()
 if (NOT WIN32)
     find_package(SDL2 2.0.18 REQUIRED)
     find_package(OpenAL REQUIRED)
+    if(APPLE)
+        include(CheckCXXSourceCompiles)
+        include(CMakePushCheckState)
+        cmake_push_check_state(RESET)
+        set(CMAKE_REQUIRED_LIBRARIES OpenAL::OpenAL)
+        check_cxx_source_compiles([=[
+            #include <al.h>
+            #include <alc.h>
+            #include <alext.h>
+            void ALC_APIENTRY output_event() ALC_API_NOEXCEPT17 {}
+            int main() {
+                LPALCREOPENDEVICESOFT reopen{};
+                LPALCEVENTCONTROLSOFT control{};
+                LPALCEVENTCALLBACKSOFT callback{};
+                return reopen || control || callback || !ALC_EVENT_TYPE_DEFAULT_DEVICE_CHANGED_SOFT;
+            }
+        ]=] XR_HAS_OPENAL_OUTPUT_EVENTS)
+        cmake_pop_check_state()
+        if(XR_HAS_OPENAL_OUTPUT_EVENTS)
+            add_compile_definitions(XR_OPENAL_OUTPUT_FOLLOWER)
+        endif()
+    endif()
     find_package(JPEG)
     find_package(Ogg REQUIRED)
     find_package(Vorbis REQUIRED)

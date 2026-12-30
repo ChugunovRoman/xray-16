@@ -49,6 +49,7 @@
 #endif
 
 class ALDeviceList;
+class OpenALOutputFollower;
 
 class CSoundRender_CoreA : public CSoundRender_Core
 {
@@ -57,6 +58,10 @@ class CSoundRender_CoreA : public CSoundRender_Core
     ALCdevice* pDevice;
     ALCcontext* pContext;
     ALDeviceList* pDeviceList;
+#if defined(XR_OPENAL_OUTPUT_FOLLOWER)
+    OpenALOutputFollower* m_follower{};
+    void open_output();
+#endif
 
 protected:
     void update_listener(const Fvector& P, const Fvector& D, const Fvector& N, const Fvector& R, float dt) override;
@@ -68,6 +73,9 @@ public:
     void _initialize() override;
     void _clear() override;
     void _restart() override;
+#if defined(XR_OPENAL_OUTPUT_FOLLOWER)
+    void select_output(pcstr pinned_device) override;
+#endif
 
     void set_master_volume(float f) override;
 

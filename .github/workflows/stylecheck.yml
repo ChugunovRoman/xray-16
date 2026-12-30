@@ -68,7 +68,8 @@ jobs:
           fi
 
   clang-format:
-    runs-on: ubuntu-latest
+    # LLVM 20 packages are unavailable for Resolute.
+    runs-on: ubuntu-24.04
 
     env:
       LLVM_VERSION: 20

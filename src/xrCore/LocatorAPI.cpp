@@ -3310,6 +3310,8 @@ void CLocatorAPI::file_rename(pcstr src, pcstr dest, bool overwrite)
     if (S != m_files.end())
     {
         files_it D = file_find_it_lazy(dest);
+        if (S == D)
+            return;
         // A file of a writable layer (the player's file of a location pack) as the source, or a name a writable layer
         // serves as the target: a copy (w_open puts it where a write of that name goes) and the delete of the source
         const bool src_writable = S->layer && m_layers[S->layer - 1]->writable;
@@ -3330,17 +3332,32 @@ void CLocatorAPI::file_rename(pcstr src, pcstr dest, bool overwrite)
             Msg("! FS: [%s] -> [%s]: a file of a layer, not renamed", src, dest); // 10-location-packs.md
             return;
         }
-        if (D != m_files.end())
-        {
-            if (!overwrite)
-                return;
+        if (D != m_files.end() && !overwrite)
+            return;
+
+        VerifyPath(dest);
+        pstr conv_dest = xr_strdup(dest);
+        convert_path_separators(conv_dest);
 #if defined(XR_PLATFORM_WINDOWS)
-            _wunlink(XRay::Utf8::ToWide(D->name).c_str());
+        const bool renamed = ::MoveFileExW(XRay::Utf8::ToWide(src).c_str(), XRay::Utf8::ToWide(conv_dest).c_str(),
+            overwrite ? MOVEFILE_REPLACE_EXISTING : 0) != FALSE;
 #elif defined(XR_PLATFORM_POSIX)
-            xr_unlink(D->name);
+        pstr conv_src = xr_strdup(src);
+        convert_path_separators(conv_src);
+        const bool renamed = rename(conv_src, conv_dest) == 0;
+        xr_free(conv_src);
 #else
 #   error Select or add implementation for your platform
 #endif
+        xr_free(conv_dest);
+        if (!renamed)
+        {
+            Msg("! FS: failed to rename [%s] to [%s]", src, dest);
+            return;
+        }
+
+        if (D != m_files.end())
+        {
             auto str = pstr(D->name);
             xr_free(str);
             m_files.erase(D);
@@ -3354,19 +3371,6 @@ void CLocatorAPI::file_rename(pcstr src, pcstr dest, bool overwrite)
         // insert updated item
         new_desc.name = xr_fs_strlwr(xr_strdup(dest));
         m_files.insert(new_desc);
-
-        // physically rename file
-        VerifyPath(dest);
-        pstr conv_dest = xr_strdup(dest);
-        convert_path_separators(conv_dest);
-#if defined(XR_PLATFORM_WINDOWS)
-        _wrename(XRay::Utf8::ToWide(src).c_str(), XRay::Utf8::ToWide(conv_dest).c_str());
-#elif defined(XR_PLATFORM_POSIX)
-        rename(src, conv_dest);
-#else
-#   error Select or add implementation for your platform
-#endif
-        xr_free(conv_dest);
     }
 }
 

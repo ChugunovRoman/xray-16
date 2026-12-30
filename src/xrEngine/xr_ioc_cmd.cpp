@@ -693,10 +693,16 @@ public:
     virtual ~CCC_soundDevice() {}
     virtual void Execute(pcstr args)
     {
+#if defined(XR_OPENAL_OUTPUT_FOLLOWER)
+        // before the check of tokens: user.ltx runs while the list of the devices is still being made
+        if (!Engine.Sound.SelectDevice(args))
+            InvalidSyntax();
+#else
         GetToken();
         if (!tokens)
             return;
         inherited::Execute(args);
+#endif
     }
 
     void GetStatus(TStatus& S) override
@@ -715,10 +721,15 @@ public:
 
     virtual void Save(IWriter* F)
     {
+#if defined(XR_OPENAL_OUTPUT_FOLLOWER)
+        cpcstr pinned = Engine.Sound.GetPinnedDevice();
+        F->w_printf("%s %s%s\r\n", cName, pinned[0] ? SND_DEVICE_PINNED : "", pinned[0] ? pinned : SND_DEVICE_SYSTEM);
+#else
         GetToken();
         if (!tokens)
             return;
         inherited::Save(F);
+#endif
     }
 };
 

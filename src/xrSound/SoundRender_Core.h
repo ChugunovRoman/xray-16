@@ -128,6 +128,9 @@ public:
     virtual void _initialize_devices_list() = 0;
     virtual void _initialize() = 0;
     virtual void _clear() = 0;
+#if defined(XR_OPENAL_OUTPUT_FOLLOWER)
+    virtual void select_output(pcstr pinned_device) = 0; // "" = the system output device
+#endif
 
     ISoundScene* create_scene() override;
     void destroy_scene(ISoundScene*&) override;

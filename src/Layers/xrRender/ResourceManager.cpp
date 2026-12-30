@@ -56,6 +56,8 @@ struct TextureWarmReader
     u32 loaded{}; // the textures created already: passed from the start
     std::atomic_bool stop{};
     std::atomic_bool finished{};
+    std::atomic<size_t> next_read{0}; // the next of to_read, shared by the reader threads
+    std::atomic<u32> running{1}; // reader threads not through yet (set before they start)
     std::atomic<u32> files{0};
     std::atomic<u64> waited_us{0};
 
@@ -125,8 +127,11 @@ void texture_warm_thread(TextureWarmReader* R)
 {
     const size_t n = R->textures->size();
     const size_t m = R->to_read.size();
-    for (size_t k = 0; k < m && !R->stop.load(std::memory_order_relaxed); ++k)
+    while (!R->stop.load(std::memory_order_relaxed))
     {
+        const size_t k = R->next_read.fetch_add(1, std::memory_order_relaxed);
+        if (k >= m)
+            break;
         // The lead in textures to read: the loads take the created ones without waiting (the counter of the tasks
         // runs past the end by up to a task each)
         const auto taken_to_read = [R, n] {
@@ -140,7 +145,8 @@ void texture_warm_thread(TextureWarmReader* R)
             R->files.fetch_add(1, std::memory_order_relaxed);
         R->passed[i].store(1, std::memory_order_release);
     }
-    R->finished.store(true, std::memory_order_release);
+    if (R->running.fetch_sub(1, std::memory_order_acq_rel) == 1)
+        R->finished.store(true, std::memory_order_release);
 }
 
 // 50r-slow-disk-async-textures.md (plans/optimization_mt): the async loading of textures on a slow disk (an HDD, USB or
@@ -1286,10 +1292,15 @@ void CResourceManager::DeferredUpload()
             reader->files.load(), static_cast<u32>(reader->waited_us.load() / 1000), reader->loaded);
     }
 #elif defined(USE_OGL) // XXX: OGL: Set additional contexts for all worker threads?
-    if (ModelPoolDiskSlow() && !m_textures.empty())
+#if defined(XR_PLATFORM_APPLE)
+    const u32 readers = ModelPoolDiskSlow() ? 1 : 6; // several on an SSD: only main creates the textures here
+#else
+    const u32 readers = ModelPoolDiskSlow() ? 1 : 0;
+#endif
+    if (readers && !m_textures.empty())
     {
-        // 50a-stage1-prefetch.md: a slow disk - the reader goes ahead of the loads on main, the conversion and the
-        // upload of a texture overlap the reading of the next ones
+        // 50a-stage1-prefetch.md: the readers go ahead of the loads on main, the conversion and the upload of a texture
+        // overlap the reading of the next ones
         xr_vector<CTexture*> textures;
         {
             ScopeLock scope(&m_textures_lock);
@@ -1300,7 +1311,11 @@ void CResourceManager::DeferredUpload()
         std::atomic<size_t> next{0};
         TextureWarmReader reader;
         reader.prepare(textures, next);
-        std::thread reader_thread = Threading::RunThread("Texture warm", &texture_warm_thread, &reader);
+        reader.running.store(readers, std::memory_order_relaxed);
+        xr_vector<std::thread> reader_threads;
+        reader_threads.reserve(readers);
+        for (u32 r = 0; r < readers; ++r)
+            reader_threads.emplace_back(Threading::RunThread("Texture warm", &texture_warm_thread, &reader));
         for (size_t i = 0; i < textures.size(); ++i)
         {
             next.store(i + 1, std::memory_order_relaxed);
@@ -1309,10 +1324,11 @@ void CResourceManager::DeferredUpload()
             LoadingScreenPump();
         }
         reader.stop.store(true, std::memory_order_relaxed);
-        reader_thread.join();
-        Msg("* [textures] slow disk: one reader in name order read %u files, the loads waited for it %u ms, %u already "
+        for (std::thread& reader_thread : reader_threads)
+            reader_thread.join();
+        Msg("* [textures] %u reader(s) in name order read %u files, the loads waited for it %u ms, %u already "
             "loaded skipped",
-            reader.files.load(), static_cast<u32>(reader.waited_us.load() / 1000), reader.loaded);
+            readers, reader.files.load(), static_cast<u32>(reader.waited_us.load() / 1000), reader.loaded);
         return;
     }
     for (auto& texture : m_textures)

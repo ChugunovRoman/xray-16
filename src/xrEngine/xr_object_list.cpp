@@ -338,10 +338,9 @@ struct UclTileTask
     u32* scope_frames; // verify: UclWorkerScope::frame of the slot set of a position
     u16* scope_ids; // verify: UclWorkerScope::id of the slot set of a position (the object of the drain check)
     u32 n;
-    u32 tile;
     u32 chunk;
 
-    void operator()() const
+    void operator()(u32 tile) const
     {
         ZoneScopedN("ol_UclTile");
         const u32 first = tile * chunk;
@@ -1365,8 +1364,8 @@ void CObjectList::dispatch_singleupdate_workload(IGameObject** b, IGameObject** 
         Task& root = TaskManager::CreateTask([]() noexcept {});
         for (u32 tile = 0; tile < phase_tiles; ++tile)
         {
-            task.tile = tile;
-            TaskManager::PushTask(TaskManager::CreateTask(root, task));
+            // WaitOwnQueue below keeps the shared task data alive until every tile finishes.
+            TaskManager::PushTask(TaskManager::CreateTask(root, [&task, tile]() { task(tile); }));
         }
         TaskManager::PushTask(root);
         TaskScheduler->WaitOwnQueue(root);

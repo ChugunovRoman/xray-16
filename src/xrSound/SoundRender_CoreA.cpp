@@ -4,6 +4,7 @@
 #include "SoundRender_CoreA.h"
 #include "SoundRender_TargetA.h"
 #include "OpenALDeviceList.h"
+#include "OpenALOutputFollower.h"
 #include "SoundRender_EffectsA_EAX.h"
 
 CSoundRender_CoreA::CSoundRender_CoreA(CSoundManager& p)
@@ -29,6 +30,45 @@ void CSoundRender_CoreA::_initialize_devices_list()
     bPresent = true;
 }
 
+#if defined(XR_OPENAL_OUTPUT_FOLLOWER)
+void CSoundRender_CoreA::open_output()
+{
+    m_follower = xr_new<OpenALOutputFollower>(); // before the device: no change of the output is missed
+
+    cpcstr pinned = Parent.GetPinnedDevice();
+    snd_device_id = u32(-1);
+    if (pinned[0])
+    {
+        auto& tokens = Parent.GetDevicesList(); // the last one is the end of the list
+        const auto it = std::find_if(tokens.begin(), tokens.end(),
+            [pinned](const xr_token& token) { return token.name && xr_strcmp(token.name, pinned) == 0; });
+        if (it != tokens.end())
+            snd_device_id = it->id;
+        else
+        {
+            // Not connected now. It stays the player's choice: in the options, in user.ltx, and when it is back
+            snd_device_id = u32(tokens.size());
+            tokens.emplace(tokens.end() - 1, xr_strdup(pinned), int(snd_device_id));
+        }
+        m_follower->SetPinned(pinned);
+
+        if (OpenALOutputFollower::IsConnected(pinned))
+            pDevice = alcOpenDevice(pinned);
+    }
+    if (!pDevice)
+        pDevice = alcOpenDevice(nullptr);
+    if (pDevice)
+        Msg("SOUND: Selected device is %s%s", alcGetString(pDevice, ALC_ALL_DEVICES_SPECIFIER),
+            pinned[0] ? "" : " (system default)");
+}
+
+void CSoundRender_CoreA::select_output(pcstr pinned_device)
+{
+    if (m_follower)
+        m_follower->SetPinned(pinned_device);
+}
+#endif
+
 void CSoundRender_CoreA::_initialize()
 {
     ZoneScoped;
@@ -40,12 +80,16 @@ void CSoundRender_CoreA::_initialize()
         return;
     }
 
+#if defined(XR_OPENAL_OUTPUT_FOLLOWER)
+    open_output();
+#else
     pDeviceList->SelectBestDevice();
     R_ASSERT(snd_device_id >= 0 && snd_device_id < pDeviceList->GetNumDevices());
     const ALDeviceDesc& deviceDesc = pDeviceList->GetDeviceDesc(snd_device_id);
 
     // OpenAL device
     pDevice = alcOpenDevice(deviceDesc.name);
+#endif
     if (!pDevice)
     {
         Log("! SOUND: OpenAL: Failed to create device.");
@@ -100,6 +144,10 @@ void CSoundRender_CoreA::_initialize()
 #endif
     inherited::_initialize();
 
+#if defined(XR_OPENAL_OUTPUT_FOLLOWER)
+    m_follower->Start(pDevice);
+#endif
+
     // Pre-create targets
     CSoundRender_Target* T = nullptr;
     for (u32 tit = 0; tit < u32(psSoundTargets); tit++)
@@ -127,6 +175,9 @@ void CSoundRender_CoreA::set_master_volume(float f)
 
 void CSoundRender_CoreA::_clear()
 {
+#if defined(XR_OPENAL_OUTPUT_FOLLOWER)
+    xr_delete(m_follower); // its thread uses pDevice
+#endif
     inherited::_clear();
     xr_delete(m_effects);
     // remove targets

@@ -26,6 +26,23 @@ FetchContent_Declare(gw_webp
     URL_HASH SHA256=93a852c2b3efafee3723efd4636de855b46f9fe1efddd607e1f42f60fc8f2136
 )
 FetchContent_MakeAvailable(gw_webp)
+# Older NetBSD toolchains support AVX2 but lack the low-lane extraction intrinsic used by libwebp 1.6.
+if(CMAKE_SYSTEM_NAME STREQUAL "NetBSD" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(amd64|x86_64|i.86)$")
+    include(CheckCSourceCompiles)
+    include(CMakePushCheckState)
+    cmake_push_check_state(RESET)
+    set(CMAKE_REQUIRED_FLAGS "-mavx2 -Werror=implicit-function-declaration")
+    check_c_source_compiles([=[
+        #include <immintrin.h>
+        int main(void) { return _mm256_cvtsi256_si32(_mm256_setzero_si256()); }
+    ]=] GW_WEBP_HAS_CVTSI256)
+    cmake_pop_check_state()
+    if(NOT GW_WEBP_HAS_CVTSI256)
+        set_property(SOURCE "${gw_webp_SOURCE_DIR}/src/dsp/lossless_avx2.c"
+            DIRECTORY "${gw_webp_SOURCE_DIR}" APPEND PROPERTY COMPILE_OPTIONS
+            "-D_mm256_cvtsi256_si32(v)=_mm_cvtsi128_si32(_mm256_castsi256_si128(v))")
+    endif()
+endif()
 target_include_directories(webpdecoder INTERFACE "$<BUILD_INTERFACE:${gw_webp_SOURCE_DIR}/src>")
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set_target_properties(webpdecoder PROPERTIES

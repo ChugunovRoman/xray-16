@@ -34,6 +34,42 @@ void CSoundManager::Create()
     }
 }
 
+#if defined(XR_OPENAL_OUTPUT_FOLLOWER)
+bool CSoundManager::SelectDevice(pcstr name)
+{
+    const size_t prefix = xr_strlen(SND_DEVICE_PINNED);
+    const bool saved_choice = strncmp(name, SND_DEVICE_PINNED, prefix) == 0;
+    if (saved_choice)
+        name += prefix;
+    if (xr_strlen(name) >= sizeof(pinnedDevice))
+        return false;
+
+    if (!SoundRender || !SoundRender->bReady)
+    {
+        // user.ltx: the list of the devices is still being made on another thread. Create() looks the name up
+        xr_strcpy(pinnedDevice, saved_choice ? name : "");
+        return true;
+    }
+
+    xr_token selected{nullptr, -1};
+    if (xr_stricmp(name, SND_DEVICE_SYSTEM) != 0)
+    {
+        const auto it = std::find_if(soundDevices.begin(), soundDevices.end(),
+            [name](const xr_token& token) { return token.name && xr_stricmp(token.name, name) == 0; });
+        if (it == soundDevices.end())
+            return false;
+        selected = *it;
+    }
+    if (snd_device_id == u32(selected.id))
+        return true; // the options save it on every "Accept"
+
+    snd_device_id = u32(selected.id);
+    xr_strcpy(pinnedDevice, selected.name ? selected.name : "");
+    SoundRender->select_output(pinnedDevice);
+    return true;
+}
+#endif
+
 void CSoundManager::Destroy()
 {
     ZoneScoped;
