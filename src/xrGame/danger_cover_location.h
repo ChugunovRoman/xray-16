@@ -10,12 +10,12 @@
 
 #include "danger_location.h"
 
-class CCoverPoint;
+#include "cover_point.h"
 
 class CDangerCoverLocation : public CDangerLocation
 {
 private:
-    const CCoverPoint* m_cover;
+    Fvector m_position;
 
 public:
     IC CDangerCoverLocation(const CCoverPoint* cover, u32 level_time, u32 interval, float radius,

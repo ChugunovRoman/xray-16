@@ -3303,7 +3303,7 @@ void CAI_Stalker::can_kill_entity(
     m_pick_distance = _max(m_pick_distance, params.m_pick_distance);
 }
 
-#ifdef XR_PERF_METRICS
+#if XR_PERF_METRICS
 namespace
 {
 constexpr size_t AimChunk = 32;
@@ -3447,13 +3447,11 @@ void CAI_Stalker::can_kill_entity_from(const Fvector& position, Fvector directio
     if (WeaponRayGeometry::Enabled() && xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler)
         WeaponRayGeometry::Get().start_recording(ID());
     const PreparedSkeletonRay::PickScope skeletonPick(ctx.candidates.size());
-#if XR_PERF_METRICS
     std::optional<SideExactPick> exactPick;
     if (SideExactPick::enabled() && !SideExactPick::current() && TaskScheduler && TaskScheduler->GetPoolWorkersCount() &&
         !WeaponRayGeometry::Enabled() && !PreparedSkeletonRay::Enabled() &&
         xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler)
         exactPick.emplace(position, direction, distance, ctx.candidates.size());
-#endif
     static const bool split = strstr(Core.Params, "-oh_split") != nullptr;
     static const bool shadow = strstr(Core.Params, "-oh_shadow") != nullptr ||
         strstr(Core.Params, "-oh_split_shadow") != nullptr;
@@ -3496,7 +3494,7 @@ void CAI_Stalker::can_kill_entity_from(const Fvector& position, Fvector directio
 
     const Fvector* predicted = nullptr;
     bool compareAim = false;
-#ifdef XR_PERF_METRICS
+#if XR_PERF_METRICS
     auto& seq = aim_sequence();
     if (seq.active && xray::perf::TlFfCaller() == xray::perf::ff_caller::ObjectHandler)
     {
@@ -3524,7 +3522,7 @@ void CAI_Stalker::can_kill_entity_from(const Fvector& position, Fvector directio
         else
         {
             direction.setHP(y, p);
-#ifdef XR_PERF_METRICS
+#if XR_PERF_METRICS
             if (predicted && memcmp(&direction, &predicted[index], sizeof(Fvector)))
                 ++seq.errors;
 #endif
@@ -4738,6 +4736,7 @@ void CAI_Stalker::update_can_kill_info()
     PERF_INC(npc_oh_pick_full);
     m_can_kill_member = false;
     m_can_kill_enemy = false;
+    m_pick_distance = 0.f;
 
     // 22-game-thread.md, step 1b: npc/ff/pick - the time of the cast picks
     PERF_SCOPE(npc_ff_pick);
@@ -4784,7 +4783,8 @@ void CAI_Stalker::update_can_kill_info()
             break;
         }
     }
-    if (!m_can_kill_member)
+    const bool blocked_at_muzzle = m_can_kill_member;
+    if (!blocked_at_muzzle)
         can_kill_entity_from(position, direction, distance);
 #if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
     fire_pipeline::apply.finish();
@@ -4801,6 +4801,16 @@ void CAI_Stalker::update_can_kill_info()
             int(stalker_ff.shadow), ohStats.remote, ohStats.used, ohStats.rejected, ohStats.errors, ohStats.waitUs,
             int(stalker_ff.batch.split), ohStats.remoteRays, ohStats.localRays, ohStats.published, ohStats.contested);
         ohStats = {};
+    }
+
+    // A close ally blocked the shot before the ray. Share the conservative
+    // answer within this frame only, never cache it as a measured range.
+    if (blocked_at_muzzle)
+    {
+        m_pick_time = 0;
+        m_ff_cache_item = u16(-1);
+        m_ff_cache_reused = 0;
+        return;
     }
 
     // G2a: the aim this pick was cast for

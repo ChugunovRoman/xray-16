@@ -13,10 +13,6 @@ constexpr float ladder_rise = 1.f;
 constexpr float ladder_hold_error = .1f;
 // A cell found by height this far under the walker's own plane may be the storey below: look for a nearer one above.
 constexpr float storey_gap = .5f;
-// A walker that collisions hold this close in xz to the next point of his path, for this long (s), under or over it:
-// CMovementManager::held_at_travel_point().
-constexpr float held_point_distance = .05f;
-constexpr float held_point_time = .25f;
 
 inline float correction(float delta, float time_delta)
 {

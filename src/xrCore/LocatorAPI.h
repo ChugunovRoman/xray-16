@@ -341,6 +341,8 @@ public:
     // (10-location-packs.md, P6) lies in the folder of its pack, not in the layer of the active one
     IWriter* w_open_literal(pcstr N);
     void w_close(IWriter*& S);
+    // Commit a complete non-empty buffer and publish only the final name.
+    [[nodiscard]] bool write_atomic(pcstr path, const void* data, size_t size);
     // For registered files only
     const file* GetFileDesc(pcstr path);
 

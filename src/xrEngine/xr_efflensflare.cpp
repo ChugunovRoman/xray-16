@@ -332,10 +332,11 @@ IC bool material_callback(collide::rq_result& result, LPVOID params)
     {
         vis = 0.f;
         IKinematics* K = PKinematics(result.O->GetRenderData().visual);
-        if (K && result.element > 0 && static_cast<u32>(result.element) < K->LL_BoneCount())
+        if (K && result.element >= 0 && static_cast<u32>(result.element) < K->LL_BoneCount())
         {
             const auto& bone_data = K->LL_GetData(static_cast<u16>(result.element));
-            vis = GMLib.GetMaterialByIdx(bone_data.game_mtl_idx)->fVisTransparencyFactor;
+            if (bone_data.game_mtl_idx < GMLib.CountMaterial())
+                vis = GMLib.GetMaterialByIdx(bone_data.game_mtl_idx)->fVisTransparencyFactor;
         }
     }
     else
@@ -346,8 +347,11 @@ IC bool material_callback(collide::rq_result& result, LPVOID params)
         if (tris && result.element >= 0 && static_cast<u32>(result.element) < count)
         {
             const CDB::TRI* T = tris + result.element;
-            vis = GMLib.GetMaterialByIdx(T->material)->fVisTransparencyFactor;
-            if (fis_zero(vis))
+            vis = T->material < GMLib.CountMaterial() ?
+                GMLib.GetMaterialByIdx(T->material)->fVisTransparencyFactor : 0.f;
+            const auto vertices = model->get_verts_count();
+            if (fis_zero(vis) && g_pGameLevel->ObjectSpace.GetStaticVerts() &&
+                T->verts[0] < vertices && T->verts[1] < vertices && T->verts[2] < vertices)
             {
                 Fvector* V = g_pGameLevel->ObjectSpace.GetStaticVerts();
                 fp->pray_cache->set(fp->P, fp->D, fp->f, true);

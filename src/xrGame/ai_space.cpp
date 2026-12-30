@@ -21,7 +21,7 @@
 #include "xrScriptEngine/script_engine.hpp"
 #include "object_factory.h"
 #include "alife_simulator.h"
-#include "alife_object_registry.h"
+#include "alife_spawn_registry.h"
 #include "xrServer_Objects_ALife.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "xrServer_Objects_Alife_Smartcovers.h"
@@ -29,7 +29,8 @@
 #include "xrAICore/Navigation/PatrolPath/patrol_path.h"
 #include "xrAICore/Navigation/PatrolPath/patrol_point.h"
 #include "moving_objects.h"
-#include <cstring>
+#include <string_view>
+#include <unordered_set>
 #include "doors_manager.h"
 #include "addon_host.h"
 #include "addon_event_bus.h"
@@ -264,10 +265,12 @@ void CAI_Space::load(LPCSTR level_name)
     AISpaceBase::Load(level_name);
     if (get_alife() && m_level_graph && m_game_graph)
     {
+        CTimer inputs;
+        inputs.Start();
         const GameGraph::_LEVEL_ID cur_level_id = m_level_graph->level_id();
         xr_vector<CLevelGraph::SSheerClimable> climables;
         xr_vector<u32> protected_vertices;
-        xr_vector<xr_string> smart_prefixes;
+        std::unordered_set<std::string_view> smart_prefixes;
         xr_vector<CLevelGraph::SheerGGEdge> gg_edges;
 
         auto add_obj_vertex = [&](CSE_ALifeDynamicObject* obj)
@@ -279,36 +282,35 @@ void CAI_Space::load(LPCSTR level_name)
                 protected_vertices.push_back(vid);
         };
 
-        for (const auto& pair : alife().objects().objects())
+        // The actor can trigger load before later spawn ids have entered the live registry.
+        // Static navigation must not depend on registration order or the actor's current save position.
+        for (const auto& pair : alife().spawns().spawns().vertices())
         {
-            CSE_ALifeDynamicObject* obj = pair.second;
+            auto* obj = smart_cast<CSE_ALifeDynamicObject*>(&pair.second->data()->object());
             if (!obj || !m_game_graph->valid_vertex_id(obj->m_tGraphID) ||
                 m_game_graph->vertex(obj->m_tGraphID)->level_id() != cur_level_id)
                 continue;
 
             if (auto* clb = smart_cast<CSE_ALifeObjectClimable*>(obj))
             {
-                float half_h = 5.0f;
-                Fvector center = clb->o_Position;
-                if (!clb->shapes.empty() && clb->shapes[0].type == CShapeData::cfBox)
+                Fmatrix xform;
+                xform.setXYZ(clb->o_Angle);
+                xform.c.set(clb->o_Position);
+                for (const auto& shape : clb->shapes)
                 {
-                    const Fmatrix& b = clb->shapes[0].data.box;
-                    half_h = _max(b.i.magnitude(), _max(b.j.magnitude(), b.k.magnitude()));
-                    Fmatrix xform;
-                    xform.setXYZ(clb->o_Angle);
-                    xform.c.set(clb->o_Position);
-                    xform.transform_tiny(center, b.c);
+                    if (shape.type != CShapeData::cfBox)
+                        continue;
+                    Fmatrix box;
+                    box.mul_43(xform, shape.data.box);
+                    const float half_height = _abs(box.i.y) + _abs(box.j.y) + _abs(box.k.y);
+                    if (half_height > EPS_L)
+                        climables.push_back({box.c, half_height, 0.5f});
                 }
-                climables.push_back(CLevelGraph::SSheerClimable{center, half_h, 0.5f});
             }
             else if (auto* smart = smart_cast<CSE_ALifeSmartZone*>(obj))
             {
                 if (const char* nm = smart->name_replace(); nm && nm[0])
-                {
-                    xr_string pfx(nm);
-                    pfx.push_back('_');
-                    smart_prefixes.push_back(std::move(pfx));
-                }
+                    smart_prefixes.emplace(nm);
                 add_obj_vertex(obj);
             }
             else if (smart_cast<CSE_ALifeLevelChanger*>(obj) || smart_cast<CSE_ALifeCreatureActor*>(obj) ||
@@ -318,6 +320,7 @@ void CAI_Space::load(LPCSTR level_name)
             }
         }
 
+        const bool verify_routes = strstr(Core.Params, "-nav_verify") != nullptr;
         const GameGraph::_GRAPH_ID gg_count = m_game_graph->header().vertex_count();
         for (GameGraph::_GRAPH_ID gid = 0; gid < gg_count; ++gid)
         {
@@ -328,6 +331,8 @@ void CAI_Space::load(LPCSTR level_name)
             if (!m_level_graph->valid_vertex_id(lv_u))
                 continue;
             protected_vertices.push_back(lv_u);
+            if (!verify_routes)
+                continue;
 
             CGameGraph::const_iterator e, E;
             m_game_graph->begin(gid, e, E);
@@ -345,43 +350,81 @@ void CAI_Space::load(LPCSTR level_name)
             }
         }
 
-        if (m_patrol_path_storage && !smart_prefixes.empty())
+        // A prefix selects movement targets, but cannot by itself prove which map owns a point.
+        u32 skipped = 0, recovered = 0;
+        const auto is_movement_path = [&](std::string_view name)
+        {
+            bool matched = false;
+            for (size_t split = name.find('_'); split != name.npos; split = name.find('_', split + 1))
+            {
+                if (name.substr(split + 1, 4) == "look" && (split + 5 == name.size() || name[split + 5] == '_'))
+                    return false;
+                if (!matched && split + 1 < name.size())
+                    matched = smart_prefixes.count(name.substr(0, split)) != 0;
+            }
+            return matched;
+        };
+
+        if (m_patrol_path_storage)
         {
             for (const auto& entry : patrol_paths().patrol_paths())
             {
-                const shared_str& pname = entry.first;
-                const CPatrolPath* ppath = entry.second;
-                if (!ppath || !pname.size())
+                const CPatrolPath* path = entry.second;
+                if (!path || !entry.first.size())
                     continue;
-                const char* nm = pname.c_str();
-                const size_t nlen = pname.size();
-                bool matched = false;
-                for (const xr_string& pfx : smart_prefixes)
+
+                bool local = false, foreign = false;
+                for (const auto& point : path->vertices())
                 {
-                    if (nlen > pfx.size() && nm[0] == pfx[0] && std::memcmp(nm, pfx.c_str(), pfx.size()) == 0)
-                    {
-                        matched = true;
-                        break;
-                    }
+                    if (!point.second)
+                        continue;
+                    const auto gid = point.second->data().stored_game_vertex_id();
+                    if (!m_game_graph->valid_vertex_id(gid))
+                        continue;
+                    if (m_game_graph->vertex(gid)->level_id() == cur_level_id)
+                        local = true;
+                    else
+                        foreign = true;
                 }
-                if (!matched)
-                    continue;
-                for (const auto& vp : ppath->vertices())
+
+                const bool protect = is_movement_path(entry.first.c_str());
+                if (!local)
                 {
-                    if (!vp.second)
+                    if (protect && !foreign)
+                        skipped += u32(path->vertices().size());
+                    continue;
+                }
+
+                for (const auto& point : path->vertices())
+                {
+                    if (!point.second)
                         continue;
-                    const CPatrolPoint& pt = vp.second->data();
-                    const GameGraph::_GRAPH_ID gid = pt.game_vertex_id();
-                    if (!m_game_graph->valid_vertex_id(gid) ||
-                        m_game_graph->vertex(gid)->level_id() != cur_level_id)
+                    CPatrolPoint& pt = point.second->data();
+                    const auto gid = pt.stored_game_vertex_id();
+                    const bool known = m_game_graph->valid_vertex_id(gid);
+                    if (known && m_game_graph->vertex(gid)->level_id() != cur_level_id)
                         continue;
-                    const u32 vid = pt.level_vertex_id();
-                    if (m_level_graph->valid_vertex_id(vid))
+                    if (!known && foreign)
+                    {
+                        ++skipped;
+                        continue;
+                    }
+                    const u32 vid = pt.resolve_on_level(*m_level_graph, *m_game_graph);
+                    if (!m_level_graph->valid_vertex_id(vid))
+                    {
+                        ++skipped;
+                        continue;
+                    }
+                    if (!known)
+                        ++recovered;
+                    if (protect)
                         protected_vertices.push_back(vid);
                 }
             }
         }
 
+        Msg("~ [nav] static inputs: %.2f ms, smarts=%u, patrols_recovered=%u, points_skipped=%u",
+            inputs.GetElapsed_sec() * 1000.f, u32(smart_prefixes.size()), recovered, skipped);
         m_level_graph->build_sheer_wall_filter(climables, protected_vertices, gg_edges, 2.0f, 5.5f, 2.5f);
     }
     m_cover_manager->compute_static_cover();

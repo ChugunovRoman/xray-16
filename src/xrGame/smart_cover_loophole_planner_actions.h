@@ -97,6 +97,8 @@ private:
 
 private:
     bool m_firing{ false };
+    bool m_next_shoot{};
+    bool m_playing_shoot{};
     u8 m_shoot_clips{ 0 };
     u8 m_shoot_burst_limit{ 2 };
 

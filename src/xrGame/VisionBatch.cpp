@@ -19,7 +19,7 @@
 
 VisionBatch g_vision_batch;
 
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
 namespace
 {
 struct RayChunk
@@ -40,7 +40,7 @@ void finish_rays(VisionBatchRay* rays, size_t count, const CDB::MODEL& model);
 
 void VisionBatch::Reset()
 {
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     for (auto& chunk : chunks)
         TaskScheduler->Wait(*chunk.task);
     std::atomic_thread_fence(std::memory_order_acquire);
@@ -86,7 +86,7 @@ void VisionBatch::EndEntry()
     e.ray_count = static_cast<u32>(m_rays.size()) - e.first_ray;
     if (e.ray_count == 0)
         m_entries.pop_back(); // NPC had no rays — remove entry
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     else
         launch_rays(e, m_rays.data());
 #endif
@@ -155,7 +155,7 @@ void execute_one_ray(VisionBatchRay& ray, const CDB::MODEL& model)
     ray.accumulated_vis = ctx.vis;
 }
 
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
 void launch_rays(const VisionBatchEntry& entry, const VisionBatchRay* rays)
 {
     static const bool enabled = strstr(Core.Params, "-nonrt_verify") || strstr(Core.Params, "-nonrt_batch") ||
@@ -247,7 +247,7 @@ void VisionBatch::ExecuteParallel()
         return;
 
     const CDB::MODEL& model = *g_pGameLevel->ObjectSpace.GetStaticModel();
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     if (!chunks.empty())
     {
         PERF_INC(vision_parallel);

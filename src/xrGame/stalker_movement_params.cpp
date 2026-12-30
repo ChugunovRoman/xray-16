@@ -112,7 +112,9 @@ void stalker_movement_params::cover_id(shared_str const& cover_id)
         return;
     }
 
-    m_cover = ai().cover_manager().smart_cover(cover_id);
+    m_cover = ai().cover_manager().find_smart_cover(cover_id);
+    if (!m_cover)
+        m_cover_id = "";
 }
 
 void stalker_movement_params::cover_loophole_id(shared_str const& loophole_id)
@@ -133,20 +135,9 @@ void stalker_movement_params::cover_loophole_id(shared_str const& loophole_id)
         return;
     }
 
-    VERIFY(m_cover);
-
-    const auto predicate = [loophole_id](const smart_cover::loophole* loophole)
-    {
-        return (loophole->id()._get() == loophole_id._get());
-    };
-
-    const auto& loopholes = m_cover->get_description()->loopholes();
-    const auto i = std::find_if(loopholes.begin(), loopholes.end(), predicate);
-
-    VERIFY2(i != loopholes.end(),
-        make_string("loophole [%s] not present in smart_cover [%s]", loophole_id.c_str(), m_cover_id.c_str()));
-
-    m_cover_loophole = *i;
+    m_cover_loophole = m_cover ? m_cover->get_description()->get_loophole(loophole_id) : nullptr;
+    if (!m_cover_loophole)
+        m_cover_loophole_id = "";
 }
 
 void stalker_movement_params::actualize_loophole() const

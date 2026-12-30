@@ -16,6 +16,7 @@
 #include "pda_space.h"
 #include "memory_space.h"
 #include "cover_point.h"
+#include <luabind/copy_policy.hpp>
 #include "script_hit.h"
 #include "script_binder_object.h"
 #include "script_ini_file.h"
@@ -88,8 +89,8 @@ luabind::class_<CScriptGameObject>& script_register_game_object2(luabind::class_
         .def("enable_memory_object", &CScriptGameObject::enable_memory_object)
         .def("active_sound_count", (int (CScriptGameObject::*)())(&CScriptGameObject::active_sound_count))
         .def("active_sound_count", (int (CScriptGameObject::*)(bool))(&CScriptGameObject::active_sound_count))
-        .def("best_cover", &CScriptGameObject::best_cover)
-        .def("safe_cover", &CScriptGameObject::safe_cover)
+        .def("best_cover", &CScriptGameObject::best_cover, luabind::policy::copy<0>())
+        .def("safe_cover", &CScriptGameObject::safe_cover, luabind::policy::copy<0>())
         .def("spawn_ini", &CScriptGameObject::spawn_ini)
         .def("memory_visible_objects", &CScriptGameObject::memory_visible_objects, return_stl_iterator())
         .def("memory_sound_objects", &CScriptGameObject::memory_sound_objects, return_stl_iterator())

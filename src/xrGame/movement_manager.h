@@ -131,10 +131,6 @@ protected:
     u8 m_try_skip_streak = 0; // successful TryPosition calls in a row (the hysteresis after a failure)
     u8 m_try_skip_k = 0; // K of this NPC as of the last decision (refills m_try_skip_left on a success)
     bool m_try_skip_after_skip = false; // the frame before the next check skipped TryPosition
-    // held_at_travel_point(): the previous update moved the NPC with collisions (TryPosition, physics); how long he has
-    // been held under or over the next point of the path
-    bool m_moved_with_collisions = false;
-    float m_held_at_point_time = 0.f;
     // Live NPCs left high in the air (plans/optimization_mt/21-physics-step.md, 2026-10-15; ground snap): the
     // diagnostics state of ground_diag() - the height above the AI floor at the previous update, how that update moved
     // the NPC (a ground_branch value, movement_manager_physic.cpp), the latch of "higher than 3 m" and the updates spent
@@ -168,6 +164,10 @@ protected:
         u32 travel_point = 0;
         bool valid = false;
     } m_surface_route;
+    // Collision-only stair recovery, tied to one waypoint on one path.
+    bool m_step_collision = false;
+    float m_step_wait = 0.f;
+    u32 m_step_path = 0, m_step_index = 0;
 
 protected:
     float m_speed;
@@ -258,7 +258,6 @@ private:
     bool ground_surface_y(const Fvector& position, float ai_y, float& surface_y);
     bool ground_snap_excluded(CPHMovementControl* movement_control) const;
     float take_surface_route_offset(CPHMovementControl* movement_control, Fvector& start);
-    bool held_at_travel_point(const Fvector& position, float step, float time_delta);
     void ground_diag(CPHMovementControl* movement_control, const Fvector& position, u8 branch);
 
 protected:

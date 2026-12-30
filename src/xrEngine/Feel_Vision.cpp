@@ -30,7 +30,7 @@ void sort_unique(Objects& objects)
     objects.erase(std::unique(objects.begin(), objects.end()), objects.end());
 }
 
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
 struct VisionWork
 {
     Objects sorted, previous, added, removed;
@@ -93,7 +93,7 @@ WorkPtr resolve_work(Vision* owner, Objects& seen, bool retain = false)
 #endif
 } // namespace
 
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
 void BeginNonRTVision()
 {
     static const bool shadow = strstr(Core.Params, "-nonrt_verify") != nullptr;
@@ -143,7 +143,7 @@ Vision::Vision(IGameObject const* owner)
     : pure_relcase(&Vision::feel_vision_relcase, &Vision::feel_vision_relcase_batch, true), m_owner(owner) {}
 Vision::~Vision()
 {
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     take_work(this);
 #endif
 }
@@ -189,10 +189,32 @@ void Vision::feel_vision_init_mesh_point(feel_visible_Item& item, bool with_last
     PERF_INC(vision_mesh_point_lazy);
 }
 
+void Vision::collect_visible(xr_vector<IGameObject*>& result, bool consume)
+{
+    std::lock_guard<std::recursive_mutex> lock(m_vision_mtx);
+    result.clear();
+    const u32 now = Device.dwTimeGlobal;
+    for (auto& item : feel_visible)
+    {
+        if (!positive(item.fuzzy))
+            continue;
+
+        // A batch completes after the memory update. Permit one delayed
+        // read for a stationary target, never extend the ray cache itself.
+        const u32 age = now - item.last_ray_ms;
+        if (age < MaxSightAgeMs || (item.unread && age < 3 * MaxSightAgeMs && item.O && m_owner &&
+            item.O->Position().similar(item.cp_LR_dst, lr_granularity) &&
+            m_owner->Position().distance_to_xz_sqr(item.cp_LR_src) < 0.25f))
+            result.push_back(item.O);
+        if (consume)
+            item.unread = false;
+    }
+}
+
 void Vision::feel_vision_clear()
 {
     std::lock_guard<std::recursive_mutex> lock(m_vision_mtx);
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     take_work(this);
 #endif
     seen.clear();
@@ -206,7 +228,7 @@ void Vision::feel_vision_clear()
 void Vision::feel_vision_relcase(IGameObject* object)
 {
     std::lock_guard<std::recursive_mutex> lock(m_vision_mtx);
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     resolve_work(this, seen, true);
 #endif
     xr_vector<IGameObject*>::iterator Io;
@@ -287,7 +309,7 @@ void Vision::feel_vision_relcase_batch(const RelcaseBatch& batch)
 {
     PERF_SCOPE(relcase_cb_vision);
     std::lock_guard<std::recursive_mutex> lock(m_vision_mtx);
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     resolve_work(this, seen, true);
 #endif
     const size_t query_size = query.size();
@@ -313,7 +335,7 @@ void Vision::feel_vision_relcase_batch(const RelcaseBatch& batch)
 void Vision::feel_vision_query(Fmatrix& mFull, Fvector& P)
 {
     std::lock_guard<std::recursive_mutex> lock(m_vision_mtx);
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     take_work(this);
 #endif
     CFrustum Frustum;
@@ -339,7 +361,7 @@ void Vision::feel_vision_query(Fmatrix& mFull, Fvector& P)
         if (object && feel_vision_isRelevant(object))
             seen.push_back(object);
     }
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     if (collecting && seen.size() >= 128)
     {
         auto work = std::make_shared<VisionWork>();
@@ -386,8 +408,7 @@ void Vision::feel_vision_query(Fmatrix& mFull, Fvector& P)
 //  - one merge pass over seen / query gives both differences (two set_difference before);
 //  - removal: one stable remove_if over feel_visible with a binary search in the sorted `diff`; vanilla o_delete walked
 //    feel_visible (~180-byte items) for each removed object and erased it, shifting the tail each time (O(n*k)).
-//    Done before adding, which only appends, so the order equals vanilla o_new + o_delete. m_trace_cursor is an index
-//    and is kept as is, exactly as with the vanilla erase calls (o_trace / eye_pp_s2_prepare wrap it);
+//    Done before adding, which only appends, so the order equals vanilla o_new + o_delete.
 //  - adding: no get_new_local_point_on_mesh / get_last_local_point_on_mesh (see feel_vision_init_mesh_point);
 //  - query.swap(seen) instead of copying ~2000 pointers; m_seen_merged marks `seen` as consumed, so a merge without a
 //    feel_vision_query in between is a no-op (vanilla found seen == query then).
@@ -398,7 +419,7 @@ void Vision::feel_vision_merge_after_frustum(IGameObject* parent)
     if (m_seen_merged)
         return;
 
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     // Between query and merge, relcase can only erase. A new query or clear cancels the entry.
     // Equal lengths therefore prove both input lists are unchanged.
     const auto work = resolve_work(this, seen);
@@ -411,7 +432,7 @@ void Vision::feel_vision_merge_after_frustum(IGameObject* parent)
 
     diff.clear(); // A-B = objects, that are invisible
     m_diff_new.clear(); // B-A = objects, that become visible
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     if (prepared && !verify)
     {
         m_diff_new.swap(work->added);
@@ -441,7 +462,7 @@ void Vision::feel_vision_merge_after_frustum(IGameObject* parent)
         diff.insert(diff.end(), q, q_end);
     }
 
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     if (prepared && verify)
     {
         ++checked;
@@ -480,6 +501,9 @@ void Vision::feel_vision_merge_after_frustum(IGameObject* parent)
             I.Cache_vis = 1.f;
             I.fuzzy = -EPS_S;
             I.mesh_point_pending = true;
+            I.unread = false;
+            I.entered_ms = I.last_check_ms = Device.dwTimeGlobal;
+            I.last_ray_ms = Device.dwTimeGlobal - MaxSightAgeMs;
         }
         PERF_ADD(vision_o_new, m_diff_new.size());
         m_diff_new.clear();
@@ -545,6 +569,7 @@ void Vision::o_trace(Fvector& P, float dt, float vis_threshold, u32 trace_pass_c
         D.sub(OP, P);
         if (fis_zero(D.magnitude()))
         {
+            I->last_ray_ms = Device.dwTimeGlobal;
             I->fuzzy = 1.f;
             return;
         }
@@ -556,7 +581,8 @@ void Vision::o_trace(Fvector& P, float dt, float vis_threshold, u32 trace_pass_c
             // setup feel params
             SFeelParam feel_params(this, &*I, vis_threshold);
             // check cache
-            if (feel_vision_ray_cache_reuse(I->Cache, P, D, f, npc_perf_vision_cache_pos_slack_m))
+            if (Device.dwTimeGlobal - I->last_ray_ms < MaxSightAgeMs &&
+                feel_vision_ray_cache_reuse(I->Cache, P, D, f, npc_perf_vision_cache_pos_slack_m))
             {
                 // similar with previous query
                 feel_params.vis = I->Cache_vis;
@@ -640,6 +666,7 @@ void Vision::o_trace(Fvector& P, float dt, float vis_threshold, u32 trace_pass_c
                     }
 
                     I->Cache_vis = feel_params.vis;
+                    I->last_ray_ms = Device.dwTimeGlobal;
                     I->Cache.set(P, D, f, hit_opaque);
                     // Log("query");
                 }
@@ -668,55 +695,7 @@ void Vision::o_trace(Fvector& P, float dt, float vis_threshold, u32 trace_pass_c
         }
     };
 
-    if (total <= budget)
-    {
-        for (u32 idx = 0; idx < total; ++idx)
-            trace_item(idx);
-        return;
-    }
-
-    // Prioritize newly-entered frustum items (mesh_point_pending) so fresh objects aren't starved at the back
-    // of feel_visible waiting for m_trace_cursor to wrap.
-    constexpr u32 MAX_NEW_TRACE = 32u;
-    const u32 new_cap = _min(budget, MAX_NEW_TRACE);
-    u32 traced_new[MAX_NEW_TRACE];
-    u32 traced_new_cnt = 0;
-    u32 traced_count = 0;
-
-    for (u32 idx = 0; idx < total && traced_new_cnt < new_cap; ++idx)
-    {
-        if (feel_visible[idx].mesh_point_pending)
-        {
-            traced_new[traced_new_cnt++] = idx;
-            trace_item(idx);
-            ++traced_count;
-        }
-    }
-
-    if (m_trace_cursor >= total)
-        m_trace_cursor = 0;
-
-    u32 scanned = 0;
-    while (traced_count < budget && scanned < total)
-    {
-        const u32 idx = m_trace_cursor;
-        m_trace_cursor = (m_trace_cursor + 1u) % total;
-        ++scanned;
-
-        bool already_traced = false;
-        for (u32 p = 0; p < traced_new_cnt; ++p)
-        {
-            if (traced_new[p] == idx)
-            {
-                already_traced = true;
-                break;
-            }
-        }
-        if (already_traced)
-            continue;
-
-        trace_item(idx);
-        ++traced_count;
-    }
+    trace_visible(budget, Device.dwTimeGlobal,
+        [](const feel_visible_Item& item) { return item.mesh_point_pending ? 0u : 1u; }, trace_item);
 }
 };

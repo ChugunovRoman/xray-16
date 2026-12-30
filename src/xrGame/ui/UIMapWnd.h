@@ -96,6 +96,8 @@ private:
     // Device.dwTimeContinual of the last build of the hint text of m_hint_spot (SetInfoMSpot)
     u32 m_hint_spot_time{};
     CMapLocation* m_cur_location;
+    u16 m_menu_spot_id{};
+    shared_str m_menu_spot_type;
     const CUIMapFilters* m_spotFilters{};
     IMapDataSource* m_externalDataSource;
     u32 m_externalDataRevision;

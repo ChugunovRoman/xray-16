@@ -26,8 +26,10 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <thread>
+#include <vector>
 #include <SDL_events.h>
 
 #include "Math/fast_lc16.hpp"
@@ -201,8 +203,6 @@ void TaskManagerNotifyShortWaiters() noexcept
 }
 } // namespace
 
-xr_unique_ptr<TaskManager> TaskScheduler;
-
 static constexpr size_t OTHER_THREADS_COUNT = 1; // Primary and Secondary thread
 // GW: worker slots for custom threads registered after SpawnThreads() - the game/render overlap "Game" thread
 // (EngineThreading.cpp) and CPHWorld's "Physics" thread (PHWorld.cpp). Reserved up
@@ -252,23 +252,57 @@ public:
 
 static constexpr size_t TASK_STORAGE_SIZE = TaskStorageSize::Get<12>(); // 4096 tasks
 static constexpr size_t TASK_STORAGE_MASK = TASK_STORAGE_SIZE - 1;
+static_assert(TASK_STORAGE_SIZE > 2); // distinct free, published and claimed sequence numbers
 
+// Registered workers own their pages for the scheduler's lifetime. Only the owner
+// allocates. A worker slot can change owners, but tasks stolen from it stay alive.
 class TaskAllocator
 {
-    size_t m_allocated{};
-    Task   m_storage[TASK_STORAGE_SIZE];
+    struct Page
+    {
+        Task slots[TASK_STORAGE_SIZE];
+    };
+
+    std::vector<std::unique_ptr<Page>> m_pages;
+    size_t m_next{};
 
 public:
     Task* allocate() noexcept
     {
-        Task* task = &m_storage[m_allocated++ & TASK_STORAGE_MASK];
-        VERIFY(task->IsFinished());
+        const size_t capacity = m_pages.size() * TASK_STORAGE_SIZE;
+        for (size_t checked = 0; checked < capacity; ++checked)
+        {
+            if (m_next == capacity)
+                m_next = 0;
+            const size_t index = m_next++;
+            Task& task = m_pages[index / TASK_STORAGE_SIZE]->slots[index & TASK_STORAGE_MASK];
+            if (task.IsFinished())
+            {
+                // Reserve before releasing the detached allocator's lock. The
+                // task itself is published only by PushTask, after initialization.
+                task.m_data.jobs.store(1, std::memory_order_relaxed);
+                return &task;
+            }
+        }
+
+        // All slots are live. Waiting here can deadlock a producer that is
+        // still building a tree of tasks before submitting its root.
+        m_pages.emplace_back(std::make_unique<Page>());
+        m_next = capacity + 1;
+        Task* task = &m_pages.back()->slots[0];
+        task->m_data.jobs.store(1, std::memory_order_relaxed);
         return task;
     }
-} static thread_local s_tl_allocator;
+};
+
+// A producer need not register or stay alive until a worker executes its task.
+// Keep its pages outside TLS, including tasks submitted before Core.Initialize.
+static TaskAllocator s_detached_allocator;
+static std::mutex s_detached_allocator_lock;
+xr_unique_ptr<TaskManager> TaskScheduler;
 
 // 29-game-thread-next.md, A4: `task` is the awaited task or one of its children (a piece of an xr_parallel_for) - the
-// work a Wait() for `awaited` may always run. The chain is short; the bound only guards a slot reused meanwhile.
+// work a Wait() for `awaited` may always run. The caller owns an unexecuted task, keeping its ancestors live.
 static bool IsPieceOf(const Task* task, const Task* awaited) noexcept
 {
     for (int depth = 0; task && depth < 16; ++depth, task = task->GetParent())
@@ -279,8 +313,7 @@ static bool IsPieceOf(const Task* task, const Task* awaited) noexcept
     return false;
 }
 
-// Multi producer
-// Multi consumer (ARM64-safe Vyukov bounded MPMC queue)
+// Bounded MPMC ring with a conditional head claim and a cold overflow queue.
 class TaskQueue
 {
     struct alignas(8) Cell
@@ -300,14 +333,15 @@ public:
             m_storage[i].seq.store(i, std::memory_order_relaxed);
     }
 
-    void push(Task* task) noexcept
+private:
+    bool try_push(Task* task) noexcept
     {
         size_t pos = m_tail_pos.load(std::memory_order_relaxed);
         for (;;)
         {
             Cell& cell = m_storage[pos & TASK_STORAGE_MASK];
             const size_t seq = cell.seq.load(std::memory_order_acquire);
-            const intptr_t diff = static_cast<intptr_t>(seq) - static_cast<intptr_t>(pos);
+            const intptr_t diff = static_cast<intptr_t>(seq - pos);
             if (diff == 0)
             {
                 if (m_tail_pos.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed))
@@ -315,13 +349,12 @@ public:
                     cell.task = task;
                     // Release publishes *task construction and cell.task to any popper/stealer on ARM64
                     cell.seq.store(pos + 1, std::memory_order_release);
-                    return;
+                    return true;
                 }
             }
             else if (diff < 0)
             {
-                VERIFY2(false, "Task queue overflow");
-                return;
+                return false;
             }
             else
             {
@@ -330,90 +363,96 @@ public:
         }
     }
 
-    Task* pop() noexcept
+    // A producer can submit while every slot is busy, including from inside
+    // another task. Neither blocking nor running arbitrary work inline is safe.
+    std::mutex m_overflow_lock;
+    std::deque<Task*> m_overflow;
+    std::atomic<bool> m_has_overflow{false};
+
+    Task* pop_overflow(const Task* awaited) noexcept
     {
-        size_t pos = m_head_pos.load(std::memory_order_relaxed);
+        if (!m_has_overflow.load(std::memory_order_acquire))
+            return nullptr;
+        std::lock_guard lock{m_overflow_lock};
+        if (m_overflow.empty() || (awaited && !IsPieceOf(m_overflow.front(), awaited)))
+            return nullptr;
+        Task* task = m_overflow.front();
+        m_overflow.pop_front();
+        if (m_overflow.empty())
+            m_has_overflow.store(false, std::memory_order_release);
+        return task;
+    }
+
+    Task* take(const Task* awaited) noexcept
+    {
         for (;;)
         {
+            const size_t pos = m_head_pos.load(std::memory_order_relaxed);
             Cell& cell = m_storage[pos & TASK_STORAGE_MASK];
-            const size_t seq = cell.seq.load(std::memory_order_acquire);
-            const intptr_t diff = static_cast<intptr_t>(seq) - static_cast<intptr_t>(pos + 1);
-            if (diff == 0)
+            size_t seq = cell.seq.load(std::memory_order_relaxed);
+            const intptr_t diff = static_cast<intptr_t>(seq - (pos + 1));
+            if (diff < 0)
+                return pop_overflow(awaited);
+            if (diff > 0)
             {
-                if (m_head_pos.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed))
-                {
-                    Task* const task = cell.task;
-                    cell.task = nullptr;
-                    cell.seq.store(pos + TASK_STORAGE_MASK + 1, std::memory_order_release);
-                    return task;
-                }
+                if (seq == pos + 2)
+                    TaskManagerCpuPause();
+                continue;
             }
-            else if (diff < 0)
+
+            // pos + 1 = published, pos + 2 = claimed. Only the owner may
+            // inspect the task and its parents or advance this head. Neither
+            // sequence is a free generation of this cell (capacity > 2).
+            if (!cell.seq.compare_exchange_weak(seq, pos + 2, std::memory_order_acquire))
+                continue;
+            Task* const task = cell.task;
+            if (awaited && !IsPieceOf(task, awaited))
             {
+                cell.seq.store(pos + 1, std::memory_order_release);
                 return nullptr;
             }
-            else
-            {
-                pos = m_head_pos.load(std::memory_order_relaxed);
-            }
+            cell.task = nullptr;
+            m_head_pos.store(pos + 1, std::memory_order_relaxed);
+            cell.seq.store(pos + TASK_STORAGE_SIZE, std::memory_order_release);
+            return task;
         }
     }
 
-    Task* steal() noexcept
+public:
+    void push(Task* task) noexcept
     {
-        return pop();
+        // Drain the overflow before admitting more regular submissions.
+        if (!m_has_overflow.load(std::memory_order_acquire) && try_push(task))
+            return;
+        std::lock_guard lock{m_overflow_lock};
+        if (m_overflow.empty() && try_push(task))
+            return;
+        m_overflow.push_back(task);
+        m_has_overflow.store(true, std::memory_order_release);
     }
 
-    // A4: pop() only when the head is a piece of `awaited` (IsPieceOf).
-    Task* steal_piece_of(const Task* awaited) noexcept
-    {
-        size_t pos = m_head_pos.load(std::memory_order_relaxed);
-        for (;;)
-        {
-            Cell& cell = m_storage[pos & TASK_STORAGE_MASK];
-            const size_t seq = cell.seq.load(std::memory_order_acquire);
-            const intptr_t diff = static_cast<intptr_t>(seq) - static_cast<intptr_t>(pos + 1);
-            if (diff == 0)
-            {
-                Task* const candidate = cell.task;
-                if (!candidate || !IsPieceOf(candidate, awaited))
-                    return nullptr;
-                if (m_head_pos.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed))
-                {
-                    cell.task = nullptr;
-                    cell.seq.store(pos + TASK_STORAGE_MASK + 1, std::memory_order_release);
-                    return candidate;
-                }
-            }
-            else if (diff < 0)
-            {
-                return nullptr;
-            }
-            else
-            {
-                pos = m_head_pos.load(std::memory_order_relaxed);
-            }
-        }
-    }
-
-    size_t size() const noexcept
-    {
-        const size_t tail = m_tail_pos.load(std::memory_order_relaxed);
-        const size_t head = m_head_pos.load(std::memory_order_relaxed);
-        return tail >= head ? (tail - head) : 0;
-    }
+    Task* pop() noexcept { return take(nullptr); }
+    Task* steal() noexcept { return take(nullptr); }
+    Task* steal_piece_of(const Task* awaited) noexcept { return take(awaited); }
 
     bool empty() const noexcept
     {
-        return size() == 0;
+        return m_tail_pos.load(std::memory_order_relaxed) == m_head_pos.load(std::memory_order_relaxed) &&
+            !m_has_overflow.load(std::memory_order_acquire);
     }
 };
 
 struct TaskWorkerStats
 {
-    size_t allocatedTasks{};
-    size_t pushedTasks{};
-    size_t finishedTasks{};
+    // Only the owning worker increments its counters. GetStats can sample
+    // them from another thread without a locked RMW in the task hot path.
+    static void Increment(std::atomic_size_t& counter) noexcept
+    {
+        counter.store(counter.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    }
+    std::atomic_size_t allocatedTasks{};
+    std::atomic_size_t pushedTasks{};
+    std::atomic_size_t finishedTasks{};
     size_t execOwn{};
     size_t execWorker0{};
     size_t execSteal{};
@@ -429,18 +468,26 @@ struct TaskWorkerStats
 class TaskWorker : public TaskQueue, public TaskWorkerStats
 {
 public:
+    TaskAllocator    allocator;
     fast_lc16        random{ this };
     size_t           id    { size_t(-1) };
 };
 
+static TaskQueue& StartupQueue()
+{
+    static TaskQueue queue;
+    return queue;
+}
+
 static thread_local TaskWorker  s_tl_detached_worker;
 static thread_local TaskWorker* s_tl_worker = &s_tl_detached_worker;
 
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
 namespace
 {
 // Keep an ID, never a TLS address across a custom worker unregister. A stale hint
 // is harmless: stealing an ordinary queued task is always legal for pool workers.
+thread_local bool isPoolWorker{};
 bool preferGameQueue{};
 std::atomic_size_t gameQueueHint{size_t(-1)};
 }
@@ -450,7 +497,6 @@ TaskManager::TaskManager()
 {
     ZoneScoped;
     // main (registered below) + the pool + the custom threads
-#if XR_PERF_METRICS
 #if defined(XR_ARCHITECTURE_X64)
     preferGameQueue = Core.Params && (strstr(Core.Params, "-enemy_hint") ||
         (!strstr(Core.Params, "-no_enemy_hint") && (strstr(Core.Params, "-enemy_batch") ||
@@ -458,6 +504,7 @@ TaskManager::TaskManager()
             (!strstr(Core.Params, "-no_pseq_defaults") && !strstr(Core.Params, "-no_enemy_batch")))));
     gameQueueHint.store(size_t(-1), std::memory_order_relaxed);
 #endif
+#if XR_PERF_METRICS
     profilePoseQueue = Core.Params && strstr(Core.Params, "-oh_queue_profile");
 #endif
     m_max_workers = OTHER_THREADS_COUNT + PoolThreadsCount() + CUSTOM_THREADS_RESERVE;
@@ -469,8 +516,8 @@ TaskManager::TaskManager()
         m_slot_occupied[i].store(false, std::memory_order_relaxed);
     }
     RegisterThisThreadAsWorker();
-    // Tasks queued before Core.Initialize() created TaskScheduler landed in s_tl_detached_worker.
-    while (Task* pre = s_tl_detached_worker.pop())
+    // A producer that queued work before Core.Initialize may already have exited.
+    while (Task* pre = StartupQueue().pop())
         s_tl_worker->push(pre);
 }
 
@@ -573,6 +620,9 @@ void TaskManager::TaskWorkerStart()
 #if XR_PERF_METRICS
     poolWait.pool = true;
 #endif
+#if defined(XR_ARCHITECTURE_X64)
+    isPoolWorker = true;
+#endif
     RegisterThisThreadAsWorker();
     SetThreadStatus(true);
 
@@ -627,8 +677,8 @@ void TaskManager::TaskWorkerStart()
 
 Task* TaskManager::TryToSteal() const
 {
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
-    if (preferGameQueue && poolWait.pool && gameQueueHint.load(std::memory_order_relaxed) != size_t(-1))
+#if defined(XR_ARCHITECTURE_X64)
+    if (preferGameQueue && isPoolWorker && gameQueueHint.load(std::memory_order_relaxed) != size_t(-1))
     {
         const auto id = gameQueueHint.exchange(size_t(-1), std::memory_order_acquire);
         if (id < m_max_workers && m_slot_occupied[id].load(std::memory_order_acquire))
@@ -690,8 +740,12 @@ Task* TaskManager::TryToSteal() const
 
 Task* TaskManager::AllocateTask() noexcept
 {
-    ++s_tl_worker->allocatedTasks;
-    return s_tl_allocator.allocate();
+    TaskWorkerStats::Increment(s_tl_worker->allocatedTasks);
+    if (s_tl_worker != &s_tl_detached_worker)
+        return s_tl_worker->allocator.allocate();
+
+    std::lock_guard lock{s_detached_allocator_lock};
+    return s_detached_allocator.allocate();
 }
 
 void TaskManager::PushTask(Task& task) noexcept
@@ -711,8 +765,8 @@ void TaskManager::PushTask(Task& task) noexcept
     else if (TaskScheduler && TaskScheduler->m_worker_slots)
         TaskScheduler->m_worker_slots[0].push(&task);
     else
-        s_tl_detached_worker.push(&task);
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+        StartupQueue().push(&task);
+#if defined(XR_ARCHITECTURE_X64)
     if (preferGameQueue && xray::perf::CurrentThreadKind() == xray::perf::ThreadKind::Game)
         gameQueueHint.store(s_tl_worker->id, std::memory_order_release);
 #endif
@@ -727,7 +781,7 @@ void TaskManager::PushTask(Task& task) noexcept
 #endif
     ++s_tl_worker->wakeEvents;
     PERF_INC(task_wake_event);
-    ++s_tl_worker->pushedTasks;
+    TaskWorkerStats::Increment(s_tl_worker->pushedTasks);
     TaskManagerNotifyShortWaiters(); // R11: a blocked waiter may run it
 #if XR_PERF_METRICS
     if (timed)
@@ -753,7 +807,7 @@ void TaskManager::ExecuteTask(Task& task)
     }
 #endif
     task();
-    ++s_tl_worker->finishedTasks;
+    TaskWorkerStats::Increment(s_tl_worker->finishedTasks);
     TaskManagerNotifyShortWaiters(); // R11: it may be the awaited one (or its last piece)
 }
 
@@ -1136,8 +1190,8 @@ void TaskManager::GetStats(size_t& allocated, size_t& pushed, size_t& finished)
     std::lock_guard guard{ workersLock };
     for (size_t i = 0; i < m_max_workers; ++i)
     {
-        allocated += m_worker_slots[i].allocatedTasks;
-        pushed += m_worker_slots[i].pushedTasks;
-        finished += m_worker_slots[i].finishedTasks;
+        allocated += m_worker_slots[i].allocatedTasks.load(std::memory_order_relaxed);
+        pushed += m_worker_slots[i].pushedTasks.load(std::memory_order_relaxed);
+        finished += m_worker_slots[i].finishedTasks.load(std::memory_order_relaxed);
     }
 }

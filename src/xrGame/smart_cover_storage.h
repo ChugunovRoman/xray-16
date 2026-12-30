@@ -27,6 +27,7 @@ private:
 public:
     ~storage();
     DescriptionPtr description(shared_str const& table_id);
+    void forget_unused(const shared_str& id);
     void collect_garbage();
 };
 

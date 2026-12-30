@@ -515,7 +515,7 @@ STBIDEF const char *stbi_failure_reason  (void);
 // free the loaded image -- this is just free()
 STBIDEF void     stbi_image_free      (void *retval_from_stbi_load);
 
-#if 1 /* off in SDL; xrGame/level_pack.cpp calls stbi_info_from_memory() */
+#if 0 /* not used in SDL */
 // get image dimensions & components without fully decoding
 STBIDEF int      stbi_info_from_memory(stbi_uc const *buffer, int len, int *x, int *y, int *comp);
 STBIDEF int      stbi_info_from_callbacks(stbi_io_callbacks const *clbk, void *user, int *x, int *y, int *comp);
@@ -999,7 +999,7 @@ static int      stbi__jpeg_info(stbi__context *s, int *x, int *y, int *comp);
 #ifndef STBI_NO_PNG
 static int      stbi__png_test(stbi__context *s);
 static void    *stbi__png_load(stbi__context *s, int *x, int *y, int *comp, int req_comp, unsigned int *palette_buffer, int palette_buffer_len, stbi__result_info *ri);
-#if 1 /* off in SDL; xrGame/level_pack.cpp calls stbi_info_from_memory() */
+#if 0 /* not used in SDL */
 static int      stbi__png_info(stbi__context *s, int *x, int *y, int *comp);
 static int      stbi__png_is16(stbi__context *s);
 #endif
@@ -5571,10 +5571,10 @@ static int stbi__png_test(stbi__context *s)
    return r;
 }
 
-#if 1 /* off in SDL; xrGame/level_pack.cpp calls stbi_info_from_memory() */
+#if 0 /* not used in SDL */
 static int stbi__png_info_raw(stbi__png *p, int *x, int *y, int *comp)
 {
-   if (!stbi__parse_png_file(p, STBI__SCAN_header, 0, NULL, 0)) {
+   if (!stbi__parse_png_file(p, STBI__SCAN_header, NULL, 0, NULL)) {
       stbi__rewind( p->s );
       return 0;
    }
@@ -7907,7 +7907,7 @@ static int stbi__pnm_is16(stbi__context *s)
 }
 #endif
 
-#if 1 /* off in SDL; xrGame/level_pack.cpp calls stbi_info_from_memory() */
+#if 0 /* not used in SDL */
 static int stbi__info_main(stbi__context *s, int *x, int *y, int *comp)
 {
    #ifndef STBI_NO_JPEG
@@ -8011,7 +8011,7 @@ STBIDEF int stbi_is_16_bit_from_file(FILE *f)
 }
 #endif // !STBI_NO_STDIO
 
-#if 1 /* off in SDL; xrGame/level_pack.cpp calls stbi_info_from_memory() */
+#if 0 /* not used in SDL */
 STBIDEF int stbi_info_from_memory(stbi_uc const *buffer, int len, int *x, int *y, int *comp)
 {
    stbi__context s;

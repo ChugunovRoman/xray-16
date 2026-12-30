@@ -47,7 +47,7 @@ typedef u64 squad_mask_type;
 // The lists belong to the game thread and may be shared by squad members.
 // Invalidate ordered candidate offsets on a reentrant write, including a
 // same-size replacement. Pure erases are also detected by the live size check.
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
 inline thread_local u64 candidateRevision{};
 inline void note_candidate_write() { ++candidateRevision; }
 #else

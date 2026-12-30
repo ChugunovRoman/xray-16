@@ -463,6 +463,38 @@ void CScriptGameObject::inactualize_patrol_path()
         stalker->movement().patrol().make_inactual();
 }
 
+// Cold path for -npc_combat_stats only. Inspect the active route before cancellation or rebuild.
+namespace zone_tactics
+{
+void report_route(CScriptGameObject* npc)
+{
+    auto* actor = smart_cast<CAI_Stalker*>(&npc->object());
+    if (!actor)
+        return;
+    auto& motion = actor->movement();
+    const auto& path = motion.detail().path();
+    const auto index = motion.detail().curr_travel_point_index();
+    xr_vector<IGameObject*> nearby;
+    Level().ObjectSpace.GetNearest(nearby, actor->Position(), 1.5f, actor);
+    unsigned count = 0;
+    float nearest = 10.f;
+    for (auto* object : nearby)
+    {
+        const auto* other = smart_cast<CAI_Stalker*>(object);
+        if (!other || other == actor || !other->g_Alive())
+            continue;
+        const float gap = actor->Position().distance_to(other->Position());
+        if (gap > 1.5f)
+            continue;
+        ++count;
+        nearest = _min(nearest, gap);
+    }
+    Msg("* [zt_path] npc=%u dest=%u enabled=%d actual=%d failed=%d point=%u/%u speed=%.2f crowd=%u nearest=%.2f",
+        unsigned(actor->ID()), motion.level_dest_vertex_id(), int(motion.enabled()), int(motion.actual()),
+        int(motion.level_path().failed()), unsigned(index), unsigned(path.size()), motion.speed(), count, nearest);
+}
+}
+
 void CScriptGameObject::inactualize_level_path()
 {
     CAI_Stalker* stalker = smart_cast<CAI_Stalker*>(&object());

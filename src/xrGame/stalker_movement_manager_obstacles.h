@@ -104,6 +104,8 @@ private:
     static_obstacles_avoider m_static_obstacles;
     dynamic_obstacles_avoider m_dynamic_obstacles;
     u32 m_last_dest_vertex_id;
+    u32 m_deferred_pure_start{u32(-1)};
+    u32 m_door_retry_time{};
     u32 m_last_fail_time;
     u32 m_last_level_path_fail_log_time;
     xr_vector<u32> m_temp_path;

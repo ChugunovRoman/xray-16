@@ -45,14 +45,10 @@ private:
     // ordered from biggest to smallest
     struct Data
     {
-        CallFunc*           call;
-        Task*               parent;
-        std::atomic_int16_t jobs; // at least 1 (task itself), zero means task is done.
+        CallFunc*           call{};
+        Task*               parent{};
+        std::atomic_int32_t jobs{0}; // reserved by the allocator, zero when the entire subtree is done
         std::atomic_bool    has_result{};
-
-        Data() = default;
-        Data(CallFunc* call, Task* parent)
-            : call(call), parent(parent), jobs(1) {}
     };
 
     static constexpr size_t USER_DATA_SIZE = TASK_SIZE - sizeof(Data);
@@ -135,16 +131,15 @@ private:
     Task() = default; // used by TaskAllocator as Task initial state
 
     template <typename Invokable>
-    Task(Invokable func, Task* parent = nullptr)
-        : m_data(&Dispatcher<Invokable>::Call, parent)
+    void Initialize(Invokable& func, Task* parent = nullptr)
     {
+        m_data.call = &Dispatcher<Invokable>::Call;
+        m_data.parent = parent;
+        m_data.has_result.store(false, std::memory_order_relaxed);
         static_assert(sizeof(Invokable) <= USER_DATA_SIZE,
             "Not enough storage to save your functor/lambda. Try to reduce its size.");
 
-        if constexpr (!std::is_empty_v<Invokable> || !std::is_trivially_copyable_v<Invokable>)
-        {
-            ::new (m_user_data) Invokable(std::move(func));
-        }
+        ::new (m_user_data) Invokable(std::move(func));
 
         if (parent)
         {
@@ -176,7 +171,7 @@ public:
     [[nodiscard]]
     const T* GetData() const noexcept
     {
-        if (!m_data.has_result.load(std::memory_order_consume))
+        if (!m_data.has_result.load(std::memory_order_acquire))
             return nullptr;
         return reinterpret_cast<const T*>(m_user_data);
     }
@@ -184,7 +179,8 @@ public:
     [[nodiscard]]
     auto GetJobsCount() const noexcept
     {
-        return m_data.jobs.load(std::memory_order_relaxed);
+        // The final decrement publishes results from this task and all its children.
+        return m_data.jobs.load(std::memory_order_acquire);
     }
 
     [[nodiscard]]
@@ -199,12 +195,15 @@ private:
     {
         m_data.call(*this);
 
-        for (Task* it = this; ; it = it->m_data.parent)
+        for (Task* it = this; it;)
         {
+            // The allocator may reuse this slot as soon as the count reaches zero.
+            Task* const parent = it->m_data.parent;
             const auto unfinishedJobs = it->m_data.jobs.fetch_sub(1, std::memory_order_acq_rel) - 1; // fetch_sub returns previous value
             VERIFY2(unfinishedJobs >= 0, "The same task was executed two times.");
-            if (unfinishedJobs || !it->m_data.parent)
+            if (unfinishedJobs)
                 break;
+            it = parent;
         }
     }
 };

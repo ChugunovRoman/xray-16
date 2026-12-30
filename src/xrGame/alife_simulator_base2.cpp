@@ -17,6 +17,7 @@
 #include "alife_schedule_registry.h"
 #include "alife_smart_terrain_registry.h"
 #include "alife_group_registry.h"
+#include "ai/zone_tactics/temporary_cover.h"
 #include "addon_api_alife_ext.h"
 #include "addon_binders.h"
 #include "xrServer_Objects_ALife_Monsters.h"
@@ -128,6 +129,7 @@ void CALifeSimulatorBase::unregister_object(CSE_ALifeDynamicObject* object, bool
             objects().object(item->base()->ID_Parent)->m_tGraphID, alife_query);
 
     objects().remove(object->ID);
+    zone_tactics::forget_temporary_cover(object);
     story_objects().remove(object->m_story_id);
     smart_terrains().remove(object);
     groups().remove(object);

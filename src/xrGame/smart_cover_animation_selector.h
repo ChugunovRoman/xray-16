@@ -30,7 +30,6 @@ private:
     CPropertyStorage* m_storage;
     CAI_Stalker* m_object;
     animation_planner* m_planner;
-    IKinematicsAnimated* m_skeleton_animated;
     shared_str m_animation;
     float m_previous_time{ flt_max };
     bool m_first_time{ true };

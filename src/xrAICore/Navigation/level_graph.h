@@ -339,7 +339,7 @@ public:
     };
     static const SearchStats& last_search_stats();
 
-#if XR_PERF_METRICS
+#if defined(XR_ARCHITECTURE_X64)
     struct PreparedSearch
     {
         const CLevelGraph* graph{};

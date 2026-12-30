@@ -480,6 +480,17 @@ enum class ENpcCppProfileStage : u32
     Count
 };
 
+namespace npc_combat_stats
+{
+enum class Event { Schedule, Binder, Callback, SightAge, Detection, Actual, Shot, Death, HiddenCooldown };
+inline bool enabled()
+{
+    static const bool active = strstr(Core.Params, "-npc_combat_stats") != nullptr;
+    return active;
+}
+void sample(Event event, u32 value = 0, u32 spawn = 0);
+}
+
 namespace npc_cpp_profile
 {
 bool enabled();

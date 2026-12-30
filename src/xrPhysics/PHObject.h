@@ -33,7 +33,8 @@ class CPHObject : public SpatialBase
         st_dirty = (1 << 2),
         st_net_interpolation = (1 << 3),
         fl_ray_motions = (1 << 4),
-        st_recently_deactivated = (1 << 5)
+        st_recently_deactivated = (1 << 5),
+        st_ai_disc = (1 << 6)
     };
 
     CPHIsland m_island;
@@ -61,6 +62,8 @@ public:
     };
 
 protected:
+    // Refreshed with the spatial bounds. No new fields in the exported object layout.
+    void SetAiDisc(bool valid) { m_flags.set(st_ai_disc, valid); }
     Fvector AABB;
     xr_vector<ISpatial*> m_collide_spatial_overlap;
     xr_vector<CPHObject*> m_collide_dyn_candidates;

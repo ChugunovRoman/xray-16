@@ -952,6 +952,24 @@ void CCustomMonster::Exec_Visibility()
     Level().AIStats.Vis.End();
 }
 
+void CCustomMonster::profile_visual_detection(const IGameObject* target)
+{
+    std::lock_guard<std::recursive_mutex> lock(m_vision_mtx);
+    for (auto& item : feel_visible)
+    {
+        if (item.O != target)
+            continue;
+        // A shared memory slot can be evicted and re-added many times while
+        // the same target stays in the frustum. Count only its first detection.
+        if (item.entered_ms != u32(-1))
+        {
+            npc_combat_stats::sample(npc_combat_stats::Event::Detection, Device.dwTimeGlobal - item.entered_ms);
+            item.entered_ms = u32(-1);
+        }
+        break;
+    }
+}
+
 void CCustomMonster::eye_pp_s2_prepare()
 {
     // Refresh eye matrix: this phase may run one frame after frustum query,
@@ -1003,6 +1021,7 @@ void CCustomMonster::eye_pp_s2_prepare()
             D.sub(OP, P);
             if (fis_zero(D.magnitude()))
             {
+                I->last_ray_ms = Device.dwTimeGlobal;
                 I->fuzzy = 1.f;
                 return;
             }
@@ -1013,7 +1032,8 @@ void CCustomMonster::eye_pp_s2_prepare()
                 D.div(f);
 
                 // Cache check: reuse — still update fuzzy from cached visibility
-                if (Feel::feel_vision_ray_cache_reuse(I->Cache, P, D, f, npc_perf_vision_cache_pos_slack_m))
+                if (Device.dwTimeGlobal - I->last_ray_ms < MaxSightAgeMs &&
+                    Feel::feel_vision_ray_cache_reuse(I->Cache, P, D, f, npc_perf_vision_cache_pos_slack_m))
                 {
                     // Cache_vis is the static-only result; as in Feel::Vision::o_trace there is no dynamic-occluder
                     // pass on top of it (deliberate perf trade-off, see Feel_Vision.h).
@@ -1068,113 +1088,37 @@ void CCustomMonster::eye_pp_s2_prepare()
             }
         };
 
-        if (total <= budget)
+        if (npc_combat_stats::enabled() && cast_stalker())
         {
-            for (u32 idx = 0; idx < total; ++idx)
-                trace_item(idx);
+            u32 oldest = 0;
+            for (const auto& item : feel_visible)
+                oldest = _max(oldest, Device.dwTimeGlobal - item.last_check_ms);
+            npc_combat_stats::sample(npc_combat_stats::Event::SightAge, oldest);
         }
-        else if (budget > 0)
+
+        // Keep tracking the current target even when a crowd fills the near tier.
+        const CEntityAlive* const selected = memory().enemy().selected();
+        const auto priority = [&](const feel_visible_Item& item) -> u32
         {
-            // Prioritize living CEntityAlive (especially enemies within 25m and newly-entered explosives/missiles)
-            // ahead of corpses and dropped items so crowded levels cannot starve close-range threat detection.
-            constexpr float PRIORITY_ENEMY_NEAR_DIST_SQR = 25.f * 25.f;
-            constexpr u32 MAX_PRIORITY_TRACE = 32u;
-
-            u32 tier0[MAX_PRIORITY_TRACE];
-            u32 tier0_cnt = 0;
-            u32 tier1[MAX_PRIORITY_TRACE];
-            u32 tier1_cnt = 0;
-            u32 tier2[MAX_PRIORITY_TRACE];
-            u32 tier2_cnt = 0;
-
-            for (u32 i = 0; i < total; ++i)
+            IGameObject* const obj = item.O;
+            if (!obj || !obj->GetCForm())
+                return 5;
+            if (const auto* entity = smart_cast<const CEntityAlive*>(obj))
             {
-                const feel_visible_Item& item = feel_visible[i];
-                IGameObject* const obj = item.O;
-                if (!obj || !obj->GetCForm())
-                    continue;
-
-                if (const CEntityAlive* const ea = smart_cast<const CEntityAlive*>(obj))
-                {
-                    if (!ea->g_Alive())
-                        continue;
-
-                    const bool is_enemy = is_relation_enemy(ea);
-                    const float dist_sqr = P.distance_to_sqr(ea->Position());
-                    if (is_enemy && dist_sqr <= PRIORITY_ENEMY_NEAR_DIST_SQR)
-                    {
-                        if (tier0_cnt < MAX_PRIORITY_TRACE)
-                            tier0[tier0_cnt++] = i;
-                    }
-                    else if (is_enemy)
-                    {
-                        if (tier1_cnt < MAX_PRIORITY_TRACE)
-                            tier1[tier1_cnt++] = i;
-                    }
-                    else if (dist_sqr <= PRIORITY_ENEMY_NEAR_DIST_SQR)
-                    {
-                        if (tier2_cnt < MAX_PRIORITY_TRACE)
-                            tier2[tier2_cnt++] = i;
-                    }
-                }
-                else if (item.mesh_point_pending && (smart_cast<CMissile*>(obj) || smart_cast<CExplosive*>(obj)))
-                {
-                    if (tier0_cnt < MAX_PRIORITY_TRACE)
-                        tier0[tier0_cnt++] = i;
-                }
+                if (!entity->g_Alive())
+                    return 5;
+                if (entity == selected)
+                    return 1;
+                const bool nearby = P.distance_to_sqr(entity->Position()) <= 25.f * 25.f;
+                if (is_relation_enemy(entity))
+                    return nearby ? 2 : 3;
+                return nearby ? 4 : 5;
             }
-
-            u32 traced_prio[MAX_PRIORITY_TRACE * 2u];
-            u32 traced_prio_cnt = 0;
-            u32 traced_count = 0;
-
-            auto record_and_trace = [&](const u32 idx)
-            {
-                if (traced_prio_cnt < MAX_PRIORITY_TRACE * 2u)
-                    traced_prio[traced_prio_cnt++] = idx;
-                trace_item(idx);
-                ++traced_count;
-            };
-
-            // Tier 0: always trace nearby living enemies (<= 25m) and newly-entered missiles/explosives.
-            for (u32 i = 0; i < tier0_cnt; ++i)
-                record_and_trace(tier0[i]);
-
-            // Tier 1: distant living enemies within remaining ray budget.
-            for (u32 i = 0; i < tier1_cnt && traced_count < budget; ++i)
-                record_and_trace(tier1[i]);
-
-            // Tier 2: other nearby living entities within remaining ray budget.
-            for (u32 i = 0; i < tier2_cnt && traced_count < budget; ++i)
-                record_and_trace(tier2[i]);
-
-            // Remaining budget: round-robin over non-priority objects (corpses, dropped items, far allies).
-            if (m_trace_cursor >= total)
-                m_trace_cursor = 0;
-
-            u32 scanned = 0;
-            while (traced_count < budget && scanned < total)
-            {
-                const u32 idx = m_trace_cursor;
-                m_trace_cursor = (m_trace_cursor + 1u) % total;
-                ++scanned;
-
-                bool already_traced = false;
-                for (u32 p = 0; p < traced_prio_cnt; ++p)
-                {
-                    if (traced_prio[p] == idx)
-                    {
-                        already_traced = true;
-                        break;
-                    }
-                }
-                if (already_traced)
-                    continue;
-
-                trace_item(idx);
-                ++traced_count;
-            }
-        }
+            if (item.mesh_point_pending && (smart_cast<CMissile*>(obj) || smart_cast<CExplosive*>(obj)))
+                return 0;
+            return 5;
+        };
+        trace_visible(budget, Device.dwTimeGlobal, priority, trace_item);
         g_vision_batch.EndEntry();
     }
     Level().AIStats.VisRayTests.End();
@@ -1208,6 +1152,8 @@ void CCustomMonster::eye_pp_s2_process()
         const VisionBatchRay& ray = g_vision_batch.GetRay(entry->first_ray + ri);
 
         // Apply static CDB result
+        I->last_ray_ms = Device.dwTimeGlobal;
+        I->unread = true;
         if (ray.static_hit_opaque)
         {
             // Blocked by opaque static geometry — cache the blocking triangle

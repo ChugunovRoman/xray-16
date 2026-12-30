@@ -287,7 +287,7 @@ void CWeaponMagazined::reload(LPCSTR section)
 
 bool CWeaponMagazined::TryReload()
 {
-    if (m_pInventory)
+    if (m_pInventory && !m_ammoTypes.empty())
     {
         if (IsGameTypeSingle() && ParentIsActor())
         {
@@ -296,6 +296,8 @@ bool CWeaponMagazined::TryReload()
             gw::addons::objevents::ActorWeapon(gw::addons::objevents::EWeapon::Reload, H_Parent(), this, AC);
         }
 
+        if (m_ammoType >= m_ammoTypes.size())
+            m_ammoType = 0;
         m_pCurrentAmmo = smart_cast<CWeaponAmmo*>(m_pInventory->GetAny(m_ammoTypes[m_ammoType].c_str()));
 
         if (IsMisfire() && iAmmoElapsed)
@@ -333,13 +335,12 @@ bool CWeaponMagazined::TryReload()
 
 bool CWeaponMagazined::IsAmmoAvailable()
 {
-    if (smart_cast<CWeaponAmmo*>(m_pInventory->GetAny(m_ammoTypes[m_ammoType].c_str())))
-        return (true);
-    else
-        for (u32 i = 0; i < m_ammoTypes.size(); ++i)
-            if (smart_cast<CWeaponAmmo*>(m_pInventory->GetAny(m_ammoTypes[i].c_str())))
-                return (true);
-    return (false);
+    if (!m_pInventory)
+        return false;
+    for (const auto& ammo : m_ammoTypes)
+        if (smart_cast<CWeaponAmmo*>(m_pInventory->GetAny(ammo.c_str())))
+            return true;
+    return false;
 }
 
 void CWeaponMagazined::OnMagazineEmpty()
@@ -534,6 +535,7 @@ void CWeaponMagazined::OnStateSwitch(u32 S, u32 oldState)
 {
     HUD_VisualBulletUpdate();
     inherited::OnStateSwitch(S, oldState);
+    m_unmis_pending = S == eUnMisfire;
     CInventoryOwner* owner = smart_cast<CInventoryOwner*>(this->H_Parent());
 
     switch (S)
@@ -545,7 +547,10 @@ void CWeaponMagazined::OnStateSwitch(u32 S, u32 oldState)
     case eUnMisfire:
         if (owner)
             m_sounds_enabled = owner->CanPlayShHdRldSounds();
-        switch2_Unmis(); 
+        switch2_Unmis();
+        // One completion path for both magazine variants, including a missing animation.
+        if (m_unmis_pending && !m_bStopAtEndAnimIsRunning)
+            OnAnimationEnd(eUnMisfire);
         break;
     case eMisfire:
         if (smart_cast<CActor*>(this->H_Parent()) && (Level().CurrentViewEntity() == H_Parent()))
@@ -924,9 +929,15 @@ void CWeaponMagazined::OnAnimationEnd(u32 state)
         break; // Keep showing idle
     case eUnMisfire:
         {
+            if (!m_unmis_pending)
+                return;
+            m_unmis_pending = false;
             bMisfire = false;
-            --iAmmoElapsed;
-            m_magazine.pop_back();
+            bClearJamOnly = false;
+            if (!m_magazine.empty())
+                m_magazine.pop_back();
+            iAmmoElapsed = int(m_magazine.size());
+            m_BriefInfo_CalcFrame = 0;
             SwitchState(eIdle);
         }break; // End of UnMisfire animation
     case eAimStart: SwitchState(eIdle); break;
@@ -1186,9 +1197,6 @@ void CWeaponMagazined::switch2_Unmis()
         PlayHUDMotion("anm_reload_empty", true, this, state);
     else
         PlayHUDMotion("anm_reload", "anim_reload", true, this, state);
-
-    if (!ParentIsActor() && !m_bStopAtEndAnimIsRunning)
-        OnAnimationEnd(eUnMisfire);
 }
 
 void CWeaponMagazined::switch2_Hidden()
@@ -2185,19 +2193,23 @@ bool CWeaponMagazined::GetBriefInfo(II_BriefInfo& info)
         //-Alundaio
     }
 
-    if (ae != 0 && m_magazine.size() != 0)
-    {
-        LPCSTR ammo_type = m_ammoTypes[m_magazine.back().m_LocalAmmoType].c_str();
-        info.name = StringTable().translate(pSettings->r_string(ammo_type, "inv_name_short"));
-        info.icon = ammo_type;
-    }
-    else
-    {
-        LPCSTR ammo_type = m_ammoTypes[m_ammoType].c_str();
-        info.name = StringTable().translate(pSettings->r_string(ammo_type, "inv_name_short"));
-        info.icon = ammo_type;
-    }
+    UpdateBriefAmmo(info);
     return true;
+}
+
+void CWeaponMagazined::UpdateBriefAmmo(II_BriefInfo& info) const
+{
+    const u8 type = !m_magazine.empty() && m_magazine.back().m_LocalAmmoType < m_ammoTypes.size() ?
+        m_magazine.back().m_LocalAmmoType : m_ammoType;
+    if (type >= m_ammoTypes.size())
+    {
+        info.name = "";
+        info.icon = "";
+        return;
+    }
+    LPCSTR ammo = m_ammoTypes[type].c_str();
+    info.name = StringTable().translate(pSettings->r_string(ammo, "inv_name_short"));
+    info.icon = ammo;
 }
 
 bool CWeaponMagazined::install_upgrade_impl(LPCSTR section, bool test)
@@ -2337,5 +2349,5 @@ void CWeaponMagazined::FireBullet(const Fvector& pos, const Fvector& shot_dir, f
             SetBulletSpeed(m_fOldBulletSpeed);
         }
     }
-    inherited::FireBullet(pos, shot_dir, fire_disp, cartridge, parent_id, weapon_id, send_hit, GetAmmoElapsed());
+    inherited::FireBullet(pos, shot_dir, fire_disp, cartridge, parent_id, weapon_id, send_hit, m_tracer_phase);
 }

@@ -69,14 +69,18 @@ public:
     template <typename Invokable>
     [[nodiscard]] static Task& CreateTask(Invokable func)
     {
-        return *new (AllocateTask()) Task(func);
+        Task* task = AllocateTask();
+        task->Initialize(func);
+        return *task;
     }
 
     // Create a task as child, but don't run it yet
     template <typename Invokable>
     [[nodiscard]] static Task& CreateTask(Task& parent, Invokable func)
     {
-        return *new (AllocateTask()) Task(func, &parent);
+        Task* task = AllocateTask();
+        task->Initialize(func, &parent);
+        return *task;
     }
 
     // Run task in parallel

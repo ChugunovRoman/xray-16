@@ -654,7 +654,7 @@ void CObjectHandlerPlanner::remove_item(CInventoryItem* inventory_item)
     remove_operators(&inventory_item->object());
 }
 
-#ifdef XR_PERF_METRICS
+#if XR_PERF_METRICS
 namespace
 {
 using PlannerClock = std::chrono::steady_clock;
@@ -1157,7 +1157,7 @@ void CObjectHandlerPlanner::update()
     if ((psAI_Flags.test(aiGOAPObject) && !m_use_log) || (!psAI_Flags.test(aiGOAPObject) && m_use_log))
         set_use_log(!!psAI_Flags.test(aiGOAPObject));
 #endif
-#ifdef XR_PERF_METRICS
+#if XR_PERF_METRICS
     static const bool shadow = strstr(Core.Params, "-weapon_shadow") != nullptr;
     static const bool parallel = shadow || strstr(Core.Params, "-weapon_batch") != nullptr;
     static const bool measure = parallel || strstr(Core.Params, "-weapon_profile") != nullptr;

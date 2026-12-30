@@ -162,6 +162,14 @@ private:
 
 public:
     u64 m_steps_num;
+    // Only the serial collision pass writes these during frame steps.
+    struct DiscBenchmark
+    {
+        bool enabled = false;
+        bool filter = true;
+        u32 steps = 0;
+        u64 ticks[2]{}, objects[2]{}, candidates[2]{};
+    } disc;
 
 private:
     u16 m_steps_short_num;

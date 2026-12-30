@@ -514,6 +514,13 @@
     <ClInclude Include="ai\Monsters\Zombie\zombie_state_attack_run_inline.h" />
     <ClInclude Include="ai\Monsters\Zombie\zombie_state_manager.h" />
     <ClInclude Include="ai\phantom\phantom.h" />
+    <ClInclude Include="ai\zone_tactics\combat_positions.h" />
+    <ClInclude Include="ai\zone_tactics\geometry_cache.h" />
+    <ClInclude Include="ai\zone_tactics\position_reservations.h" />
+    <ClInclude Include="ai\zone_tactics\squad_coordinator.h" />
+    <ClInclude Include="ai\zone_tactics\pair_goap.h" />
+    <ClInclude Include="ai\zone_tactics\temporary_cover.h" />
+    <ClInclude Include="ai\zone_tactics\obstacle_scan.h" />
     <ClInclude Include="ai\position_prediction.h" />
     <ClInclude Include="Ai\Stalker\ai_stalker.h" />
     <ClInclude Include="ai\stalker\ai_stalker_impl.h" />

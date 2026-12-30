@@ -666,6 +666,8 @@ void CAI_Stalker::reload(LPCSTR section)
 
 void CAI_Stalker::Die(IGameObject* who)
 {
+    if (npc_combat_stats::enabled())
+        npc_combat_stats::sample(npc_combat_stats::Event::Death);
     NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerDie);
 #if XR_PERF_METRICS
     if (m_first_phase == FirstUpdatePhase::WaitingForUpdate)
@@ -2305,7 +2307,8 @@ bool CAI_Stalker::can_kill_pick_lod_reuse() const
 {
     if (npc_perf_object_handler_lod_pick_ms <= 0 || !IsGameTypeSingle())
         return false;
-    if (!m_pick_frame_id || Device.dwTimeGlobal - m_pick_time >= u32(npc_perf_object_handler_lod_pick_ms))
+    if (!m_pick_frame_id || m_ff_cache_item == u16(-1) ||
+        Device.dwTimeGlobal - m_pick_time >= u32(npc_perf_object_handler_lod_pick_ms))
         return false;
     if (Device.m_SecondViewport.IsSVPActive() || rendered_in_main_pass())
         return false;
@@ -2454,8 +2457,9 @@ bool CAI_Stalker::UclWorkerClassify()
                 return reject(11);
         }
     }
-    // the every-frame states of the UpdateCL LOD: physics control, animation movement / collision / interactions
-    if (animation_movement_controlled() || character_physics_support()->animation_collision() ||
+    // An inactive controller is destroyed by UpdateCL. Its teardown can queue
+    // a level path on Device.seqParallel, which only the owner may mutate.
+    if (animation_movement() || character_physics_support()->animation_collision() ||
         character_physics_support()->is_interactive_motion() ||
         character_physics_support()->interactive_animation_running() || CParticlesPlayer::IsPlaying())
         return reject(12);
@@ -2692,11 +2696,10 @@ void CAI_Stalker::UpdateCL()
                     ucl_worker_event(ucl_event_object_handler); // 28-plan.md S4: main's seqParallel list is the owner's
                 else
                     Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(this, &CAI_Stalker::update_object_handler));
-#ifdef XR_PERF_METRICS
+#if XR_PERF_METRICS
                 // The speculative aim / dependency queues are main-side experiments (-pseq/-oh_ keys): not from a worker
                 if (!ucl_worker_active())
                 {
-#if XR_PERF_METRICS
                     OhDepQueue(*this, [](CAI_Stalker& npc, u32* values)
                     {
                         values[0] = npc.m_pick_frame_id;
@@ -2705,13 +2708,12 @@ void CAI_Stalker::UpdateCL()
                         values[3] = npc.m_can_kill_member;
                         values[4] = npc.m_can_kill_enemy;
                     });
-#endif
                     extern void QueueObjectHandlerAim(u16, const Fvector&);
                     // Only speculate for recent full picks. A cold shooter always uses the normal path.
                     if (m_pick_time && Device.dwTimeGlobal - m_pick_time <= 500u)
                     {
                         QueueObjectHandlerAim(ID(), eye_matrix.k);
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
                         queue_weapon_ray_geometry();
 #endif
                     }
@@ -2959,6 +2961,8 @@ void CAI_Stalker::shedule_Update(u32 DT)
     // stalker/shed/alive_period_ms / alive_period_n = the real update period of live stalkers
     if (g_Alive())
     {
+        if (npc_combat_stats::enabled())
+            npc_combat_stats::sample(npc_combat_stats::Event::Schedule, ID(), spawn_time());
         if (m_shed_alive_last_ms)
         {
             PERF_ADD(stk_shed_alive_period_ms, now_ms - m_shed_alive_last_ms);
@@ -3570,6 +3574,8 @@ void CAI_Stalker::net_Relcase(IGameObject* O)
         PERF_HOT_ZONE("CAI_Stalker::net_Relcase sight_movement");
         sight().remove_links(O);
         movement().remove_links(O);
+        const IGameObject* single = O;
+        remove_cover_links(RelcaseBatch{ &O, 1, &single });
     }
 
     if (!g_Alive())
@@ -3667,8 +3673,8 @@ void CAI_Stalker::net_RelcaseBatchOwn(const RelcaseBatch& batch)
 void CAI_Stalker::net_RelcaseBatchShared(const RelcaseBatch& batch)
 {
     // Keep cover exit finalization on the serial thread; Own may run on a worker.
-    for (u32 it = batch.count; it-- > 0;)
-        movement().remove_smart_cover_links(batch.objects[it]);
+    movement().remove_smart_cover_links(batch);
+    remove_cover_links(batch);
 
     if (!g_Alive())
         return;
@@ -4101,6 +4107,9 @@ bool CAI_Stalker::ChangeVisual(shared_str const& visual, bool save_to_server)
 
     // The pipelined bones tasks may still compute the old model (CCharacterPhysicsSupport::in_ChangeVisual does the same)
     CLevel::BonesPrepassEarlyJoin();
+    // Pending entry motions and active blends belong to the previous skeleton.
+    if (movement().in_smart_cover() || movement().target_params().cover())
+        movement().abort_smart_cover();
     // A root-mover animation (smart cover, wounded, script) holds the root bone of the old model: let go while the
     // model is ours (CGameObject::OnChangeVisual would do it after the old model is deleted); the movement comes back
     if (animation_movement())

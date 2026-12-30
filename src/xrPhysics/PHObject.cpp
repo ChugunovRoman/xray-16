@@ -383,6 +383,9 @@ void CPHObject::CollideDynamicsBroadphase()
     // both AABBs are exact (HasExactPhAABB) and this object is in the spatial DB (an unregistered one keeps a stale AABB).
     const bool aabb_filter = spatial.node_ptr != nullptr && HasExactPhAABB(this);
     constexpr float aabb_margin = 0.02f;
+    static const bool verify_disc = strstr(Core.Params, "-ph_disc_verify") != nullptr;
+    const bool check_disc = aabb_filter && m_flags.test(st_ai_disc) && ph_world->Processing() && ph_world->disc.filter;
+    const float disc_radius = check_disc ? _min(AABB.x, AABB.z) : 0.f;
     [[maybe_unused]] const bool count_pairs = xray::perf::g_perf_metrics_active && ph_world->Processing();
 
     // Corpse pairs (see CorpseRuleSide above), every path: the frame step and the local steps alike - a TryPosition
@@ -422,6 +425,43 @@ void CPHObject::CollideDynamicsBroadphase()
             continue;
         if (obj2 == this || !obj2->m_flags.test(st_dirty))
             continue;
+        if (check_disc && obj2->m_flags.test(st_ai_disc))
+        {
+            // For a certified controller both horizontal half-extents bound
+            // the probe radius. Use the smaller so this test is a subset of
+            // the old box, including its rounding allowance.
+            const Fvector& centre = obj2->spatial.sphere.P;
+            const Fvector& extent = obj2->AABB;
+            if (_abs(spatial.sphere.P.y - centre.y) > AABB.y + extent.y + aabb_margin)
+                continue;
+            const float reach = disc_radius + _min(extent.x, extent.z) + aabb_margin;
+            if (spatial.sphere.P.distance_to_xz_sqr(centre) > reach * reach)
+            {
+                if (!verify_disc)
+                    continue;
+                // Diagnostics compare only pairs accepted by the original broadphase.
+                if (_abs(spatial.sphere.P.x - centre.x) > AABB.x + extent.x + aabb_margin ||
+                    _abs(spatial.sphere.P.z - centre.z) > AABB.z + extent.z + aabb_margin ||
+                    !CPHCollideValidator::DoCollide(*this, *obj2))
+                    continue;
+                static thread_local unsigned checked = 0, missed = 0;
+                dContactGeom contact;
+                const int hit = dCollide(dSpacedGeom(), obj2->dSpacedGeom(), 1, &contact, sizeof(contact));
+                missed += hit != 0;
+                if (++checked % 100000 == 0 || hit)
+                    Msg("* [ph_disc] checked=%u missed=%u", checked, missed);
+                if (!hit)
+                    continue;
+            }
+            if (!CPHCollideValidator::DoCollide(*this, *obj2))
+                continue;
+#if XR_PERF_METRICS
+            if (count_pairs)
+                ++ai_pairs;
+#endif
+            m_collide_dyn_candidates.push_back(obj2);
+            continue;
+        }
         if (!CPHCollideValidator::DoCollide(*this, *obj2))
             continue;
         if (aabb_filter && HasExactPhAABB(obj2))
@@ -487,6 +527,8 @@ void CPHObject::CollideDynamicsBroadphase()
     if (ai_pairs)
         PERF_ADD(ph_bp_pair_ai_ai, ai_pairs);
 #endif
+    if (ph_world->disc.enabled && ph_world->Processing())
+        ph_world->disc.candidates[ph_world->disc.filter] += m_collide_dyn_candidates.size();
     PERF_ADD(ph_broadphase_candidates, m_collide_dyn_candidates.size());
 }
 

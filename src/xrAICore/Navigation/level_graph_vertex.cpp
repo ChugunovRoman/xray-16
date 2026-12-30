@@ -186,7 +186,6 @@ float CLevelGraph::mark_nodes_in_direction(u32 start_vertex_id, const Fvector& s
     if (!_valid(fDistance) || fDistance < 0.f)
         return (0.f);
     u32 dwCurNode = start_vertex_id;
-    const bool start_on_island = is_sheer_island(start_vertex_id);
     LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
 
     while (!inside(vertex(dwCurNode), finish_point) && (fCurDistance < (fDistance + EPS_L)))
@@ -198,11 +197,7 @@ float CLevelGraph::mark_nodes_in_direction(u32 start_vertex_id, const Fvector& s
         {
             const u32 next_node = value(dwCurNode, I);
             if (is_sheer_link_blocked(dwCurNode, I))
-            {
-                if (!start_on_island || !valid_vertex_id(next_node) ||
-                    vertex_plane_y(next_node) >= vertex_plane_y(dwCurNode))
-                    continue;
-            }
+                continue;
             if (valid_vertex_id(next_node) && !guard.visited(next_node))
                 choose_point(start_point, finish_point, _contour, static_cast<int>(next_node), temp_point, saved_index);
         }
@@ -240,7 +235,6 @@ float CLevelGraph::farthest_vertex_in_direction(u32 start_vertex_id, const Fvect
     if (!_valid(fDistance) || fDistance < 0.f)
         return (0.f);
     u32 dwCurNode = start_vertex_id;
-    const bool start_on_island = is_sheer_island(start_vertex_id);
     LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
 
     while (!inside(vertex(dwCurNode), finish_point) && (fCurDistance < (fDistance + EPS_L)))
@@ -252,11 +246,7 @@ float CLevelGraph::farthest_vertex_in_direction(u32 start_vertex_id, const Fvect
         {
             const u32 next_node = value(dwCurNode, I);
             if (is_sheer_link_blocked(dwCurNode, I))
-            {
-                if (!start_on_island || !valid_vertex_id(next_node) ||
-                    vertex_plane_y(next_node) >= vertex_plane_y(dwCurNode))
-                    continue;
-            }
+                continue;
             if (valid_vertex_id(next_node) && !guard.visited(next_node))
                 choose_point(start_point, finish_point, _contour, static_cast<int>(next_node), temp_point, saved_index);
         }
@@ -311,7 +301,6 @@ u32 CLevelGraph::check_position_in_direction_slow(
     Fvector2 temp;
     unpack_xz(vertex(start_vertex_id), temp.x, temp.y);
 
-    const bool start_on_island = is_sheer_island(start_vertex_id);
     LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
     float cur_sqr = _sqr(temp.x - dest.x) + _sqr(temp.y - dest.y);
     for (;;)
@@ -325,10 +314,7 @@ u32 CLevelGraph::check_position_in_direction_slow(
             if (!valid_vertex_id(next_vertex_id) || guard.visited(next_vertex_id))
                 continue;
             if (is_sheer_link_blocked(cur_vertex_id, I))
-            {
-                if (!start_on_island || vertex_plane_y(next_vertex_id) >= vertex_plane_y(cur_vertex_id))
-                    continue;
-            }
+                continue;
             CLevelVertex* v = vertex(next_vertex_id);
             unpack_xz(v, temp.x, temp.y);
             box.min = box.max = temp;
@@ -386,7 +372,6 @@ bool CLevelGraph::check_vertex_in_direction_slow(
     Fvector2 temp;
     unpack_xz(vertex(start_vertex_id), temp.x, temp.y);
 
-    const bool start_on_island = is_sheer_island(start_vertex_id);
     LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
     float cur_sqr = _sqr(temp.x - dest.x) + _sqr(temp.y - dest.y);
     for (;;)
@@ -400,10 +385,7 @@ bool CLevelGraph::check_vertex_in_direction_slow(
             if (!valid_vertex_id(next_vertex_id) || guard.visited(next_vertex_id))
                 continue;
             if (is_sheer_link_blocked(cur_vertex_id, I))
-            {
-                if (!start_on_island || vertex_plane_y(next_vertex_id) >= vertex_plane_y(cur_vertex_id))
-                    continue;
-            }
+                continue;
             unpack_xz(vertex(next_vertex_id), temp.x, temp.y);
             box.min = box.max = temp;
             box.grow(identity);
@@ -476,7 +458,6 @@ bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& star
         tpaOutputNodes.push_back(start_vertex_id);
     }
 
-    const bool start_on_island = is_sheer_island(start_vertex_id);
     LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
     float cur_sqr = _sqr(temp.x - dest.x) + _sqr(temp.y - dest.y);
     for (;;)
@@ -490,10 +471,7 @@ bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& star
             if (!valid_vertex_id(next_vertex_id) || guard.visited(next_vertex_id))
                 continue;
             if (is_sheer_link_blocked(cur_vertex_id, I))
-            {
-                if (!start_on_island || vertex_plane_y(next_vertex_id) >= vertex_plane_y(cur_vertex_id))
-                    continue;
-            }
+                continue;
             CLevelVertex* v = vertex(next_vertex_id);
             unpack_xz(v, temp.x, temp.y);
             box.min = box.max = temp;

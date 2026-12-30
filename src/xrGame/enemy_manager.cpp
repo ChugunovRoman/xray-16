@@ -46,31 +46,6 @@ constexpr u32 CQB_FAR_SELECTED_RECHECK_INTERVAL_MS = 200u;
 constexpr float CQB_INERTIA_BYPASS_DIST = 12.f;
 constexpr float CQB_INERTIA_BYPASS_MARGIN = 4.f;
 
-struct SFarEnemyRecheckSlot
-{
-    u16 object_id{u16(-1)};
-    u32 last_recheck_ms{0};
-};
-
-constexpr u32 FAR_RECHECK_SLOTS = 2048u;
-SFarEnemyRecheckSlot s_far_recheck_slots[FAR_RECHECK_SLOTS];
-
-bool due_for_far_enemy_recheck(const u16 object_id, const u32 now_ms)
-{
-    const SFarEnemyRecheckSlot& slot = s_far_recheck_slots[object_id & (FAR_RECHECK_SLOTS - 1u)];
-    if (slot.object_id != object_id)
-        return true;
-    if (now_ms < slot.last_recheck_ms)
-        return true;
-    return (now_ms - slot.last_recheck_ms) >= CQB_FAR_SELECTED_RECHECK_INTERVAL_MS;
-}
-
-void mark_far_enemy_rechecked(const u16 object_id, const u32 now_ms)
-{
-    SFarEnemyRecheckSlot& slot = s_far_recheck_slots[object_id & (FAR_RECHECK_SLOTS - 1u)];
-    slot.object_id = object_id;
-    slot.last_recheck_ms = now_ms;
-}
 } // namespace
 
 #ifdef _DEBUG
@@ -338,6 +313,7 @@ void CEnemyManager::reload(LPCSTR section)
     m_last_enemy_time = 0;
     m_last_enemy = 0;
     m_last_enemy_change = 0;
+    m_last_far_recheck = u32(-1);
     m_useful_callback.clear();
     clear_useful_callback_cache();
     VERIFY(m_ready_to_save);
@@ -579,7 +555,8 @@ bool CEnemyManager::need_update(const bool& only_wounded) const
     {
         const float sel_dist_sqr = m_object->Position().distance_to_sqr(selected()->Position());
         if (sel_dist_sqr > CQB_FAR_SELECTED_RECHECK_DIST_SQR &&
-            due_for_far_enemy_recheck(m_object->ID(), Device.dwTimeGlobal))
+            (m_last_far_recheck == u32(-1) ||
+                Device.dwTimeGlobal - m_last_far_recheck >= CQB_FAR_SELECTED_RECHECK_INTERVAL_MS))
         {
             return (true);
         }
@@ -689,7 +666,7 @@ void CEnemyManager::try_change_enemy()
     if (!should_update)
         return;
 
-    mark_far_enemy_rechecked(m_object->ID(), Device.dwTimeGlobal);
+    m_last_far_recheck = Device.dwTimeGlobal;
 
     {
         NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerEnemyInertedUpdate);

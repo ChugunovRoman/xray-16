@@ -34,7 +34,7 @@
 #include "xrEngine/Engine.h"
 #include "Level.h"
 
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
 bool use_enemy_conditions()
 {
     static const bool enabled = strstr(Core.Params, "-enemy_batch") || strstr(Core.Params, "-enemy_verify") ||
@@ -932,8 +932,10 @@ void CMemoryManager::update(const xr_vector<T>& objects, bool add_enemies, bool 
     if (cursor >= object_count)
         cursor %= object_count;
 
+    // Bound the walk by slots, including rejected items. Resume at the next
+    // slot instead of rescanning the entire tail in search of a hostile.
     const u32 slot_budget = _min(budget, object_count);
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     EnemyBatch batch;
     MemoryPreview* slot = nullptr;
     if (m_stalker && add_enemies && use_enemy_conditions() && slot_budget >= 16)
@@ -944,11 +946,10 @@ void CMemoryManager::update(const xr_vector<T>& objects, bool add_enemies, bool 
     }
 #endif
     u32 index = cursor;
-    u32 enemy_checks = 0;
     const bool skip_stalker_items = add_items && !!m_stalker;
     for (u32 i = 0; i < slot_budget; ++i)
     {
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
         auto& plan = batch.candidates;
         if (plan.available(i, batch.ready, objects.size() == object_count))
         {
@@ -989,7 +990,7 @@ void CMemoryManager::update(const xr_vector<T>& objects, bool add_enemies, bool 
         }
 #endif
         const T& object = objects[index];
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
         if (!plan.consuming || plan.invalid || plan.verify)
 #endif
         {
@@ -1013,8 +1014,7 @@ void CMemoryManager::update(const xr_vector<T>& objects, bool add_enemies, bool 
             const CEntityAlive* entity_alive = living_hostile_entity(*m_object, object.m_object);
             if (entity_alive)
             {
-                ++enemy_checks;
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
                 EnemyScope scope(batch, i, m_stalker, entity_alive, slot);
 #endif
                 bool added_enemy = false;
@@ -1061,66 +1061,12 @@ advance_cursor:
             index = 0;
     }
 
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
+#if defined(XR_ARCHITECTURE_X64)
     if (!batch.candidates.masks.empty() && !batch.candidates.invalid &&
         index != (u64(cursor) + slot_budget) % object_count)
         Msg("! [memory_candidates] final cursor mismatch");
 #endif
     cursor = index;
-
-    // When a combat budget truncates a crowded memory list (friendlies, corpses, weapons),
-    // continue scanning the remaining slots for living hostile entities up to `slot_budget`
-    // enemy checks so surviving enemies are never starved behind friendlies/items.
-    if (add_enemies && slot_budget < object_count && enemy_checks < slot_budget)
-    {
-        for (u32 i = slot_budget; i < object_count && enemy_checks < slot_budget; ++i)
-        {
-            if (index >= objects.size())
-            {
-                if (objects.empty())
-                    break;
-                index %= u32(objects.size());
-            }
-            const T& object = objects[index];
-            if (object.m_enabled && (!m_stalker || object.m_squad_mask.test(mask)))
-            {
-                const CEntityAlive* entity_alive = living_hostile_entity(*m_object, object.m_object);
-                if (entity_alive)
-                {
-                    ++enemy_checks;
-                    auto call_add_enemy = [&]()
-                    {
-                        if (profile_enabled)
-                        {
-                            const u64 start_qpc = CPU::QPC();
-                            enemy().add(entity_alive);
-                            npc_cpp_profile::add(
-                                ENpcCppProfileStage::StalkerMemoryCollectEnemyAdd, CPU::QPC() - start_qpc);
-                        }
-                        else
-                        {
-                            enemy().add(entity_alive);
-                        }
-                    };
-#if XR_PERF_METRICS && defined(XR_ARCHITECTURE_X64)
-                    if (slot)
-                    {
-                        EnemyScope scope(batch, 0u, m_stalker, entity_alive, slot);
-                        call_add_enemy();
-                    }
-                    else
-#endif
-                    {
-                        call_add_enemy();
-                    }
-                }
-            }
-
-            ++index;
-            if (index == object_count)
-                index = 0;
-        }
-    }
     add_profile_counter(collect_stage, total_start_qpc);
 }
 

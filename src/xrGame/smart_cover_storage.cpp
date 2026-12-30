@@ -40,6 +40,19 @@ storage::~storage()
     delete_data(m_descriptions);
 }
 
+// A reloaded addon can reuse this name for a new set of clips. Keep the
+// definition while a cover still holds a reference, then retire it promptly.
+void storage::forget_unused(const shared_str& id)
+{
+    const auto it = std::find_if(m_descriptions.begin(), m_descriptions.end(),
+        [&id](const auto* entry) { return entry->table_id() == id && entry->released(); });
+    if (it != m_descriptions.end())
+    {
+        xr_delete(*it);
+        m_descriptions.erase(it);
+    }
+}
+
 void storage::collect_garbage()
 {
     struct garbage

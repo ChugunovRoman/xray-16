@@ -401,6 +401,8 @@ CPHWorld::CPHWorld()
     m_previous_frame_time = 0.f;
     b_frame_mark = false;
     m_steps_num = 0;
+    disc.filter = strstr(Core.Params, "-ph_disc_off") == nullptr;
+    disc.enabled = disc.filter && strstr(Core.Params, "-ph_disc_bench") && !strstr(Core.Params, "-ph_disc_verify");
     m_steps_short_num = 0;
     m_frame_sum = 0.f;
     m_delay = 0;
@@ -934,6 +936,15 @@ void CPHWorld::Step()
 
     ++m_steps_num;
     ++m_steps_short_num;
+    // ABBA balances a changing crowd over four adjacent simulation steps.
+    const bool compare = frame_step && disc.enabled;
+    u64 started = 0;
+    if (compare)
+    {
+        disc.filter = disc.steps % 4 == 1 || disc.steps % 4 == 2;
+        disc.objects[disc.filter] += m_objects.count();
+        started = CPU::QPC();
+    }
     stats.Collision.Begin();
 
     {
@@ -974,6 +985,21 @@ void CPHWorld::Step()
     }
 
     stats.Collision.End();
+    if (compare)
+    {
+        disc.ticks[disc.filter] += CPU::QPC() - started;
+        if (++disc.steps == 200)
+        {
+            const double us = 1e6 / double(CPU::qpc_freq);
+            Msg("* [ph_ab] steps=100 old=%.1f new=%.1f objects=%llu/%llu pairs=%llu/%llu",
+                disc.ticks[0] * us, disc.ticks[1] * us, (unsigned long long)disc.objects[0],
+                (unsigned long long)disc.objects[1], (unsigned long long)disc.candidates[0],
+                (unsigned long long)disc.candidates[1]);
+            disc = {};
+            disc.enabled = true;
+        }
+    }
+
 
 #ifdef DEBUG
     for (i_object = m_objects.begin(); m_objects.end() != i_object;)

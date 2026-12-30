@@ -56,7 +56,7 @@ public:
     virtual void on_frame(CPHMovementControl* movement_control, Fvector& dest_position);
     virtual void remove_links(IGameObject* object);
     // Animation/physics cleanup belongs to the serial relcase phase, never its workers.
-    void remove_smart_cover_links(IGameObject* object);
+    void remove_smart_cover_links(const struct RelcaseBatch& batch);
     void abort_smart_cover();
     // R1 (32-frame-spikes.md): remove_links for every object of the batch, in one pass
     virtual void remove_links_batch(const struct RelcaseBatch& batch);
@@ -184,6 +184,7 @@ private:
     CPropertyStorage* m_property_storage{};
     float m_apply_loophole_direction_distance{ 4.0f };
     MotionID m_enter_animation;
+    const cover_type* m_enter_cover{};
     shared_str m_enter_cover_id{ "" };
     shared_str m_enter_loophole_id{ "" };
     mutable collide::rq_results m_ray_query_storage;

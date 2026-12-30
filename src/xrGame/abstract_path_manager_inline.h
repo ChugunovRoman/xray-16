@@ -88,18 +88,20 @@ IC void CAbstractPathManager<CLevelGraph, SBaseParameters<float, u32, u32>, u32,
     VERIFY(m_graph && m_evaluator && m_graph->valid_vertex_id(start_vertex_id) &&
         m_graph->valid_vertex_id(dest_vertex_id));
 
-    if ((m_failed_start_vertex_id == start_vertex_id) && (m_failed_dest_vertex_id == dest_vertex_id))
+    before_search(start_vertex_id, dest_vertex_id);
+    const u64 mask = m_graph->mask_signature();
+    if (m_failed_start_vertex_id == start_vertex_id && m_failed_dest_vertex_id == dest_vertex_id &&
+        m_failed_mask_signature == mask && m_failed_visited_limit == m_evaluator->max_visited_node_count &&
+        m_failed_iteration_limit == m_evaluator->max_iteration_count && m_failed_max_range == m_evaluator->max_range)
     {
-        before_search(start_vertex_id, dest_vertex_id);
         m_failed = true;
         after_search();
         m_current_index = u32(-1);
         m_intermediate_index = u32(-1);
-        m_actuality = !failed();
+        m_actuality = false;
         return;
     }
 
-    before_search(start_vertex_id, dest_vertex_id);
     // 33-level-path.md (plans/optimization_mt), sliced A*: only a search of the NPC whose level path delegate set the
     // slice (CLevelPathBuilder::process, owner = its restricted object) may be put aside
     CLevelGraph::SearchSlice*& thread_slice = CLevelGraph::search_slice();
@@ -129,6 +131,10 @@ IC void CAbstractPathManager<CLevelGraph, SBaseParameters<float, u32, u32>, u32,
 
     m_failed_start_vertex_id = start_vertex_id;
     m_failed_dest_vertex_id = dest_vertex_id;
+    m_failed_mask_signature = mask;
+    m_failed_visited_limit = m_evaluator->max_visited_node_count;
+    m_failed_iteration_limit = m_evaluator->max_iteration_count;
+    m_failed_max_range = m_evaluator->max_range;
 }
 
 TEMPLATE_SPECIALIZATION
@@ -425,14 +431,6 @@ IC void CPathManagerTemplate::invalidate_failed_info()
     reset();
     m_failed_start_vertex_id = u32(-1);
     m_failed_dest_vertex_id = u32(-1);
-}
-
-TEMPLATE_SPECIALIZATION
-IC void CPathManagerTemplate::set_failed_info(
-    const _vertex_id_type start_vertex_id, const _vertex_id_type dest_vertex_id)
-{
-    m_failed_start_vertex_id = start_vertex_id;
-    m_failed_dest_vertex_id = dest_vertex_id;
 }
 
 #undef CPathManagerTemplate

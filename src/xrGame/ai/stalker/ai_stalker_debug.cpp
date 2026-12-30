@@ -1632,7 +1632,7 @@ void CAI_Stalker::OnRender()
             return;
 
         xr_vector<IGameObject*> objects;
-        feel_vision_get(objects);
+        collect_visible(objects, false);
         if (std::find(objects.begin(), objects.end(), memory().enemy().selected()) != objects.end())
         {
             Fvector position = feel_vision_get_vispoint(const_cast<CEntityAlive*>(memory().enemy().selected()));

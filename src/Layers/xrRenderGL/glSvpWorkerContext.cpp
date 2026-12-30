@@ -2,6 +2,7 @@
 #include "xrEngine/CameraManager.h" // Device.m_SecondViewport::IsSVPFrame - the geometry gate below
 
 #include "Layers/xrRenderGL/glSvpWorkerContext.hpp"
+#include "Layers/xrRenderGL/glUploadContext.hpp"
 #include "Layers/xrRenderGL/glSvpScopeTarget.hpp"
 #include "Layers/xrRenderGL/glSvpWorkerObjects.hpp" // R16 stage 2d: per-context program/pipeline/VAO copies
 
@@ -183,15 +184,15 @@ void SvpWorkerBody()
                     // Baselines AFTER the cache reset: Invalidate() may zero the backend counters.
                     const u32 draws0 = ds.cmd_list.stat.render.calls;
                     // Drain whatever an earlier phase left behind, so each code below belongs to ITS phase.
-                    while (glGetError() != GL_NO_ERROR) {}
+                    GlTakePhaseError();
                     RImplementation.r_main.calculate_into(ds, &RImplementation.svp_calc_params);
-                    const GLenum err_calc = glGetError();
+                    const GLenum err_calc = GlTakePhaseError();
                     // The scope twin ids travelled here as raw GLuints (CRender::svp_gl_scope_tex): the worker must not
                     // read svp_seed_rt - the arm point runs after release_svp_seed_targets() and the job overlaps the next
                     // frame's capture (that null dereference was the crash in record_second_vp_geometry_into).
                     RImplementation.record_second_vp_geometry_into(ds, /*worker_targets=*/true, g_svp_scope.TwinWidth(),
                         g_svp_scope.TwinHeight(), g_svp_scope.Fbo(), g_svp_scope.TwinTextures());
-                    const GLenum err_rec = glGetError();
+                    const GLenum err_rec = GlTakePhaseError();
                     recorded_geometry = err_calc == GL_NO_ERROR && err_rec == GL_NO_ERROR;
                     if ((index % 240) == 0)
                     {

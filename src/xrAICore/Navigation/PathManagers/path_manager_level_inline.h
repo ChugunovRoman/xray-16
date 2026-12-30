@@ -112,13 +112,7 @@ IC const _index_type CLevelPathManager::get_value(const_iterator& i) const
     const _index_type next_id = this->graph->value(best_node, i);
     const _index_type cur_id = this->graph->vertex_id(best_node);
     if (this->graph->is_sheer_link_blocked(cur_id, i))
-    {
-        if (!m_start_on_sheer_island || !this->graph->valid_vertex_id(next_id) ||
-            this->graph->vertex_plane_y(next_id) >= this->graph->vertex_plane_y(cur_id))
-        {
-            return _index_type(-1);
-        }
-    }
+        return _index_type(-1);
     return next_id;
 }
 #undef TEMPLATE_SPECIALIZATION
