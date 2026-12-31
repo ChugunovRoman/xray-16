@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch.hpp"
+#include <queue>
 
 #include "game_graph.h"
 #include "AISpaceBase.hpp"
@@ -63,6 +64,87 @@ GameGraph::LEVEL_MAP const& get_levels(CGameGraph const* graph)
     return graph->header().levels();
 }
 
+namespace
+{
+// One directed shortest-path tree per batch. Do not disturb ALife's shared search engine.
+luabind::object routes_from(const CGameGraph* graph, u32 source, const luabind::object& targets, bool paths)
+{
+    lua_State* L = targets.interpreter();
+    auto result = luabind::newtable(L);
+    if (!GEnv.AISpace || graph != GEnv.AISpace->get_game_graph() || !graph ||
+        !graph->valid_vertex_id(source) || !graph->accessible(source) || luabind::type(targets) != LUA_TTABLE)
+        return result;
+
+    const u32 count = graph->header().vertex_count();
+    xr_vector<u8> wanted(count, 0);
+    u32 remaining = 0;
+    targets.push(L);
+    const auto length = lua_objlen(L, -1);
+    for (size_t i = 1; i <= length && i <= 65535; ++i)
+    {
+        lua_rawgeti(L, -1, static_cast<int>(i));
+        if (lua_type(L, -1) == LUA_TNUMBER)
+        {
+            const double id = lua_tonumber(L, -1);
+            if (id >= 0 && id < count && id == static_cast<u32>(id) && !wanted[static_cast<u32>(id)])
+            {
+                wanted[static_cast<u32>(id)] = 1;
+                ++remaining;
+            }
+        }
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+
+    using Node = std::pair<float, u32>;
+    std::priority_queue<Node, xr_vector<Node>, std::greater<Node>> open;
+    xr_vector<float> cost(count, FLT_MAX);
+    xr_vector<u32> parent(paths ? count : 0, count);
+    auto tree = luabind::newtable(L);
+    cost[source] = 0.f;
+    open.emplace(0.f, source);
+    while (remaining && !open.empty())
+    {
+        const auto [distance, id] = open.top();
+        open.pop();
+        if (distance != cost[id])
+            continue;
+        if (wanted[id])
+        {
+            --remaining;
+            result[id] = distance;
+            // Each shared prefix is exported once, after its vertices are settled.
+            if (paths)
+            {
+                for (u32 v = id; parent[v] != count;)
+                {
+                    const u32 prev = parent[v];
+                    tree[v] = prev;
+                    parent[v] = count;
+                    v = prev;
+                }
+            }
+        }
+        CGameGraph::const_iterator edge, end;
+        for (graph->begin(id, edge, end); edge != end; ++edge)
+        {
+            const u32 next = graph->value(id, edge);
+            const float weight = graph->edge_weight(edge);
+            const float value = distance + weight;
+            if (next >= count || weight < 0.f || !(value < cost[next]) || !graph->accessible(next))
+                continue;
+            cost[next] = value;
+            if (paths)
+                parent[next] = id;
+            open.emplace(value, next);
+        }
+    }
+    if (paths)
+        result["parents"] = tree;
+    return result;
+}
+} // namespace
+
 void CGameGraph::script_register(lua_State* luaState)
 {
     using namespace luabind;
@@ -79,6 +161,7 @@ void CGameGraph::script_register(lua_State* luaState)
         class_<CGameGraph>("CGameGraph")
             .def("accessible", &get_accessible1)
             .def("accessible", &get_accessible2)
+            .def("routes_from", &routes_from)
             .def("valid_vertex_id", &CGameGraph::valid_vertex_id)
             .def("vertex", &CGameGraph::vertex)
             .def("vertex_id", &CGameGraph::vertex_id)
