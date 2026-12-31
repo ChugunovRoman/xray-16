@@ -1,5 +1,7 @@
 #include "StdAfx.h"
 #include "EntityCondition.h"
+#include "MutantEvolution.h"
+#include "MutantEvolutionGod.h"
 #include "InventoryOwner.h"
 #include "CustomOutfit.h"
 #include "Inventory.h"
@@ -160,6 +162,7 @@ void CEntityCondition::reinit()
 void CEntityCondition::ChangeHealth(const float value)
 {
     VERIFY(_valid(value));
+    if (value < 0.f && mutant_evolution::god_target(m_object)) return;
     m_fDeltaHealth += (CanBeHarmed() || (value > 0)) ? value : 0;
 }
 
@@ -235,6 +238,8 @@ void CEntityCondition::UpdateCondition()
     if (GetHealth() <= 0)
         return;
     //-----------------------------------------
+    const bool evolution_god=mutant_evolution::god_target(m_object);
+    if(evolution_god) m_fDeltaHealth=std::max(0.f,m_fDeltaHealth);
     bool CriticalHealth = false;
 
     if (m_fDeltaHealth + GetHealth() <= 0)
@@ -249,6 +254,7 @@ void CEntityCondition::UpdateCondition()
     }
     //-----------------------------------------
     UpdateHealth();
+    if(evolution_god) m_fDeltaHealth=std::max(0.f,m_fDeltaHealth);
     //-----------------------------------------
     if (!CriticalHealth && m_fDeltaHealth + GetHealth() <= 0)
     {
@@ -258,6 +264,7 @@ void CEntityCondition::UpdateCondition()
     //-----------------------------------------
     UpdatePower();
     UpdateRadiation();
+    if(evolution_god) {m_fDeltaHealth=std::max(0.f,m_fDeltaHealth);m_fDeltaRadiation=std::min(0.f,m_fDeltaRadiation);}
     //-----------------------------------------
     if (!CriticalHealth && m_fDeltaHealth + GetHealth() <= 0)
     {
@@ -266,6 +273,7 @@ void CEntityCondition::UpdateCondition()
     };
     //-----------------------------------------
     UpdatePsyHealth();
+    if(evolution_god) m_fDeltaPsyHealth=std::max(0.f,m_fDeltaPsyHealth);
 
     UpdateEntityMorale();
 

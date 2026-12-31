@@ -1,4 +1,5 @@
 #include "StdAfx.h"
+#include "GWAppearance.h"
 #include "UIThemeBridge.h"
 #include "xrUICore/Windows/UIFrameWindow.h"
 #include "xrUICore/UITheme.h"
@@ -31,7 +32,7 @@ CUITaskWnd::~CUITaskWnd() { delete_data(m_pMapWnd); }
 bool CUITaskWnd::Init()
 {
     CUIXml xml;
-    if (!xml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, PDA_TASK_XML, false))
+    if (!xml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, gw::appearance::ClassicPda("ui.pda_map") ? "classic_pda_tasks.xml" : PDA_TASK_XML, false))
         return false;
 
     VERIFY(hint_wnd);
@@ -45,7 +46,7 @@ bool CUITaskWnd::Init()
 
     m_pMapWnd = xr_new<CUIMapWnd>(hint_wnd);
     m_pMapWnd->SetAutoDelete(false);
-    m_pMapWnd->Init(PDA_TASK_XML, "map_wnd");
+    m_pMapWnd->Init(gw::appearance::ClassicPda("ui.pda_map") ? "classic_pda_tasks.xml" : PDA_TASK_XML, "map_wnd");
     AttachChild(m_pMapWnd);
 
     if (auto* shade = UITheme::Named(UIHelper::CreateStatic(xml, "top_shade", this, false), "pda_tasks", "top_shade"))
@@ -113,7 +114,18 @@ bool CUITaskWnd::Init()
     m_task_wnd = xr_new<UITaskListWnd>();
     m_task_wnd->SetAutoDelete(true);
     m_task_wnd->hint_wnd = hint_wnd;
-    m_task_wnd->init_from_xml(xml, "second_task_wnd");
+    const bool classicList = gw::appearance::ClassicPda("ui.pda_tasks");
+    if (classicList == gw::appearance::ClassicPda("ui.pda_map"))
+        m_task_wnd->init_from_xml(xml, "second_task_wnd");
+    else
+    {
+        CUIXml listXml;
+        listXml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, classicList ? "classic_pda_tasks.xml" : PDA_TASK_XML);
+        m_task_wnd->init_from_xml(listXml, "second_task_wnd");
+        // The popup is attached to the map, so keep its anchor in the map's coordinate system.
+        m_task_wnd->SetWndPos(Fvector2().set(xml.ReadAttribFlt("second_task_wnd", 0, "x"),
+            xml.ReadAttribFlt("second_task_wnd", 0, "y")));
+    }
     m_task_wnd->ShowOnlySecondaryTasks(m_pSecondaryTaskItem != nullptr);
 
     m_pMapWnd->AttachChild(m_task_wnd);

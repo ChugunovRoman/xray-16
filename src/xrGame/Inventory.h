@@ -134,6 +134,7 @@ public:
     void BlockSlot(u16 slot_id);
     void UnblockSlot(u16 slot_id);
     bool IsSlotBlocked(PIItem const iitem) const;
+    bool melee_blocked() const { return IsSlotBlocked(u16(KNIFE_SLOT)); }
 
     TIItemContainer m_all;
     TIItemContainer m_ruck, m_belt;

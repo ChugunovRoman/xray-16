@@ -277,6 +277,7 @@ CLevel::~CLevel()
     }
     // D3 (plans/addon_base_building): the preview models of level.preview_model_show go with the level
     gw::preview_model::Clear();
+    mutant_evolution::clear_first_person_models();
     // RS11 (plans/addon_runtime_smarts): the shapes of level.draw_* too
     gw::world_draw::Clear();
     // destroy PSs

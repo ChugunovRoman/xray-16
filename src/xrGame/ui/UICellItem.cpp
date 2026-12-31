@@ -1,6 +1,7 @@
 #include "StdAfx.h"
 #include "xrUICore/UITheme.h"
 #include "UICellItem.h"
+#include "GWAppearance.h"
 #include "xrUICore/Cursor/UICursor.h"
 #include "inventory_item.h"
 #include "UIDragDropListEx.h"
@@ -18,8 +19,8 @@
 #include "UIHelper.h"
 
 CUICellItem* CUICellItem::m_mouse_selected_item = NULL;
-CUIXml uiXml;
-bool xml_loaded = false;
+static CUIXml cellLayouts[2];
+static bool cellLoaded[2]{};
 
 extern BOOL debug_ui_item_cell;
 
@@ -91,7 +92,12 @@ CUICellItem::~CUICellItem()
 
 void CUICellItem::init()
 {
-    if (!xml_loaded && !uiXml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, "actor_menu_item.xml", false))
+    // A live switch rebuilds the menu, but its shared cell XML survives the reset.
+    const bool modern = gw::appearance::Inventory();
+    auto& uiXml = cellLayouts[modern];
+    auto& xml_loaded = cellLoaded[modern];
+    if (!xml_loaded && !uiXml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT,
+            modern ? "myers47_actor_menu_item.xml" : "actor_menu_item.xml", false))
         return;
 
     xml_loaded = true;

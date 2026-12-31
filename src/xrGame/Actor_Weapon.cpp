@@ -70,7 +70,7 @@ void CActor::g_fireParams(const CHudItem* pHudItem, Fvector& fire_pos, Fvector& 
 
     auto* host = mutant_evolution::weapon_body(*this);
     auto* weapon = smart_cast<const CWeapon*>(pHudItem);
-    if (host && weapon && weapon->H_Parent() == this && !mutant_evolution::camera_first_person())
+    if (host && weapon && weapon->H_Parent() == this)
     {
         // Aim through the camera, but emit the bullet from the physical weapon so cover still blocks it.
         struct AimTrace

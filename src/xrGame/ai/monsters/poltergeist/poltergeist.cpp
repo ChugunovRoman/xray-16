@@ -207,6 +207,14 @@ void CPoltergeist::update_detection()
 
     SetActorVisibility(ID(), get_post_process_factor());
 
+    // Detection still runs for physical telekinesis/flames and ordinary AI.
+    // Only the human-only sensory post-process is suppressed.
+    if (mutant_evolution::mutant_psi_view_immune())
+    {
+        remove_pp_effector();
+        return;
+    }
+
     if (m_current_detection_level > 0.01f && m_detection_pp_effector_name && m_detection_pp_effector_name[0])
     {
         if (!m_detection_pp_type_index)
@@ -296,8 +304,23 @@ void CPoltergeist::Show()
     ability()->on_show();
 }
 
+bool CPoltergeist::SetPlayerLightning(bool enabled)
+{
+    if(enabled && (state_invisible || !g_Alive() || !mutant_evolution::possessed(*this)))
+        return false;
+    if(m_player_lightning.exchange(enabled,std::memory_order_acq_rel)==enabled) return true;
+    if(enabled)
+    {
+        m_current_position=Position();
+        ability()->on_hide(); // existing electric particle groups only
+    }
+    else ability()->on_show();
+    return true;
+}
 void CPoltergeist::renderable_Render(u32 context_id, IRenderable* root)
 {
+    // Retain collision/visibility to AI and bullets; suppress the mesh only.
+    if(m_player_lightning.load(std::memory_order_acquire)) return;
     Visual()->getVisData().hom_frame = Device.dwFrame;
     inherited::renderable_Render(context_id, root);
 }
@@ -307,9 +330,17 @@ void CPoltergeist::UpdateCL()
     ZoneScopedN("ucl_CPoltergeist");
     if (mutant_evolution::possessed(*this))
     {
+        // Remove a stock detection effect retained from before body possession.
+        remove_pp_effector();
         inherited::UpdateCL();
+        if(m_player_lightning.load(std::memory_order_acquire))
+        {
+            m_current_position=Position();
+            ability()->update_frame();
+        }
         return;
     }
+    if(m_player_lightning.load(std::memory_order_acquire)) SetPlayerLightning(false);
     update_detection();
     inherited::UpdateCL();
 
@@ -379,6 +410,7 @@ bool CPoltergeist::net_Spawn(CSE_Abstract* DC)
 
 void CPoltergeist::net_Destroy()
 {
+    SetPlayerLightning(false);
     inherited::net_Destroy();
     CTelekinesis::deactivate();
     Energy::disable();
@@ -388,6 +420,13 @@ void CPoltergeist::net_Destroy()
 
 void CPoltergeist::Die(IGameObject* who)
 {
+    if(m_player_lightning.load(std::memory_order_acquire))
+    {
+        m_current_position=Position();
+        SetPlayerLightning(false);
+        if(auto* control=character_physics_support()->movement();control && control->CharacterExist())
+            control->SetApplyGravity(TRUE);
+    }
     if (m_tele)
     {
         if (state_invisible)

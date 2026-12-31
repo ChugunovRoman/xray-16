@@ -324,6 +324,13 @@ void update_bodycam_death_camera(CActor* actor,int head,Fvector& point,Fvector& 
 
 void CActor::cam_Update(float dt, float fFOV)
 {
+    // Evolution returns before the normal weapon HUD FOV block below.
+    // Its human host still displays the very same active borrowed weapon.
+    if (mutant_evolution::host_hud(*this))
+    {
+        auto* weapon=smart_cast<CWeapon*>(inventory().ActiveItem());
+        psHUD_FOV=weapon?weapon->GetHudFov():psHUD_FOV_def;
+    }
     if (command_mode::camera(*this, fFOV) || mutant_evolution::camera(*this, fFOV))
         return;
 

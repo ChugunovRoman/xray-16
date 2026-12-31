@@ -67,6 +67,7 @@ private:
 
 public:
     void start_invisible_predator();
+    void evolution_player_cloak(bool value);
     void stop_invisible_predator();
 
     virtual bool in_solid_state();

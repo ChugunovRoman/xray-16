@@ -4,6 +4,10 @@
 
 class CActor;
 class CUIMiniMap;
+class CUIWindow;
+// Dedicated challenge-owned native minimap, not the actor's normal UIZoneMap.
+CUIWindow* CreateEvolutionGPS(CUIWindow* parent);
+int EvolutionGPSContactCount(CUIWindow* window);
 
 class CUIZoneMap
 {

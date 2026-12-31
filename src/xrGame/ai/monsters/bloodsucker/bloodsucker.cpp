@@ -780,10 +780,19 @@ void CAI_Bloodsucker::Hit(SHit* pHDS)
 {
     if (!collision_hit_off)
     {
+        const float health_before=GetfHealth();
         inherited::Hit(pHDS);
+        mutant_evolution::bloodsucker_after_hit(*this,health_before);
     }
 }
 
+void CAI_Bloodsucker::evolution_player_cloak(bool value)
+{
+    if(!mutant_evolution::possessed(*this))return;
+    m_visibility_state=value?partial_visibility:full_visibility;
+    m_visibility_state_last_changed_time=Device.dwTimeGlobal;
+    if(value)start_invisible_predator();else stop_invisible_predator();
+}
 void CAI_Bloodsucker::start_invisible_predator()
 {
     state_invisible = true;

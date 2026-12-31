@@ -3,6 +3,14 @@
 #include "xrUICore/UITheme.h"
 #include "bodycam_motion.h"
 #include "UIZoneMap.h"
+#include "MutantEvolution.h"
+#include "CustomMonster.h"
+#include "entity_alive.h"
+#include "ai/stalker/ai_stalker.h"
+#include "ai/monsters/basemonster/base_monster.h"
+#include "script_game_object.h"
+#include "script_game_object_impl.h"
+#include "xrEngine/StringTable/StringTable.h"
 #include "CommandMode.h"
 #include "UIGameCustom.h"
 #include "map_spot.h"
@@ -24,6 +32,199 @@
 #include "ui/UIHelper.h"
 #include "ui/UIInventoryUtilities.h"
 //////////////////////////////////////////////////////////////////////////
+
+namespace
+{
+    shared_str evolution_sector_level;
+    u8 evolution_sector_submap=u8(-1);
+
+    // Independent GPS child in the evolution dialog. Never reads the player's PDA,
+    // settings, quest locations, ordinary HUD appearance, or its contact counter.
+    class CUIEvolutionGPS final : public CUIWindow
+    {
+        CUIStatic* m_frame{};
+        CUIMiniMap* m_map{};
+        CUIStatic* m_player{};
+        CUIStatic* m_clock{};
+        CUIStatic* m_count{};
+        xr_vector<CUIStatic*> m_marks;
+        int m_displayed=0;
+        Frect m_local_map{};
+        shared_str m_level;
+        u8 m_submap=u8(-1);
+        float m_k=-1.f;
+        float m_zoom=0.f;
+        u32 m_next_scan=0;
+        struct Contact { u16 id; shared_str name; };
+        xr_vector<Contact> m_contacts;
+
+        void clear_marks()
+        {
+            m_displayed=0;
+            for(auto* marker:m_marks)marker->Show(false);
+        }
+        CUIStatic* make_static(CUIXml& xml,pcstr name)
+        {
+            auto* p=xr_new<CUIStatic>(name);
+            CUIXmlInit::InitStatic(xml,name,0,p);
+            p->SetAutoDelete(true);AttachChild(p);p->Enable(false);
+            return p;
+        }
+        void layout()
+        {
+            const float k=UI().get_current_kx();
+            if(fsimilar(k,m_k))return;
+            m_k=k;
+            constexpr float side=174.f;
+            SetAlignment(waNone);
+            SetWndRect(Frect().set(18.f*k,768.f-18.f-side,(18.f+side)*k,768.f-18.f));
+            m_frame->SetWndRect(Frect().set(0.f,0.f,side*k,side));
+            m_local_map.set(10.f*k,7.f,162.f*k,159.f);
+            m_clock->SetWndRect(Frect().set(11.f*k,158.f,77.f*k,173.f));
+            m_count->SetWndRect(Frect().set(77.f*k,158.f,163.f*k,173.f));
+            m_player->SetWndSize(Fvector2().set(8.f*k,10.f));
+            m_player->SetWndPos(Fvector2().set((86.f-4.f)*k,83.f-5.f));
+            m_level="";
+        }
+        void setup_map()
+        {
+            m_level=Level().name();
+            m_map->Initialize(m_level,"hud" DELIMITER "default");
+            m_map->SetTextureColor(color_rgba(181,156,147,230));
+            // Same real native map zoom as UIZoneMap::SetupCurrentMap.
+            m_zoom=m_local_map.width()/100.f;
+            const auto* name=m_level.c_str();
+            if(pGameIni->section_exist(name))
+            {
+                if(pGameIni->line_exist(name,"minimap_zoom"))m_zoom*=pGameIni->r_float(name,"minimap_zoom");
+            }
+            else if(g_pGameLevel->pLevel->section_exist("minimap_zoom"))
+                m_zoom*=g_pGameLevel->pLevel->r_float("minimap_zoom","value");
+            m_map->SetWndSize(Fvector2().set(m_map->BoundRect().width()*m_zoom,m_map->BoundRect().height()*m_zoom));
+            m_submap=u8(-1);m_contacts.clear();m_next_scan=0;
+        }
+        void apply_submap()
+        {
+            const u8 submap=evolution_sector_level==m_level?evolution_sector_submap:u8(-1);
+            if(submap==m_submap)return;
+            m_submap=submap;
+            string_path name;
+            if(m_submap==u8(-1))xr_strcpy(name,m_map->m_texture.c_str());
+            else xr_sprintf(name,"%s#%d",m_map->m_texture.c_str(),m_submap);
+            m_map->InitTextureEx(name,m_map->m_shader_name.c_str());
+        }
+        bool in_map(const Fvector& position,Fvector2& local)
+        {
+            local=m_map->ConvertRealToLocal(Fvector2().set(position.x,position.z),true);
+            Fvector2 abs_map,abs_root;m_map->GetAbsolutePos(abs_map);GetAbsolutePos(abs_root);
+            local.add(abs_map);local.sub(abs_root);
+            // Keep each actual marker entirely within the square native map clip.
+            return local.x>m_local_map.x1+2.f*m_k&&local.x<m_local_map.x2-2.f*m_k&&
+                   local.y>m_local_map.y1+2.f&&local.y<m_local_map.y2-2.f;
+        }
+        void scan(CCustomMonster& body)
+        {
+            if(Device.dwTimeGlobal<m_next_scan)return;
+            m_next_scan=Device.dwTimeGlobal+200;
+            m_contacts.clear();
+            const float visible_radius=.75f*std::max(m_local_map.width(),m_local_map.height())/std::max(.01f,m_zoom);
+            xr_vector<IGameObject*> nearby;
+            Level().ObjectSpace.GetNearest(nearby,body.Position(),visible_radius,&body);
+            for(auto* object:nearby)
+            {
+                auto* npc=smart_cast<CEntityAlive*>(object);
+                if(!npc||npc==&body||npc==g_actor||!npc->g_Alive()||npc->getDestroy())continue;
+                if(!smart_cast<CAI_Stalker*>(npc)&&!smart_cast<CBaseMonster*>(npc))continue;
+                m_contacts.push_back({npc->ID(),npc->cName()});
+            }
+        }
+        CUIStatic* marker_at(size_t index)
+        {
+            while(index>=m_marks.size())
+            {
+                auto* marker=xr_new<CUIStatic>("Evolution GPS contact");
+                marker->InitTexture("ui_minimap_point");
+                marker->SetStretchTexture(true);marker->SetAutoDelete(true);
+                marker->Enable(false);AttachChild(marker);
+                m_marks.push_back(marker);
+            }
+            return m_marks[index];
+        }
+
+    public:
+        CUIEvolutionGPS():CUIWindow("Evolution GPS")
+        {
+            CUIXml xml;xml.Load(CONFIG_PATH,UI_PATH,UI_PATH_DEFAULT,"gw_mutant_evolution.xml");
+            m_frame=make_static(xml,"mutant_gps:panel");
+            m_map=xr_new<CUIMiniMap>();AttachChild(m_map);
+            m_map->SetAutoDelete(true);m_map->Enable(false);
+            m_map->SetRounded(false);m_map->EnableHeading(true);
+            // Locked disables CUIMiniMap::UpdateSpots only, retaining the exact
+            // native level/heading texture transform and scissor.
+            m_map->SetLocked(true);
+            m_player=make_static(xml,"mutant_gps:player");
+            m_player->SetCustomDraw(true);
+            m_clock=make_static(xml,"mutant_gps:clock");
+            m_count=make_static(xml,"mutant_gps:contacts");
+            SetAutoDelete(true);Enable(false);layout();Show(false);
+        }
+        pcstr GetDebugType() override {return "CUIEvolutionGPS";}
+        int ContactCount() const {return m_displayed;}
+        void Draw() override
+        {
+            CUIWindow::Draw();
+            // The player marker stays above nearby overlapping NPC markers.
+            m_player->Draw();
+        }
+        void Update() override
+        {
+            auto* object=mutant_evolution::body();
+            auto* body=object?smart_cast<CCustomMonster*>(&object->object()):nullptr;
+            if(!g_pGameLevel||!body||!body->g_Alive()){clear_marks();return;}
+            layout();
+            if(m_level!=Level().name())setup_map();
+            if(m_map->BoundRect().width()<=EPS||m_map->BoundRect().height()<=EPS){clear_marks();return;}
+            apply_submap();
+            Fvector2 abs;GetAbsolutePos(abs);
+            Frect work=m_local_map;work.add(abs.x,abs.y);m_map->WorkingArea().set(work);
+            m_map->SetActivePoint(body->Position());
+            float h,p;Device.vCameraDirection.getHP(h,p);m_map->SetHeading(-h);
+            scan(*body);
+            size_t displayed=0;
+            for(const auto& entry:m_contacts)
+            {
+                auto* npc=smart_cast<CEntityAlive*>(Level().Objects.net_Find(entry.id));
+                if(!npc||npc->cName()!=entry.name||!npc->g_Alive()||npc->getDestroy())continue;
+                Fvector2 local;if(!in_map(npc->Position(),local))continue;
+                auto* marker=marker_at(displayed++);
+                marker->SetWndRect(Frect().set(local.x-2.f*m_k,local.y-2.f,local.x+2.f*m_k,local.y+2.f));
+                marker->SetTextureColor(body->is_relation_enemy(npc)?color_rgba(226,58,55,255):color_rgba(153,195,153,245));
+                marker->Show(true);
+            }
+            for(size_t i=displayed;i<m_marks.size();++i)m_marks[i]->Show(false);
+            m_displayed=int(displayed);
+            m_clock->SetText(GetGameTimeAsString(InventoryUtilities::etpTimeToMinutes).c_str());
+            string32 count;
+            xr_sprintf(count,"%s %u",CStringTable().translate("gw_evo_gps_contacts").c_str(),u32(displayed));
+            m_count->SetText(count);
+            CUIWindow::Update();
+        }
+    };
+}
+
+CUIWindow* CreateEvolutionGPS(CUIWindow* parent)
+{
+    if(!parent||!g_pGameLevel)return nullptr;
+    auto* gps=xr_new<CUIEvolutionGPS>();
+    parent->AttachChild(gps);
+    return gps; // parent owns it, Lua receives a borrowed CUIWindow
+}
+
+int EvolutionGPSContactCount(CUIWindow* window)
+{
+    if(!window||xr_strcmp(window->GetDebugType(),"CUIEvolutionGPS")!=0)return -1;
+    return static_cast<CUIEvolutionGPS*>(window)->ContactCount();
+}
 
 void CUIZoneMap::Init(bool motionIconAttached)
 {
@@ -156,7 +357,7 @@ void CUIZoneMap::Init(bool motionIconAttached)
 void CUIZoneMap::Render()
 {
     ApplyBodycamStyle();
-    if(gw_bodycam_motion::hud_active() && !command_mode::active())
+    if(m_bodycamStyle && !command_mode::active())
     {
         auto* actor=smart_cast<CActor*>(Level().CurrentViewEntity());
         if(!actor || !actor->g_Alive() || CurrentGameUI()->TopInputReceiver() || Device.Paused())return;
@@ -179,6 +380,8 @@ void CUIZoneMap::Update()
     const auto* pActor = smart_cast<CActor*>(Level().CurrentViewEntity());
     if (!pActor)
         return;
+    auto* host=smart_cast<const CAI_Stalker*>(mutant_evolution::weapon_body(*pActor));
+    if (mutant_evolution::controller_transition()) host=nullptr;
     if (command_mode::active())
     {
         UpdateRadar(command_mode::camera_position());
@@ -194,7 +397,7 @@ void CUIZoneMap::Update()
         xr_strcpy(text_str, sizeof(text_str), "");
 
         {
-            CPda* pda=pActor->GetPDA();
+            CPda* pda=host?host->GetPDA():pActor->GetPDA();
             const u32 cn = pda ? pda->ActiveContactsNum() : 0;
             if(m_bodycamStyle)
             {
@@ -216,9 +419,11 @@ void CUIZoneMap::Update()
         const u32 light=flash?255:28;
         m_bodycamLamp.SetTextureColor(color_rgba(light,0,0,255));
     }
-    UpdateRadar(Device.vCameraPosition);
+    // In possessed human mode this is the actual host's position/heading,
+    // not the invisible actor anchor or the offset third-person camera.
+    UpdateRadar(host?host->Position():Device.vCameraPosition);
     float h, p;
-    Device.vCameraDirection.getHP(h, p);
+    if (host) host->Direction().getHP(h,p);else Device.vCameraDirection.getHP(h,p);
     SetHeading(-h);
 
     if (m_clock_wnd)
@@ -328,6 +533,10 @@ void CUIZoneMap::SetupCurrentMap()
 
 void CUIZoneMap::OnSectorChanged(IRender_Sector::sector_id_t sector)
 {
+    if(evolution_sector_level!=Level().name())
+    {
+        evolution_sector_level=Level().name();evolution_sector_submap=u8(-1);
+    }
     if (!g_pGameLevel->pLevel->section_exist("sub_level_map"))
         return;
     u8 map_idx = u8(-1);
@@ -338,6 +547,7 @@ void CUIZoneMap::OnSectorChanged(IRender_Sector::sector_id_t sector)
         return;
 
     map_idx = g_pGameLevel->pLevel->r_u8("sub_level_map", s_sector);
+    evolution_sector_submap=map_idx;
     if (m_current_map_idx == map_idx)
         return;
 
@@ -356,7 +566,9 @@ void CUIZoneMap::Counter_ResetClrAnimation() { m_Counter_text.ResetColorAnimatio
 
 void CUIZoneMap::ApplyBodycamStyle()
 {
-    const bool active=gw_bodycam_motion::hud_active();
+    const auto* actor=g_pGameLevel && g_pGameLevel->bReady?smart_cast<const CActor*>(Level().CurrentViewEntity()):nullptr;
+    const bool humanHost=actor && mutant_evolution::weapon_body(*actor) && !mutant_evolution::controller_transition();
+    const bool active=gw_bodycam_motion::hud_active() && !humanHost;
     const float k=UI().get_current_kx();
     if (command_mode::active())
     {
@@ -421,7 +633,7 @@ void CUIZoneMap::ApplyBodycamStyle()
         m_aureliusStyle = false;
         m_bodycamStyle = !active;
     }
-    const bool aurelius = aurelius_hud_active() && !active;
+    const bool aurelius = aurelius_hud_active() && !active && !humanHost;
     if (aurelius)
     {
         if (!m_aureliusStyle || !fsimilar(k,m_bodycamK))

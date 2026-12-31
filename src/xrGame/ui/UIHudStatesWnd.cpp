@@ -3,6 +3,7 @@
 #include "../bodycam_motion.h"
 #include "UIHudStatesWnd.h"
 #include "Actor.h"
+#include "MutantEvolution.h"
 #include "ActorCondition.h"
 #include "EntityCondition.h"
 #include "CustomOutfit.h"
@@ -277,7 +278,8 @@ void CUIHudStatesWnd::UpdateHealth(CActor* actor)
     //		m_timer_1sec = Device.dwTimeGlobal;
     //	}
 
-    const float cur_health = actor->GetfHealth();
+    auto* host=mutant_evolution::weapon_body(*actor);
+    const float cur_health=host?host->GetfHealth()/std::max(.01f,host->GetMaxHealth()):actor->GetfHealth();
     m_ui_health_bar->SetProgressPos(iCeil(cur_health * 100.0f * 35.f) / 35.f);
     if (_abs(cur_health - m_last_health) > m_health_blink)
     {
@@ -287,9 +289,9 @@ void CUIHudStatesWnd::UpdateHealth(CActor* actor)
 
     if (m_ui_stamina_bar)
     {
-        const float cur_stamina = actor->conditions().GetPower();
+        const float cur_stamina=host?host->conditions().GetPower():actor->conditions().GetPower();
         m_ui_stamina_bar->SetProgressPos(iCeil(cur_stamina * 100.0f * 35.f) / 35.f);
-        if (!actor->conditions().IsCantSprint())
+        if (host?cur_stamina>.1f:!actor->conditions().IsCantSprint())
         {
             m_ui_stamina_bar->m_UIProgressItem.ResetColorAnimation();
         }
@@ -297,7 +299,7 @@ void CUIHudStatesWnd::UpdateHealth(CActor* actor)
 
     if (m_static_armor && m_ui_armor_bar)
     {
-        CCustomOutfit* outfit = actor->GetOutfit();
+        CCustomOutfit* outfit=host?nullptr:actor->GetOutfit();
         if (outfit)
         {
             m_static_armor->Show(true);
@@ -313,7 +315,7 @@ void CUIHudStatesWnd::UpdateHealth(CActor* actor)
 
     if (m_bleeding)
     {
-        if (actor->conditions().BleedingSpeed() > 0.01f)
+        if ((host?host->conditions().BleedingSpeed():actor->conditions().BleedingSpeed()) > 0.01f)
             m_bleeding->Show(true);
         else
             m_bleeding->Show(false);
@@ -987,6 +989,19 @@ void CUIHudStatesWnd::EnableFakeIndicators(bool enable) { m_fake_indicators_upda
 
 void CUIHudStatesWnd::Draw()
 {
+    auto* current=smart_cast<CActor*>(Level().CurrentViewEntity());
+    if (current && mutant_evolution::weapon_body(*current) && !mutant_evolution::controller_transition())
+    {
+        // Human host HP/stamina are already sourced from the real CAI_Stalker.
+        // Keep native vital UI while the existing Anthracite dialog owns ammo.
+        CUIWindow* ammo[]={m_static_weapon,m_ui_weapon_cur_ammo,m_ui_weapon_fmj_ammo,m_ui_weapon_ap_ammo,
+            m_ui_weapon_third_ammo,m_fire_mode,m_ui_weapon_sign_ammo,m_ui_weapon_icon,m_ui_grenade};
+        bool shown[std::size(ammo)]{};
+        for(size_t i=0;i<std::size(ammo);++i) if(ammo[i]) {shown[i]=ammo[i]->IsShown();ammo[i]->Show(false);}
+        inherited::Draw();
+        for(size_t i=0;i<std::size(ammo);++i) if(ammo[i]) ammo[i]->Show(shown[i]);
+        return;
+    }
     if (aurelius_hud_active() && !gw_bodycam_motion::hud_active())
     {
         CUIWindow* replaced[]={m_back,m_back_v,m_static_health,m_static_armor,m_static_weapon,

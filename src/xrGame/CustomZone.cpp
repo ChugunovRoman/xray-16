@@ -5,6 +5,8 @@
 #include "PHDestroyable.h"
 #include "Actor.h"
 #include "CommandMode.h"
+#include "CustomMonster.h"
+#include "MutantEvolution.h"
 #include "ParticlesObject.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "xrEngine/LightAnimLibrary.h"
@@ -567,6 +569,17 @@ void CCustomZone::UpdateCL()
 }
 
 // called as usual
+namespace
+{
+bool evolution_fire_contact(CGameObject* object, ALife::EHitType hit_type)
+{
+    if (!object || hit_type != ALife::eHitTypeBurn)
+        return false;
+    auto* monster = smart_cast<CCustomMonster*>(object);
+    return monster && monster->g_Alive() && mutant_evolution::possessed(*monster);
+}
+}
+
 void CCustomZone::shedule_Update(u32 dt)
 {
     PERF_PH_WAKE(xray::perf::ph_wake::Zone); // physics/corpse_wake/path/zone
@@ -592,6 +605,16 @@ void CCustomZone::shedule_Update(u32 dt)
             SZoneObjectInfo& info = (*it);
 
             info.dw_time_in_zone += dt;
+
+            // Reconcile possession changes while a small living monster is already touching fire.
+            if (m_eHitTypeBlowout == ALife::eHitTypeBurn)
+            {
+                const bool possessed = evolution_fire_contact(pObject, m_eHitTypeBlowout);
+                if (possessed)
+                    info.evolution_fire_body = true;
+                if (info.small_object && m_zone_flags.test(eIgnoreSmall))
+                    info.zone_ignore = !possessed;
+            }
 
             if ((!info.small_object && m_iDisableHitTime != -1 && (int)info.dw_time_in_zone > m_iDisableHitTime) ||
                 (info.small_object && m_iDisableHitTimeSmall != -1 &&
@@ -655,6 +678,7 @@ void CCustomZone::feel_touch_new(IGameObject* O)
 
     SZoneObjectInfo object_info;
     object_info.object = pGameObject;
+    object_info.evolution_fire_body = evolution_fire_contact(pGameObject, m_eHitTypeBlowout);
 
     if (pEntityAlive && pEntityAlive->g_Alive())
         object_info.nonalive_object = false;
@@ -666,7 +690,7 @@ void CCustomZone::feel_touch_new(IGameObject* O)
     else
         object_info.small_object = false;
 
-    if ((object_info.small_object && m_zone_flags.test(eIgnoreSmall)) ||
+    if ((object_info.small_object && m_zone_flags.test(eIgnoreSmall) && !object_info.evolution_fire_body) ||
         (object_info.nonalive_object && m_zone_flags.test(eIgnoreNonAlive)) ||
         (pArtefact && m_zone_flags.test(eIgnoreArtefact)))
         object_info.zone_ignore = true;
@@ -700,7 +724,9 @@ void CCustomZone::feel_touch_delete(IGameObject* O)
 
 bool CCustomZone::feel_touch_contact(IGameObject* O)
 {
-    if (auto *actor = smart_cast<CActor *>(O); actor && command_mode::anchor(*actor))
+    if (auto *actor = smart_cast<CActor *>(O); actor &&
+        (command_mode::anchor(*actor) ||
+         (m_eHitTypeBlowout == ALife::eHitTypeBurn && mutant_evolution::anchor(*actor))))
         return false;
     if (smart_cast<CCustomZone*>(O))
         return FALSE;
@@ -719,6 +745,10 @@ bool CCustomZone::feel_touch_contact(IGameObject* O)
     if (!((CCF_Shape*)GetCForm())->Contact(O))
         return (FALSE);
 
+    // Native shape contact already confirmed actual monster body intersection.
+    // Avoid the secondary feet-only test for a possessed body in flame.
+    if (evolution_fire_contact(object, m_eHitTypeBlowout))
+        return true;
     return (object->feel_touch_on_contact(this));
 }
 
@@ -1038,15 +1068,17 @@ void CCustomZone::PlayObjectIdleParticles(CGameObject* pObject)
 
 void CCustomZone::StopObjectIdleParticles(CGameObject* pObject)
 {
-    if (m_zone_flags.test(eIdleObjectParticlesDontStop) && !pObject->cast_actor())
-        return;
-
     CParticlesPlayer* PP = smart_cast<CParticlesPlayer*>(pObject);
     if (!PP)
         return;
 
     auto it = std::find(m_ObjectInfoMap.begin(), m_ObjectInfoMap.end(), pObject);
     if (m_ObjectInfoMap.end() == it)
+        return;
+
+    // Player fire particles must stop on exit even after leaving possession.
+    if (m_zone_flags.test(eIdleObjectParticlesDontStop) && !pObject->cast_actor() &&
+        !it->evolution_fire_body)
         return;
 
     shared_str particle_str = NULL;

@@ -6,6 +6,7 @@
 #include "StdAfx.h"
 
 #include "ShootingObject.h"
+#include "MutantEvolution.h"
 
 #include "ParticlesObject.h"
 #include "WeaponAmmo.h"
@@ -513,6 +514,7 @@ void CShootingObject::FireBullet(const Fvector& pos, const Fvector& shot_dir, fl
         l_fHitPower * cur_silencer_koef.hit_power, l_fHitPowerMonster * cur_silencer_koef.hit_power,
         fHitImpulse * cur_silencer_koef.hit_impulse, parent_id, weapon_id,
         ALife::eHitTypeFireWound, fireDistance, cartridge, m_air_resistance_factor, send_hit, aim_bullet, iShotNum);
+    if (send_hit) mutant_evolution::polter_record_shot(pos,parent_id);
 }
 void CShootingObject::FireStart() { bWorking = true; }
 void CShootingObject::FireEnd() { bWorking = false; }

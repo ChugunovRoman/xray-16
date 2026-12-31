@@ -6,6 +6,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "GWAppearance.h"
 #include "xrUICore/Static/UIStatic.h"
 #include "xrUICore/UITheme.h"
 #include "UILogsWnd.h"
@@ -95,7 +96,7 @@ void CUILogsWnd::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
 
 bool CUILogsWnd::Init()
 {
-    if (!m_uiXml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, PDA_LOGS_XML, false))
+    if (!m_uiXml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, gw::appearance::ClassicPda("ui.pda_tasks") ? "classic_pda_logs.xml" : PDA_LOGS_XML, false))
         return false;
 
     CUIXmlInit::InitWindow(m_uiXml, "main_wnd", 0, this);

@@ -20,6 +20,7 @@ public:
     CMonsterEffector(const SPPInfo& ppi, float life_time, float attack_time = 0.0f, float release_time = 0.0f,
         float spec_factor = 1.f);
     virtual bool Process(SPPInfo& pp);
+    float Remaining() const { return fLifeTime>0.f?fLifeTime:0.f; }
 };
 
 //////////////////////////////////////////////////////////////////////////
@@ -37,4 +38,5 @@ class CMonsterEffectorHit : public CEffectorCam
 public:
     CMonsterEffectorHit(float time, float amp, float periods, float power);
     virtual bool ProcessCam(SCamEffectorInfo& info);
+    float Remaining() const { return fLifeTime>0.f?fLifeTime:0.f; }
 };

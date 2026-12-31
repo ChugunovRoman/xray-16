@@ -11,6 +11,19 @@
 #include "action_planner_action_script.h"
 
 class CAI_Stalker;
+struct SHit;
+class CEntityAlive;
+
+namespace npc_fists
+{
+void orient(CAI_Stalker& npc);
+bool urgent(CAI_Stalker& npc);
+bool deliver(CEntityAlive& target, SHit& hit, bool elbow = false);
+void mark_block(const SHit& hit);
+void cancel_contact(const SHit* hit);
+pcstr motion(CAI_Stalker& npc, float& speed);
+void block(CAI_Stalker& npc, SHit& hit);
+}
 
 class CStalkerCombatPlanner : public CActionPlannerActionScript<CAI_Stalker>
 {

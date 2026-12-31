@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "GWAppearance.h"
 #include "xrUICore/Static/UIStatic.h"
 #include "xrUICore/UITheme.h"
 #include "Common/object_broker.h"
@@ -62,7 +63,9 @@ CUIInventoryUpgradeWnd::~CUIInventoryUpgradeWnd()
 bool CUIInventoryUpgradeWnd::Init()
 {
     CUIXml uiXml;
-    if (!uiXml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, g_inventory_upgrade_xml, false))
+    const bool modern = gw::appearance::Upgrade();
+    const auto layout = modern ? "myers47_inventory_upgrade.xml" : g_inventory_upgrade_xml;
+    if (!uiXml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, layout, false))
         return false;
 
     CUIXmlInit::InitWindow(uiXml, "main", 0, this);
@@ -70,6 +73,11 @@ bool CUIInventoryUpgradeWnd::Init()
     m_ink_texture = uiXml.ReadAttrib("inking", 0, "texture");
 
     m_background = UITheme::Named(UIHelper::CreateStatic(uiXml, "background", this, false), "actor_menu", "upgrade_background", "upgrade");
+    if (modern)
+    {
+        UIHelper::CreateStatic(uiXml, "service_name", this, false);
+        UIHelper::CreateStatic(uiXml, "service_quote", this, false);
+    }
     m_item = UIHelper::CreateStatic(uiXml, "item_static", this, false);
     m_back = UIHelper::CreateNormalWindow(uiXml, "back", this, false);
     m_scheme_wnd = UIHelper::CreateNormalWindow(uiXml, "scheme", this);
@@ -188,6 +196,22 @@ void CUIInventoryUpgradeWnd::InitInventory(CUICellItem* cellItem, bool can_upgra
 
     m_inv_item = static_cast<PIItem>(cellItem ? cellItem->m_pData : nullptr);
     // Загружаем картинку
+    if (auto title = smart_cast<CUIStatic*>(FindChild("service_name")))
+        title->SetText(m_inv_item ? m_inv_item->NameItem() : "");
+    if (auto value = smart_cast<CUIStatic*>(FindChild("service_quote")))
+    {
+        value->SetText("");
+        if (m_inv_item && m_inv_item->IsUsingCondition())
+        {
+            string256 text;
+            luabind::functor<LPCSTR> quote;
+            LPCSTR cost = "";
+            if (GEnv.ScriptEngine->functor("inventory_upgrades.repair_quote", quote))
+                cost = quote(m_inv_item->m_section_id.c_str(), m_inv_item->GetCondition());
+            xr_sprintf(text, "%.1f%%     %s", m_inv_item->GetCondition() * 100.f, cost ? cost : "");
+            value->SetText(text);
+        }
+    }
     if (m_item && m_inv_item)
     {
         RefreshWeaponItemPortrait();
@@ -410,6 +434,9 @@ void CUIInventoryUpgradeWnd::AskUsing(LPCSTR text, LPCSTR upgrade_name)
 
 void CUIInventoryUpgradeWnd::OnMesBoxYes()
 {
+    auto menu = smart_cast<CUIActorMenu*>(m_pParentWnd);
+    if (!menu || !m_inv_item || menu->get_upgrade_item() != m_inv_item)
+        return;
     if (get_manager().upgrade_install(*m_inv_item, m_cur_upgrade_id, false))
     {
         VERIFY(m_pParentWnd);

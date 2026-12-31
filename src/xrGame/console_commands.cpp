@@ -1179,13 +1179,15 @@ void get_files_list(xr_vector<shared_str>& files, LPCSTR dir, LPCSTR file_ext)
 
 #include "UIGameCustom.h"
 
+namespace gw_save { bool resolve(string_path& name); extern thread_local bool packet_saved; }
+
 class CCC_ALifeSave : public IConsole_Command
 {
 public:
     CCC_ALifeSave(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = true; };
     virtual void Execute(LPCSTR args)
     {
-        if (mutant_evolution::prepared())
+        if (mutant_evolution::prepared() && !mutant_evolution::can_player_save())
             return;
 
 #if 0
@@ -1204,6 +1206,11 @@ public:
             Msg("cannot make saved game because actor is dead :(");
             return;
         }
+        // The notification, screenshot and packet must agree with the slot used by ALife.
+        string_path resolved;
+        xr_strcpy(resolved, args ? args : "");
+        if (!gw_save::resolve(resolved)) return;
+        args = resolved;
         // game_on_before_save (plans/addon_api_ideas, group plugin, P21): Lua and the plugins may cancel the save. The
         // quick save key, the save dialog, xr_effects and game_save of a plugin all come here
         {
@@ -1221,6 +1228,7 @@ public:
         string_path S, S1;
         S[0] = 0;
         strncpy_s(S, sizeof(S), args, MAX_PATH - 1);
+        gw_save::packet_saved = false;
 
 #ifdef DEBUG
         CTimer timer;
@@ -1252,6 +1260,8 @@ public:
 #ifdef DEBUG
         Msg("Game save overhead  : %f milliseconds", timer.GetElapsed_sec() * 1000.f);
 #endif
+        // Keep the previous preview and suppress success feedback on a failed commit.
+        if (!gw_save::packet_saved) return;
         const bool compat = ClearSkyMode || ShadowOfChernobylMode;
         StaticDrawableWrapper* _s = CurrentGameUI()->AddCustomStatic("game_saved", true, compat ? 3.0f : -1.0f);
 
@@ -1287,7 +1297,7 @@ public:
     CCC_ALifeLoadFrom(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = true; };
     virtual void Execute(LPCSTR args)
     {
-        if (mutant_evolution::prepared())
+        if (mutant_evolution::prepared() && !mutant_evolution::player_saves_unlocked())
             return;
 
         string_path saved_game;

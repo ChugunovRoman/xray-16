@@ -539,13 +539,27 @@ bool CALifeUpdateManager::change_level(NET_Packet& net_packet)
         xr_strcpy(autoave_name, mutant_evolution::travel_save_name);
     else
         strconcat(sizeof(autoave_name), autoave_name, Core.UserName, " - ", "autosave");
-    LPCSTR temp0 = strchr(m_server_command_line->c_str(), '/');
-    VERIFY(temp0);
-    string256 temp;
-    *m_server_command_line = strconcat(sizeof(temp), temp, autoave_name, temp0);
-
-    save(autoave_name, !evolution, evolution);
-    gw::addons::events::MarkLevelChange(); // the next ALife start (loading this autosave) is a level change
+    const bool saved = save(autoave_name, !evolution, evolution);
+    if (saved)
+    {
+        if (!evolution)
+        {
+            // A challenge may have redirected the transition to its only slot.
+            xr_strcpy(autoave_name, m_save_name);
+            if (pstr dot = strrchr(autoave_name, '.')) *dot = 0;
+        }
+        LPCSTR temp0 = strchr(m_server_command_line->c_str(), '/');
+        VERIFY(temp0);
+        string_path temp;
+        *m_server_command_line = strconcat(sizeof(temp), temp, autoave_name, temp0);
+        gw::addons::events::MarkLevelChange();
+    }
+    else
+    {
+        Msg("! [save] level change cancelled, transition file not committed");
+        m_changing_level = false;
+        if (evolution) mutant_evolution::cancel_level_change();
+    }
 
     graph().actor()->m_tGraphID = safe_graph_vertex_id;
     graph().actor()->m_tNodeID = safe_level_vertex_id;
@@ -562,7 +576,7 @@ bool CALifeUpdateManager::change_level(NET_Packet& net_packet)
         holder->o_Angle = holder_safe_angles;
     }
 
-    return (true);
+    return saved;
 }
 
 #include "xrEngine/IGame_Persistent.h"

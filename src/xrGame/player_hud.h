@@ -186,6 +186,7 @@ public:
     void load(const shared_str& model_name);
     void load_default() { load("actor_hud_05"); };
     void update(const Fmatrix& trans);
+    u32 play_fists(pcstr clip, float speed, bool mix);
     void render_hud(u32 context_id, IRenderable* root);
     void render_item_ui() const;
     bool render_item_ui_query() const;
@@ -262,3 +263,19 @@ private:
 };
 
 extern player_hud* g_player_hud[2]; // 0 - right hand | 1 - left hand
+
+class CActor;
+namespace gw_fists
+{
+bool press(CActor&, int);
+void release(CActor&, int);
+bool visible();
+bool defer_knife(const CActor&);
+enum class Body { Off, Raise, Idle, Walk, Run, Sprint, Left, Right, Enter, Hold, Exit, Lower };
+Body body(const CActor&);
+float progress();
+pcstr stride_clip();
+float stride_phase();
+void pose(const Fmatrix& camera, Fvector& offset);
+void reset_model();
+}

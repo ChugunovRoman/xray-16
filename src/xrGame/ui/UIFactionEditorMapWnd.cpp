@@ -1,6 +1,13 @@
 #include "StdAfx.h"
 
 #include "UIFactionEditorMapWnd.h"
+#include "Level.h"
+#include "xrEngine/xr_object.h"
+#include "ai_space.h"
+#include "xrAICore/Navigation/game_graph.h"
+#include "xrServer_Objects_ALife_Monsters.h"
+#include "alife_simulator.h"
+#include "alife_object_registry.h"
 
 #include "UIMapWnd.h"
 #include "UIXmlInit.h"
@@ -106,6 +113,46 @@ bool CUIFactionEditorMapWnd::SetPointVisual(u32 logical_id, pcstr owner_faction,
     return m_mapWnd->SetExternalPointVisual(logical_id, owner_faction, icon_texture) ||
         m_spawnSource.ExternalSmart(logical_id) != nullptr;
 }
+
+namespace { constexpr u32 evolution_player_marker = 0xFFFFFFFEu; }
+
+void CUIFactionEditorMapWnd::BeginEvolutionRuntimePoints() { if (m_mapWnd) m_mapWnd->BeginRuntimePoints(); }
+void CUIFactionEditorMapWnd::EndEvolutionRuntimePoints() { if (m_mapWnd) m_mapWnd->EndRuntimePoints(); }
+
+bool CUIFactionEditorMapWnd::SetEvolutionSquad(u32 id, u32 color, pcstr hint)
+{
+    if (!m_mapWnd || m_gamedataRoot.size() || !g_pGameLevel || !ai().get_alife() ||
+        !ai().get_game_graph() || id >= 0xFFFFu)
+        return false;
+    auto* squad = smart_cast<CSE_ALifeOnlineOfflineGroup*>(ai().alife().objects().object(static_cast<u16>(id), true));
+    if (!squad || squad->squad_members().empty() || !ai().game_graph().valid_vertex_id(squad->m_tGraphID))
+        return false;
+    const auto& levelName = ai().game_graph().header().level(ai().game_graph().vertex(squad->m_tGraphID)->level_id()).name();
+    Fvector pos = squad->draw_level_position();
+    // Exactly as the usual war map: live commander position online, real ALife interpolated position offline.
+    if (squad->m_bOnline)
+        if (auto* commander = Level().Objects.net_Find(squad->squad_members().begin()->first))
+            pos = commander->Position();
+    return m_mapWnd->SetRuntimePoint(id, levelName.c_str(), pos, "ui_pda2_squad_leader", color, hint, false);
+}
+
+bool CUIFactionEditorMapWnd::SetEvolutionPlayer(u32 id, pcstr hint)
+{
+    if (!m_mapWnd || m_gamedataRoot.size() || !g_pGameLevel || id >= 0xFFFFu)
+        return false;
+    auto* obj = Level().Objects.net_Find(static_cast<u16>(id));
+    if (!obj)
+        return false;
+    return m_mapWnd->SetRuntimePoint(evolution_player_marker, Level().name().c_str(), obj->Position(),
+        "ui\\gw_evolution\\pda\\map_player", 0xFFFFFFFFu, hint, true);
+}
+
+void CUIFactionEditorMapWnd::ClearEvolutionPlayer() { if (m_mapWnd) m_mapWnd->RemoveRuntimePoint(evolution_player_marker); }
+u32 CUIFactionEditorMapWnd::EvolutionRuntimePointCount() const { return m_mapWnd ? m_mapWnd->RuntimePointCount() : 0; }
+bool CUIFactionEditorMapWnd::HasEvolutionRuntimePoint(u32 id) const { return m_mapWnd && m_mapWnd->HasRuntimePoint(id); }
+Fvector CUIFactionEditorMapWnd::EvolutionRuntimePointPosition(u32 id) const { return m_mapWnd ? m_mapWnd->RuntimePointPosition(id) : Fvector().set(0.f, 0.f, 0.f); }
+pcstr CUIFactionEditorMapWnd::EvolutionRuntimePointLevel(u32 id) const { return m_mapWnd ? m_mapWnd->RuntimePointLevel(id) : ""; }
+pcstr CUIFactionEditorMapWnd::EvolutionRuntimePointIcon(u32 id) const { return m_mapWnd ? m_mapWnd->RuntimePointIcon(id) : ""; }
 
 void CUIFactionEditorMapWnd::Reload()
 {

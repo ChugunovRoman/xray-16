@@ -7,6 +7,7 @@
 #include "UIMessagesWindow.h"
 #include "UIZoneMap.h"
 #include "Actor.h"
+#include "MutantEvolution.h"
 #include "ActorCondition.h"
 #include "EntityCondition.h"
 #include "CustomOutfit.h"
@@ -293,7 +294,9 @@ void CUIMainIngameWnd::Draw()
 
     UIMotionIcon->SetNoise((s16)(0xffff & iFloor(pActor->m_snd_noise * 100.0f)));
 
-    const bool bodycam=gw_bodycam_motion::hud_active();
+    const bool humanHost=mutant_evolution::weapon_body(*pActor) && !mutant_evolution::controller_transition();
+    const bool bodycam=gw_bodycam_motion::hud_active() && !humanHost;
+    const bool aurelius=aurelius_hud_active() && !humanHost;
     xr_vector<std::pair<CUIWindow*,Frect>> bodycam_positions;
     xr_vector<std::pair<CUIWindow*,bool>> bodycam_hidden;
     auto move_bodycam=[&](CUIWindow* w,float x,float y,float width,float height){if(w){const auto p=w->GetWndPos(),s=w->GetWndSize();bodycam_positions.emplace_back(w,Frect().set(p.x,p.y,p.x+s.x,p.y+s.y));w->SetWndRect(Frect().set(x,y,x+width,y+height));}};
@@ -310,7 +313,7 @@ void CUIMainIngameWnd::Draw()
             m_ind_boost_weight,m_ind_boost_health,m_ind_boost_power,m_ind_boost_rad};
         for(int i=0;i<8;++i) move_bodycam(boost[i],1024.f-(342.f-i*20.f)*UI().get_current_kx(),626.f,16.f*UI().get_current_kx(),18.f);
     }
-    else if (aurelius_hud_active())
+    else if (aurelius)
     {
         // Keep native effects above HUD08's health row, anchored to the bottom-left.
         constexpr float sy = 768.f / 1440.f;
@@ -329,7 +332,7 @@ void CUIMainIngameWnd::Draw()
     UIZoneMap->visible = true;
     bool tmp = UIMotionIcon->IsShown();
     // The legacy noise/visibility arcs can be children of the minimap frame.
-    if(bodycam || aurelius_hud_active())UIMotionIcon->Show(false);
+    if(bodycam || aurelius)UIMotionIcon->Show(false);
     UIZoneMap->Render();
 
     UIMotionIcon->Show(false);
@@ -366,7 +369,8 @@ void CUIMainIngameWnd::Update()
     UIZoneMap->Update();
 
     //	UIHealthBar.SetProgressPos	(m_pActor->GetfHealth()*100.0f);
-    UIMotionIcon->SetPower(pActor->conditions().GetPower() * 100.0f);
+    auto* host=mutant_evolution::weapon_body(*pActor);
+    UIMotionIcon->SetPower((host?host->conditions().GetPower():pActor->conditions().GetPower())*100.f);
 
     UpdatePickUpItem();
 

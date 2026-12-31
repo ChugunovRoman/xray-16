@@ -481,6 +481,20 @@ void CUIActorMenu::UpdatePrices()
 
     m_ActorTradeBar->UpdateData(actor_price, actor_weight);
     m_PartnerTradeBar->UpdateData(partner_price, partner_weight);
+    if (auto balance = smart_cast<CUIStatic*>(m_ActorTradeBar->FindChild("balance")))
+    {
+        const bool mixed = m_pLists[eTradePartnerList]->ItemsCount() && m_pLists[eTradeActorList]->ItemsCount();
+        balance->Show(mixed);
+        if (mixed)
+        {
+            string128 text;
+            const bool debit = partner_price > actor_price;
+            const u32 delta = debit ? partner_price - actor_price : actor_price - partner_price;
+            xr_sprintf(text, "%s %u %s", StringTable().translate(debit ? "gw_inv_debit" : "gw_inv_credit").c_str(),
+                delta, StringTable().GetCurrency().c_str());
+            balance->SetText(text);
+        }
+    }
 }
 
 void CUIActorMenu::OnBtnPerformTrade(CUIWindow* w, void* d)

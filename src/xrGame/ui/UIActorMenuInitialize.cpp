@@ -1,5 +1,6 @@
 #include "StdAfx.h"
 #include "UIThemeBridge.h"
+#include "GWAppearance.h"
 #include "xrUICore/Static/UIStatic.h"
 #include "xrUICore/UITheme.h"
 #include "UIActorMenu.h"
@@ -74,7 +75,8 @@ void CUIActorMenu::Construct()
     m_UIPropertiesBox->SetWindowName("property_box");
 
     m_message_box_yes_no = xr_new<CUIMessageBoxEx>();
-    if (!m_message_box_yes_no->InitMessageBox("message_box_yes_no"))
+    if ((!gw::appearance::Upgrade() || !m_message_box_yes_no->InitMessageBox("gw_service_confirm")) &&
+        !m_message_box_yes_no->InitMessageBox("message_box_yes_no"))
         xr_delete(m_message_box_yes_no);
     else
     {
@@ -129,7 +131,8 @@ void CUIActorMenu::Construct()
     else
     {
         CUIXml actorMenuXml;
-        actorMenuXml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, ACTOR_MENU_XML);
+        actorMenuXml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT,
+            gw::appearance::Inventory() ? "myers47_actor_menu.xml" : ACTOR_MENU_XML);
         InitializeUniversal(actorMenuXml);
         InitSounds(actorMenuXml);
     }
@@ -283,7 +286,18 @@ void CUIActorMenu::InitializeUniversal(CUIXml& uiXml)
 
         if (conditionIndicator)
         {
-            m_pLists[id]->SetConditionIndicator(UIHelper::CreateProgressBar(uiXml, conditionIndicator, this, false));
+            auto indicator = UIHelper::CreateProgressBar(uiXml, conditionIndicator, this, false);
+            list->SetConditionIndicator(indicator);
+            if (indicator && uiXml.NavigateToNode("slot_condition"))
+            {
+                auto label = UIHelper::CreateStatic(uiXml, "slot_condition", list);
+                const auto pos = indicator->GetWndPos();
+                const auto origin = list->GetWndPos();
+                label->SetWndPos({pos.x - origin.x, pos.y - origin.y - 16.f});
+                label->SetWindowName("slot_condition");
+                label->SetWidth(indicator->GetWidth());
+                label->Enable(false);
+            }
         }
         if (highlight && uiXml.NavigateToNode(highlight))
         {
@@ -313,6 +327,11 @@ void CUIActorMenu::InitializeUniversal(CUIXml& uiXml)
     }
 
     m_ActorStateInfo->init_from_xml(uiXml, "actor_state_info");
+    if (auto count = UIHelper::CreateStatic(uiXml, "belt_count", this, false))
+    {
+        count->SetWindowName("belt_count");
+        count->Enable(false);
+    }
     AttachChild(m_ActorStateInfo);
 
     m_trade_button = UIHelper::Create3tButton(uiXml, "trade_button", this, false);
@@ -326,7 +345,7 @@ void CUIActorMenu::InitializeUniversal(CUIXml& uiXml)
     m_partner_equipment_caption = UIHelper::CreateStatic(uiXml, "partner_equipment_caption", this, false);
 
     m_ItemInfo = xr_new<CUIItemInfo>();
-    m_ItemInfo->InitItemInfo(ACTOR_MENU_ITEM_XML);
+    m_ItemInfo->InitItemInfo(gw::appearance::Inventory() ? "myers47_actor_menu_item.xml" : ACTOR_MENU_ITEM_XML);
     //-	m_ItemInfo->SetAutoDelete			(true);
     //-	AttachChild							(m_ItemInfo);
 
@@ -335,7 +354,7 @@ void CUIActorMenu::InitializeUniversal(CUIXml& uiXml)
         m_upgrade_info = xr_new<UIInvUpgradeInfo>();
         m_upgrade_info->SetAutoDelete(true);
         AttachChild(m_upgrade_info);
-        m_upgrade_info->init_from_xml(ACTOR_MENU_ITEM_XML);
+        m_upgrade_info->init_from_xml(gw::appearance::Upgrade() ? "myers47_actor_menu_item.xml" : ACTOR_MENU_ITEM_XML);
     }
 }
 
@@ -579,6 +598,25 @@ void CUIActorMenu::InitCallbacks()
 
     BindDragDropListEvents(m_pLists[eInventoryKnifeList]);
     BindDragDropListEvents(m_pLists[eInventoryPistolList]);
+    // Per-list skins stay outside the item stack and do not capture mouse input.
+    if (gw::appearance::Inventory())
+    {
+        for (auto list : m_pLists)
+        {
+            if (!list) continue;
+            for (auto name : { "gw_reflex_hover", "gw_reflex_chosen" })
+            {
+                auto layer = xr_new<CUIStatic>(name);
+                layer->SetAutoDelete(true);
+                layer->SetWindowName(name);
+                layer->InitTexture(list->GetVirtualCells() ? "gw_reflex_fill" : name);
+                layer->SetStretchTexture(true);
+                layer->SetCustomDraw(true);
+                layer->Enable(false);
+                list->AttachChild(layer);
+            }
+        }
+    }
     BindDragDropListEvents(m_pLists[eInventoryAutomaticList]);
 
     BindDragDropListEvents(m_pLists[eInventoryBackpackList]);

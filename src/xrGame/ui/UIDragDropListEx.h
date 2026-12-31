@@ -145,6 +145,7 @@ public:
 
     const Ivector2 GetVirtualCellsAlignment() { return m_virtual_cells_alignment; };
     int ScrollPos();
+    void RestoreGridView(void* selectedData, int previousScroll);
     void ReinitScroll();
     void GetClientArea(Frect& r);
     Fvector2 GetDragItemPosition();

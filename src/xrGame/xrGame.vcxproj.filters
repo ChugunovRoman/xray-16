@@ -4722,6 +4722,9 @@
     <ClInclude Include="addon_slots.h">
       <Filter>Core\Addons</Filter>
     </ClInclude>
+    <ClInclude Include="ui\GWAppearance.h">
+      <Filter>Core\Addons</Filter>
+    </ClInclude>
     <ClInclude Include="addon_object_events.h">
       <Filter>Core\Addons</Filter>
     </ClInclude>
@@ -4753,6 +4756,9 @@
       <Filter>Core\Client\Effectors\Actor</Filter>
     </ClInclude>
     <ClInclude Include="ai\Monsters\ai_monster_effector.h">
+      <Filter>Core\Client\Effectors\monsters_%3f%3f%3f</Filter>
+    </ClInclude>
+    <ClInclude Include="ai\monsters\mutant_psi_effectors.h">
       <Filter>Core\Client\Effectors\monsters_%3f%3f%3f</Filter>
     </ClInclude>
     <ClInclude Include="pp_effector_custom.h">
@@ -4787,6 +4793,9 @@
     </ClInclude>
     <ClInclude Include="CommandMode.h" />
     <ClInclude Include="MutantEvolution.h">
+      <Filter>Core\Client\Level</Filter>
+    </ClInclude>
+    <ClInclude Include="MutantEvolutionGod.h">
       <Filter>Core\Client\Level</Filter>
     </ClInclude>
     <ClInclude Include="Level_Bullet_Manager.h">

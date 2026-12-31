@@ -125,6 +125,11 @@ bool CAI_Stalker::is_nearby_idle_state_optimization_candidate() const
 
 ALife::ERelationType CAI_Stalker::tfGetRelationType(const CEntityAlive* tpEntityAlive) const
 {
+    if (tpEntityAlive)
+    {
+        const int relation=mutant_evolution::controller_relation(*this,*tpEntityAlive);
+        if (relation) return relation>0?ALife::eRelationTypeFriend:ALife::eRelationTypeEnemy;
+    }
     // Possession exposes the existing fighter as an enemy without changing faction goodwill.
     if (tpEntityAlive && tpEntityAlive != this)
         if (const auto* stalker = smart_cast<const CAI_Stalker*>(tpEntityAlive))

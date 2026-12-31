@@ -89,6 +89,16 @@ public:
     IC CAI_Stalker& object() const;
     IC stalker_movement_params const& current_params() const;
     IC stalker_movement_params& target_params();
+    // Only the directly controlled real NPC bypasses native path/update;
+    // expose its genuine player locomotion state to the stock animator.
+    void SetEvolutionPlayerMotion(EBodyState body, EMovementType motion, float speed)
+    {
+        m_current.m_body_state=m_target.m_body_state=body;
+        m_current.m_movement_type=m_target.m_movement_type=motion;
+        m_current.m_mental_state=m_target.m_mental_state=eMentalStateDanger;
+        m_speed=speed;
+        set_desirable_speed(speed);
+    }
 
 public:
     virtual void on_build_path();

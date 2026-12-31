@@ -5,9 +5,12 @@
 #include "xrUICore/ScrollBar/UIScrollBar.h"
 #include "Common/object_broker.h"
 #include "UICellItem.h"
+#include "UIActorMenu.h"
 #include "xrUICore/Cursor/UICursor.h"
 //Alundaio
 #include "Inventory.h"
+#include "xrUICore/Static/UIStatic.h"
+#include "xrUICore/ProgressBar/UIProgressBar.h"
 //-Alundaio
 
 extern int g_inv_highlight_equipped;
@@ -501,12 +504,21 @@ void CUIDragDropListEx::Update()
     }
     if (m_condition_indicator)
     {
-        float condition = 0.0f;
-        if (ItemsCount())
+        const PIItem itm = ItemsCount() ? static_cast<PIItem>(GetItemIdx(0)->m_pData) : nullptr;
+        const bool present = itm && itm->IsUsingCondition();
+        m_condition_indicator->Show(present);
+        auto label = smart_cast<CUIStatic*>(FindChild("slot_condition"));
+        if (label)
+            label->Show(present);
+        if (!present)
+            return;
+        const float condition = itm->GetCondition();
+        if (label)
         {
-            const PIItem itm = static_cast<PIItem>(GetItemIdx(0)->m_pData);
-            if (itm)
-                condition = iCeil(itm->GetCondition() * 15.0f) / 15.0f;
+            string32 text;
+            xr_sprintf(text, "%.0f%%", condition * 100.f);
+            if (!label->GetText() || xr_strcmp(label->GetText(), text))
+                label->SetText(text);
         }
         m_condition_indicator->SetProgressPos(condition);
     }
@@ -583,6 +595,27 @@ const Ivector2& CUIDragDropListEx::CellSize() { return m_container->CellSize(); 
 const Ivector2& CUIDragDropListEx::CellsSpacing() { return m_container->CellsSpacing(); }
 void CUIDragDropListEx::SetCellSize(const Ivector2 new_sz) { m_container->SetCellSize(new_sz); }
 void CUIDragDropListEx::SetCellsSpacing(const Ivector2& new_sz) { m_container->SetCellsSpacing(new_sz); }
+void CUIDragDropListEx::RestoreGridView(void* selectedData, int previousScroll)
+{
+    m_selected_item = nullptr;
+    if (selectedData)
+    {
+        for (u32 i = 0; i < ItemsCount(); ++i)
+        {
+            auto* item = GetItemIdx(i);
+            if (item->m_pData != selectedData)
+                continue;
+            m_selected_item = item;
+            const auto top = iFloor(item->GetWndPos().y);
+            const auto bottom = iCeil(item->GetWndPos().y + item->GetHeight());
+            previousScroll = _min(top, _max(previousScroll, bottom - iFloor(GetHeight())));
+            break;
+        }
+    }
+    m_vScrollBar->SetScrollPos(_max(0, previousScroll));
+    OnScrollV(m_vScrollBar, nullptr);
+}
+
 int CUIDragDropListEx::ScrollPos() { return m_vScrollBar->GetScrollPos(); }
 void CUIDragDropListEx::SetItem(CUICellItem* itm) // auto
 {
@@ -1203,8 +1236,20 @@ void CUICellContainer::Draw()
     // fill cell buffer
     u32 max_prim_cnt = ((tgt_cells.width() + 1) * (tgt_cells.height() + 1) * 6);
 
+    auto list = m_pParentDragDropList;
+    const bool slot = list->GetVirtualCells();
+    auto hover = smart_cast<CUIStatic*>(list->FindChild("gw_reflex_hover"));
+    auto chosen = smart_cast<CUIStatic*>(list->FindChild("gw_reflex_chosen"));
     CUIStatic* highlighter = m_pParentDragDropList->GetHighlighter();
-    if (highlighter && highlighter->IsShown())
+    // Keep the original target feedback during dragging. A compatible equipment
+    // slot under the cursor already has its own full-size hover surface.
+    const bool target = highlighter && highlighter->IsShown() &&
+        (!hover || CUIDragDropListEx::m_drag_item || !list->CursorOverWindow());
+    // Explicit theme paint owns the highlighted slot, including its border.
+    const auto highlightView = highlighter ? UITheme::View(highlighter->themeBinding) : UITheme::Visual{};
+    const bool themedSlot = slot && highlighter && highlighter->IsShown() &&
+        (highlightView.image || (highlightView.paint && (highlightView.paint->fields & (UITheme::RGB | UITheme::Alpha))));
+    if (themedSlot || (target && !(slot && hover && chosen)))
     {
         if (m_pParentDragDropList->GetVirtualCells())
         {
@@ -1253,7 +1298,7 @@ void CUICellContainer::Draw()
                 CUICell& ui_cell = GetCellAt(cpos);
 
                 u8 select_mode = 0;
-                if (!ui_cell.Empty())
+                if (!hover && !ui_cell.Empty())
                 {
                     if (ui_cell.m_item->m_cur_mark)
                         select_mode = 2;
@@ -1292,6 +1337,78 @@ void CUICellContainer::Draw()
     drawBatch(grid.shader);
     if (frame.shader != grid.shader)
         drawBatch(frame.shader);
+
+    // Draw the same geometry the list uses for picking, including transparent virtual weapon slots.
+    if (!themedSlot && hover && chosen && (slot || !target))
+    {
+        auto cursor = GetUICursor().GetCursorPosition();
+        const bool over = clientArea.in(cursor) && list->CursorOverWindow();
+        auto selected = list->GetSelectedItem();
+        // Each list remembers its last click for dragging. Only the current menu item owns focus.
+        if (selected)
+        {
+            for (auto parent = list->GetParent(); parent; parent = parent->GetParent())
+            {
+                if (auto menu = smart_cast<CUIActorMenu*>(parent))
+                {
+                    if (menu->CurrentItem() != selected)
+                        selected = nullptr;
+                    break;
+                }
+            }
+        }
+        const auto& capacity = list->CellsCapacity();
+        if (slot)
+        {
+            // One state per slot. Draw the four edges at screen resolution, never stretch a bordered sprite.
+            const bool dragging = CUIDragDropListEx::m_drag_item != nullptr;
+            const bool invalid = dragging && over && highlighter && !highlighter->IsShown();
+            const bool focus = selected && list->ItemsCount();
+            if (capacity.x && capacity.y && (target || over || focus))
+            {
+                auto layer = focus ? chosen : hover;
+                const auto size = list->GetWndSize();
+                Fvector2 scale;
+                UI().ClientToScreenScaled(scale, 1.f, 1.f);
+                const float dx = 1.f / scale.x, dy = 1.f / scale.y;
+                const u32 line = invalid ? color_rgba(228,105,98,220) :
+                    target ? color_rgba(95,197,245,210) : focus ? color_rgba(36,166,255,255) : color_rgba(25,143,232,224);
+                const u32 fill = invalid ? color_rgba(164,41,38,44) :
+                    target ? color_rgba(26,146,224,40) : focus ? color_rgba(9,94,163,126) : color_rgba(25,132,215,56);
+                const auto draw = [layer](float x, float y, float w, float h, u32 color)
+                {
+                    if (w <= 0.f || h <= 0.f) return;
+                    layer->SetWndPos({x,y});
+                    layer->SetWndSize({w,h});
+                    layer->SetTextureColor(color);
+                    layer->Draw();
+                };
+                draw(dx,dy,size.x-2*dx,size.y-2*dy,fill);
+                draw(0,0,size.x,dy,line);
+                draw(0,size.y-dy,size.x,dy,line);
+                draw(0,dy,dx,size.y-2*dy,line);
+                draw(size.x-dx,dy,dx,size.y-2*dy,line);
+            }
+        }
+        else
+        {
+            Fvector2 origin; list->GetAbsolutePos(origin);
+            for (auto& cell : m_cells_to_draw)
+            {
+                auto item = cell.m_item;
+                if (!item || !cell.MainItem()) continue;
+                Frect box; item->GetAbsoluteRect(box);
+                const bool active = item->m_cur_mark || selected == item;
+                const bool related = item->m_select_armament || (item->m_select_equipped && g_inv_highlight_equipped);
+                if (!active && !related && !(over && cursor.x >= box.x1 && cursor.x < box.x2 &&
+                    cursor.y >= box.y1 && cursor.y < box.y2)) continue;
+                auto layer = active ? chosen : hover;
+                layer->SetWndPos({box.x1 - origin.x, box.y1 - origin.y});
+                layer->SetWndSize(item->GetWndSize());
+                layer->Draw();
+            }
+        }
+    }
 
     // draw shown items in range
     if (m_cells_to_draw.size())

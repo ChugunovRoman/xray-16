@@ -1,6 +1,7 @@
 #include "pch_script.h"
 #include "xrUICore/UITheme.h"
 #include "UIItemInfo.h"
+#include "GWAppearance.h"
 #include "xrUICore/Static/UIStatic.h"
 #include "UIXmlInit.h"
 #include "xrCore/xrCore.h"
@@ -131,7 +132,7 @@ bool CUIItemInfo::InitItemInfo(cpcstr xml_name)
         if (ai().get_alife()) // (-designer)
         {
             UIProperties = xr_new<UIInvUpgPropertiesWnd>();
-            if (!UIProperties->init_from_xml("actor_menu_item.xml"))
+            if (!UIProperties->init_from_xml(gw::appearance::Inventory() ? "myers47_actor_menu_item.xml" : "actor_menu_item.xml"))
                 xr_delete(UIProperties);
         }
 
@@ -211,21 +212,7 @@ void CUIItemInfo::InitItem(CUICellItem* pCellItem, CInventoryItem* pCompareItem,
     string256 str;
     if (UIName)
     {
-        shared_str nameText = pInvItem->NameItem();
-        if (strstr(Core.Params, "-dbg") != nullptr)
-        {
-            string512 buf;
-            if (CWeapon* wpn = smart_cast<CWeapon*>(pInvItem))
-            {
-                xr_sprintf(buf, "%s (%s, use attachs=%d)", nameText.c_str(), pInvItem->m_section_id.c_str(),
-                    wpn->bUseAttachmentSystem ? 1 : 0);
-            }
-            else
-                xr_sprintf(buf, "%s (%s)", nameText.c_str(), pInvItem->m_section_id.c_str());
-            UIName->SetText(buf);
-        }
-        else
-            UIName->SetText(nameText.c_str());
+        UIName->SetText(pInvItem->NameItem());
         if (!soc_style)
             UIName->AdjustHeightToText();
         pos.y = UIName->GetWndPos().y + UIName->GetHeight() + 4.0f;
@@ -340,7 +327,7 @@ void CUIItemInfo::InitItem(CUICellItem* pCellItem, CInventoryItem* pCompareItem,
 
         if (m_b_FitToHeight)
         {
-            UIDesc->SetWndSize(Fvector2().set(UIDesc->GetWndSize().x, UIDesc->GetPadSize().y));
+            UIDesc->SetWndSize(Fvector2().set(UIDesc->GetWndSize().x, _min(UIDesc->GetPadSize().y, 724.f - UIDesc->GetWndPos().y)));
             Fvector2 new_size;
             new_size.x = GetWndSize().x;
             new_size.y = UIDesc->GetWndPos().y + UIDesc->GetWndSize().y + 20.0f;

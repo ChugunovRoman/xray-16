@@ -138,6 +138,40 @@ void CUIGameCustom::Render()
     // Its HUD and the level-change confirmation both render as dialogs.
     if (mutant_evolution::prepared())
     {
+        // A possessed human uses the ordinary live HUD in addition to the
+        // evolution control timer. The mutant eye and mutant GPS remain dialog-
+        // owned; neither this branch nor native indicators draw during transit.
+        auto* actor=g_pGameLevel && g_pGameLevel->bReady?smart_cast<CActor*>(Level().CurrentViewEntity()):nullptr;
+        const bool human=actor && mutant_evolution::weapon_body(*actor) &&
+            !mutant_evolution::controller_transition();
+        if (human && !Device.Paused() && !TopInputReceiver())
+        {
+            // Evolution's early return must still draw the real borrowed weapon's
+            // normal optical HUD, without drawing a second GL-native overlay.
+            if (actor->HUDview() && psHUD_Flags.is(HUD_WEAPON | HUD_WEAPON_RT | HUD_WEAPON_RT2))
+            {
+                const float overlayAlpha = GEnv.Render->GetHudOverlayAlpha();
+                if (!GEnv.Render->CompositeHudOverlayNative() &&
+                    GEnv.Render->IsHudOverlayActive() && overlayAlpha > 0.01f)
+                {
+                    if (!m_pHudOverlay)
+                    {
+                        m_pHudOverlay = xr_new<CUIStatic>("HUD overlay scope");
+                        m_pHudOverlay->SetWndRect(Frect().set(0.f, 0.f, UI_BASE_WIDTH, UI_BASE_HEIGHT));
+                        m_pHudOverlay->SetStretchTexture(true);
+                        m_pHudOverlay->InitTexture("$user$hud_overlay", false);
+                    }
+                    const u32 alphaByte = (u32)(overlayAlpha * 255.f);
+                    m_pHudOverlay->SetTextureColor((alphaByte << 24) | 0x00FFFFFF);
+                    m_pHudOverlay->Draw();
+                }
+                auto* item = actor->inventory().ActiveItem();
+                if (item && item->render_item_ui_query())
+                    item->render_item_ui();
+            }
+            if (GameIndicatorsShown() && psHUD_Flags.is(HUD_DRAW | HUD_DRAW_RT))
+                UIMainIngameWnd->Draw();
+        }
         DoRenderDialogs();
         return;
     }

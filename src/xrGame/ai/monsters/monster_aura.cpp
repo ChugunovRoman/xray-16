@@ -3,6 +3,7 @@
 #include "basemonster/base_monster.h"
 #include "Actor.h"
 #include "ActorEffector.h"
+#include "MutantEvolution.h"
 
 namespace detail::monster_aura
 {
@@ -43,6 +44,10 @@ float monster_aura::override_if_debug([[maybe_unused]] pcstr var_name, float con
 
 float monster_aura::calculate() const
 {
+    // Also gates the live PP factor callback and anonymous aggregate actor psi hits.
+    // Only the psychic aura is blocked; radiation, fire and base auras are unchanged.
+    if (xr_strcmp(m_name, "psy") == 0 && mutant_evolution::mutant_psi_view_immune())
+        return 0.f;
     float const distance = m_object->Position().distance_to(Actor()->Position());
 
     float const epsilon = 0.0001f;
@@ -123,7 +128,9 @@ bool monster_aura::check_work_condition() const
     if (!m_enable_for_dead && !m_object->g_Alive())
         return false;
 
-    return m_enabled && Actor() && Actor()->g_Alive();
+    if (!m_enabled || !Actor() || !Actor()->g_Alive())
+        return false;
+    return xr_strcmp(m_name, "psy") != 0 || !mutant_evolution::mutant_psi_view_immune();
 }
 
 void monster_aura::remove_pp_effector()
@@ -184,6 +191,16 @@ void monster_aura::update_schedule()
     if (!check_work_condition())
     {
         remove_pp_effector();
+        // Psychic sounds may exist without a configured PP ID. Stop them too,
+        // including the detector and its timer, on a human-to-mutant transition.
+        if (m_enabled && xr_strcmp(m_name, "psy") == 0 && mutant_evolution::mutant_psi_view_immune())
+        {
+            if (m_sound._feedback())
+                m_sound.stop();
+            if (m_detect_sound._feedback())
+                m_detect_sound.stop();
+            m_detect_snd_time = 0.f;
+        }
         return;
     }
 

@@ -1,5 +1,6 @@
 #include "StdAfx.h"
 #include "PHCollisionDamageReceiver.h"
+#include "MutantEvolution.h"
 #include "xrPhysics/IPhysicsShellHolder.h"
 #include "xrCore/xr_ini.h"
 #include "Include/xrRender/Kinematics.h"
@@ -57,6 +58,12 @@ void CPHCollisionDamageReceiver::CollisionHit(u16 source_id, u16 bone_id, float 
     HS.p_in_bone_space = pos; //	P.w_vec3	(pos);
     HS.impulse = 0.f; //	P.w_float	(0.f);
     HS.hit_type = (ALife::eHitTypeStrike); //	P.w_u16		(ALife::eHitTypeStrike);
+    if (source_id==u16(-1) && mutant_evolution::polter_note_surface(*ph,HS))
+    {
+        // Preserve the actual static collision hit, and avoid a null hitter on
+        // CDestroyablePhysicsObject. Scoped only to an owned launched prop.
+        HS.whoID=ph->ID();HS.weaponID=ph->ID();
+    }
     HS.Write_Packet(P);
 
     ph->u_EventSend(P);

@@ -9,6 +9,7 @@
 #include "ai_debug.h"
 #include "CustomMonster.h"
 #include "MutantEvolution.h"
+#include "MutantEvolutionGod.h"
 #include "ai_space.h"
 #include "ai/monsters/basemonster/base_monster.h"
 #include "xrServer_Objects_ALife_Monsters.h"
@@ -483,7 +484,7 @@ void CCustomMonster::shedule_Update(u32 DT)
     {
         ZoneScopedN("sh_cm_alive_ai_apply");
         // here is monster AI call
-        const bool possessed = mutant_evolution::possessed(*this) || mutant_evolution::controlled_stalker(*this);
+        const bool possessed = mutant_evolution::possessed(*this) || mutant_evolution::controlled_stalker(*this) || mutant_evolution::controller_stupor(*this);
         m_fTimeUpdateDelta = dt;
         Level().AIStats.Think.Begin();
         START_PROFILE("CustomMonster/schedule_update/apply")
@@ -626,6 +627,9 @@ void CCustomMonster::UpdateCL()
         mutant_evolution::update_body(*this);
         return;
     }
+
+    if (mutant_evolution::controller_stupor(*this))
+        mutant_evolution::update_controller_stupor(*this);
 
     // The sound callbacks (plans/optimization_mt/06-framemove-offload.md, B5) run on the game logic thread, not here
     // (CScriptEntity::ProcessQueuedSoundCallbacks), at the rate of this UpdateCL
@@ -1355,6 +1359,9 @@ void CCustomMonster::Exec_Action(float /**dt**/) {}
 // impulse, ALife::EHitType hit_type)
 void CCustomMonster::Hit(SHit* pHDS)
 {
+    // Rats derive directly from CCustomMonster rather than CBaseMonster.
+    if (mutant_evolution::god_target(this) || (pHDS && mutant_evolution::ignore_monster_psi_hit(*this, *pHDS)))
+        return;
     if (!invulnerable())
         inherited::Hit(pHDS);
 }

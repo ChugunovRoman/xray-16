@@ -19,6 +19,19 @@ protected:
 public:
     CActorCameraManager() : inherited(false) {}
     virtual ~CActorCameraManager() {}
+    // Called only by Evolution after CCameraManager::Update has processed
+    // effectors, before ApplyDevice. No new fields, virtuals or engine ABI.
+    IC void ApplyEvolutionCollision(const Fvector& eye,const Fvector& direction,const Fvector& up,float near_plane)
+    {
+        Fvector delta; delta.sub(eye,m_cam_info.p);
+        m_cam_info.p=eye;
+        m_cam_info_hud.p.add(delta);
+        m_cam_info.d=direction; m_cam_info.d.normalize_safe();
+        m_cam_info.r.crossproduct(up,m_cam_info.d).normalize_safe();
+        m_cam_info.n.crossproduct(m_cam_info.d,m_cam_info.r).normalize_safe();
+        m_cam_info.fNear=near_plane;
+        m_cam_info_hud.fNear=near_plane;
+    }
     IC void hud_camera_Matrix(Fmatrix& M)
     {
         M.set(m_cam_info_hud.r, m_cam_info_hud.n, m_cam_info_hud.d, m_cam_info_hud.p);

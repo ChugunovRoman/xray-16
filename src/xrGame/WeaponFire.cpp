@@ -8,6 +8,7 @@
 #include "ParticlesObject.h"
 #include "Entity.h"
 #include "Actor.h"
+#include "MutantEvolution.h"
 
 #include "ActorEffector.h"
 #include "EffectorShot.h"
@@ -67,7 +68,7 @@ void CWeapon::FireTrace(const Fvector& P, const Fvector& D)
     if (m_u8TracerColorID != u8(-1))
         l_cartridge.param_s.u8ColorID = m_u8TracerColorID;
     //-------------------------------------------------------------
-    //повысить изношенность оружия с учетом влияния конкретного патрона
+    //РїРѕРІС‹СЃРёС‚СЊ РёР·РЅРѕС€РµРЅРЅРѕСЃС‚СЊ РѕСЂСѓР¶РёСЏ СЃ СѓС‡РµС‚РѕРј РІР»РёСЏРЅРёСЏ РєРѕРЅРєСЂРµС‚РЅРѕРіРѕ РїР°С‚СЂРѕРЅР°
     //	float Deterioration = GetWeaponDeterioration();
     //	Msg("Deterioration = %f", Deterioration);
     ChangeCondition(-GetWeaponDeterioration() * l_cartridge.param_s.impair);
@@ -106,10 +107,12 @@ void CWeapon::FireTrace(const Fvector& P, const Fvector& D)
     m_tracer_phase = (m_tracer_phase + 1u) % 5u;
     if (npc_combat_stats::enabled() && H_Parent() && H_Parent()->cast_stalker())
         npc_combat_stats::sample(npc_combat_stats::Event::Shot);
-    //выстерлить пулю (с учетом возможной стрельбы дробью)
+    //РІС‹СЃС‚РµСЂР»РёС‚СЊ РїСѓР»СЋ (СЃ СѓС‡РµС‚РѕРј РІРѕР·РјРѕР¶РЅРѕР№ СЃС‚СЂРµР»СЊР±С‹ РґСЂРѕР±СЊСЋ)
     for (int i = 0; i < l_cartridge.param_s.buckShot; ++i)
     {
-        FireBullet(P, D, fire_disp, l_cartridge, H_Parent()->ID(), ID(), SendHit, m_tracer_phase);
+        const auto* actor=smart_cast<const CActor*>(H_Parent());
+        const auto* host=actor?mutant_evolution::weapon_body(*actor):nullptr;
+        FireBullet(P,D,fire_disp,l_cartridge,host?host->ID():H_Parent()->ID(),ID(),SendHit,m_tracer_phase);
     }
 
     StartShotParticles();
@@ -128,7 +131,7 @@ void CWeapon::StopShooting()
 {
     //	SetPending			(TRUE);
 
-    //принудительно останавливать зацикленные партиклы
+    //РїСЂРёРЅСѓРґРёС‚РµР»СЊРЅРѕ РѕСЃС‚Р°РЅР°РІР»РёРІР°С‚СЊ Р·Р°С†РёРєР»РµРЅРЅС‹Рµ РїР°СЂС‚РёРєР»С‹
     if (m_pFlameParticles && m_pFlameParticles->IsLooped())
         StopFlameParticles();
 

@@ -133,6 +133,10 @@ bool CEnemyManager::is_useful(const CEntityAlive* entity_alive) const { return (
 bool CEnemyManager::useful(const CEntityAlive* entity_alive) const
 {
     NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerEnemyUsefulCheck);
+    // Per-listener loss of stale tracking only: direct sight immediately
+    // restores normal usefulness, no shared squad memory is deleted.
+    if(m_stalker && mutant_evolution::psy_dog_forget(*m_object,*entity_alive) &&
+        !m_object->memory().visual().visible_right_now(entity_alive)) return false;
 
 #ifndef MASTER_GOLD
     // Sensory filters stop new sightings, but old memory and squad reports can still offer the actor.
@@ -573,6 +577,17 @@ void CEnemyManager::try_change_enemy()
     NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerEnemyTryChange);
 
     const CEntityAlive* previous_selected = selected();
+    if(m_stalker && previous_selected)
+    {
+        const auto& vision=m_object->memory().visual();
+        if(vision.visible_right_now(previous_selected)&&useful(previous_selected)&&
+            mutant_evolution::psy_dog_distraction_holds(*m_object,*previous_selected)) return;
+        if(!vision.visible_right_now(previous_selected)&&mutant_evolution::psy_dog_forget(*m_object,*previous_selected))
+        {
+            invalidate_enemy();inherited::update();m_last_enemy_change=Device.dwTimeGlobal;
+            clear_useful_callback_cache();m_object->on_enemy_change(previous_selected);return;
+        }
+    }
 
     bool only_wounded;
     {
@@ -612,7 +627,21 @@ void CEnemyManager::try_change_enemy()
             };
 
             const CEntityAlive* visible_enemy = nullptr;
-            if (recent_hit.last_hit_time() > m_last_enemy_change &&
+            // Decoy switches only to an actually visible, useful enemy, never
+            // an invented target. Native target change and cooldown remain real.
+            if (player_visible && vision.has_objects())
+            {
+                for (const auto& memory:vision.objects())
+                {
+                    if(!memory.m_enabled) continue;
+                    const auto* candidate=smart_cast<const CEntityAlive*>(memory.m_object);
+                    if(is_visible_enemy(candidate) && mutant_evolution::psy_dog_distraction(*m_object,*previous_selected,*candidate))
+                    {
+                        visible_enemy=candidate;break;
+                    }
+                }
+            }
+            if (!visible_enemy && recent_hit.last_hit_time() > m_last_enemy_change &&
                 Device.dwTimeGlobal - recent_hit.last_hit_time() <= recent_hit_ms)
             {
                 const auto* attacker = smart_cast<const CEntityAlive*>(Level().Objects.net_Find(recent_hit.last_hit_object_id()));

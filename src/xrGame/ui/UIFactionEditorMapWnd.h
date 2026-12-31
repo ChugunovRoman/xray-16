@@ -43,6 +43,16 @@ public:
     void EnumeratePoints(const luabind::functor<void>& callback) const;
     bool SetSmartType(u32 logical_id, pcstr type);
     bool SetPointHintText(u32 logical_id, pcstr hint_text);
+    void BeginEvolutionRuntimePoints();
+    void EndEvolutionRuntimePoints();
+    bool SetEvolutionSquad(u32 id, u32 color, pcstr hint);
+    bool SetEvolutionPlayer(u32 id, pcstr hint);
+    void ClearEvolutionPlayer();
+    u32 EvolutionRuntimePointCount() const;
+    bool HasEvolutionRuntimePoint(u32 id) const;
+    Fvector EvolutionRuntimePointPosition(u32 id) const;
+    pcstr EvolutionRuntimePointLevel(u32 id) const;
+    pcstr EvolutionRuntimePointIcon(u32 id) const;
     void ClearExternalSmarts() { m_spawnSource.ClearExternalSmarts(); }
     u32 AddExternalSmart(pcstr name, pcstr level, const Fvector& position, pcstr type, pcstr owner, pcstr title)
     {

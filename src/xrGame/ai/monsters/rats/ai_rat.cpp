@@ -31,6 +31,7 @@
 #include "xrAICore/Navigation/PatrolPath/patrol_path_storage.h"
 #include "xrAICore/Navigation/PatrolPath/patrol_path.h"
 #include "Actor.h"
+#include "MutantEvolution.h"
 
 using namespace RatSpace;
 
@@ -482,6 +483,8 @@ void CAI_Rat::UpdateCL()
     if (!Useful())
     {
         inherited::UpdateCL();
+        if (g_Alive() && mutant_evolution::possessed_rat(*this))
+            SelectAnimation(XFORM().k, XFORM().k, mutant_evolution::locomotion_speed(*this));
         Exec_Look(Device.fTimeDelta);
 
         CMonsterSquad* squad = monster_squad().get_squad(this);

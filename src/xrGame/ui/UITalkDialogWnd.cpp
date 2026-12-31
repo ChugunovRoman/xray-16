@@ -2,6 +2,7 @@
 #include "xrUICore/Lines/UILines.h"
 #include "xrUICore/UITheme.h"
 #include "UITalkDialogWnd.h"
+#include "GWAppearance.h"
 
 #include "xrUICore/XML/xrUIXmlParser.h"
 #include "UIXmlInit.h"
@@ -40,7 +41,8 @@ CUITalkDialogWnd::~CUITalkDialogWnd() { xr_delete(m_uiXml); }
 
 void CUITalkDialogWnd::InitTalkDialogWnd()
 {
-    static constexpr pcstr TALK_XML = "talk.xml";
+    const bool modern = gw::appearance::Talk();
+    const pcstr TALK_XML = modern ? "myers47_talk.xml" : "talk.xml";
     static constexpr pcstr TALK_CHARACTER_XML = "talk_character.xml";
     static constexpr cpcstr TRADE_CHARACTER_XML = "trade_character.xml";
 
@@ -102,6 +104,12 @@ void CUITalkDialogWnd::InitTalkDialogWnd()
     UIQuestionsList->SetWindowName("---UIQuestionsList");
 
     //кнопка перехода в режим торговли
+    if (m_uiXml->NavigateToNode("reply_counter", 0))
+    {
+        auto counter = UIHelper::CreateStatic(*m_uiXml, "reply_counter", this);
+        counter->SetWindowName("reply_counter");
+        counter->Enable(false);
+    }
     AttachChild(&UIToTradeButton);
     CUIXmlInit::Init3tButton(*m_uiXml, "button", 0, &UIToTradeButton);
 
@@ -112,9 +120,11 @@ void CUITalkDialogWnd::InitTalkDialogWnd()
     if (UIToUpgradeButton)
     {
         m_btn_upgrade_pos = UIToUpgradeButton->GetWndPos();
-        // Both buttons are laid out symmetrically, so the middle of their xml positions
-        // centers whichever button is left alone.
-        m_btn_single_pos.set((m_btn_pos[0].x + m_btn_upgrade_pos.x) / 2.0f, m_btn_pos[0].y);
+        // The new footer keeps the left side for the counter. Classic centers a single action.
+        if (modern)
+            m_btn_single_pos = m_btn_upgrade_pos;
+        else
+            m_btn_single_pos.set((m_btn_pos[0].x + m_btn_upgrade_pos.x) / 2.0f, m_btn_pos[0].y);
     }
     else
     {
@@ -189,6 +199,7 @@ void CUITalkDialogWnd::Hide()
 
 void CUITalkDialogWnd::OnQuestionClicked(CUIWindow* w, void*)
 {
+    UIAnswersList->ScrollToEnd();
     m_ClickedQuestionID = ((CUIQuestionItem*)w)->m_s_value;
     GetMessageTarget()->SendMessage(this, TALK_DIALOG_QUESTION_CLICKED);
 }
@@ -247,16 +258,20 @@ void CUITalkDialogWnd::AddQuestion(LPCSTR str, LPCSTR value, int number, bool b_
 {
     CUIQuestionItem* itm = xr_new<CUIQuestionItem>(m_uiXml, "question_item");
     itm->Init(value, str);
+    auto selection = itm->FindChild("answer_selection");
+    if (selection)
+        selection->Show(number == 0);
     ++number; // zero-based index
-    if (number <= 10)
+    if (selection || number <= 10)
     {
         if (itm->m_num_text)
         {
             string16 buff;
-            xr_sprintf(buff, "%d.", (number == 10) ? 0 : number);
+            xr_sprintf(buff, "%d.", !selection && number == 10 ? 0 : number);
             itm->m_num_text->SetText(buff);
         }
-        itm->m_text->SetAccelerator(SDL_SCANCODE_1 - 1 + number, true, 0);
+        if (number <= 9 || (!selection && number == 10))
+            itm->m_text->SetAccelerator(SDL_SCANCODE_1 - 1 + number, true, 0);
     }
     if (b_finalizer)
     {
@@ -273,8 +288,11 @@ void CUITalkDialogWnd::AddAnswer(LPCSTR SpeakerName, LPCSTR str, bool bActor)
 {
     CUIAnswerItem* itm = xr_new<CUIAnswerItem>(m_uiXml, bActor ? "actor_answer_item" : "other_answer_item");
     itm->Init(str, SpeakerName);
+    const bool follow = UIAnswersList->GetCurrentScrollPos() + UIAnswersList->GetHeight() + 2.f >=
+        UIAnswersList->GetPadSize().y;
     UIAnswersList->AddWindow(itm, true);
-    UIAnswersList->ScrollToEnd();
+    if (follow)
+        UIAnswersList->ScrollToEnd();
 
     GAME_NEWS_DATA news_data;
     news_data.news_caption = SpeakerName;
@@ -296,8 +314,11 @@ void CUITalkDialogWnd::AddIconedAnswer(LPCSTR caption, LPCSTR text, LPCSTR textu
 {
     CUIAnswerItemIconed* itm = xr_new<CUIAnswerItemIconed>(m_uiXml, templ_name);
     itm->Init(text, caption, texture_name);
+    const bool follow = UIAnswersList->GetCurrentScrollPos() + UIAnswersList->GetHeight() + 2.f >=
+        UIAnswersList->GetPadSize().y;
     UIAnswersList->AddWindow(itm, true);
-    UIAnswersList->ScrollToEnd();
+    if (follow)
+        UIAnswersList->ScrollToEnd();
 
     GAME_NEWS_DATA news_data;
     news_data.news_caption = caption;
@@ -314,8 +335,11 @@ void CUITalkDialogWnd::AddIconedAnswer(pcstr text, pcstr texture_name, Frect tex
 {
     CUIAnswerItemIconed* itm = xr_new<CUIAnswerItemIconed>(m_uiXml, templ_name);
     itm->Init(text, texture_name, texture_rect);
+    const bool follow = UIAnswersList->GetCurrentScrollPos() + UIAnswersList->GetHeight() + 2.f >=
+        UIAnswersList->GetPadSize().y;
     UIAnswersList->AddWindow(itm, true);
-    UIAnswersList->ScrollToEnd();
+    if (follow)
+        UIAnswersList->ScrollToEnd();
 
     GAME_NEWS_DATA news_data;
     news_data.news_caption = text;
@@ -382,8 +406,28 @@ void CUITalkDialogWnd::UpdateButtonsLayout(bool b_disable_break, bool trade_enab
         if (UIToExitButton)
             UIToExitButton->Show(!b_disable_break);
 
-        // Trade and repair share one row: both shown - their own xml places,
-        // only one shown - the centered place.
+        if (auto counter = smart_cast<CUIStatic*>(FindChild("reply_counter")))
+        {
+            const float height = m_uiXml->ReadAttribFlt("questions_list", 0, "height", 166.f) +
+                ((!trade_enabled && !upgrade_enabled && !UIToExitButton) ? 38.f : 0.f);
+            if (!fsimilar(height, UIQuestionsList->GetHeight()))
+                UIQuestionsList->SetHeight(height);
+            counter->Show(trade_enabled || upgrade_enabled);
+            const auto& rows = UIQuestionsList->Items();
+            u32 index = 0, current = 0;
+            for (auto window : rows)
+            {
+                ++index;
+                auto row = smart_cast<CUIQuestionItem*>(window);
+                if (row && (row->CursorOverWindow() || UI().Focus().GetFocused() == row->m_text))
+                    current = index;
+            }
+            string64 count;
+            xr_sprintf(count, "%u / %u", current ? current : (index ? 1u : 0u), index);
+            counter->SetText(count);
+            UIToTradeButton.TextItemControl()->SetText(StringTable().translate("ui_st_talk_trade_btn").c_str());
+            UIToUpgradeButton->TextItemControl()->SetText(StringTable().translate("ui_st_talk_upgrade_btn").c_str());
+        }
         if (trade_enabled && upgrade_enabled)
         {
             UIToTradeButton.SetWndPos(m_btn_pos[0]);
@@ -429,39 +473,65 @@ void CUITalkDialogWnd::TryScrollAnswersList(bool down)
         UIAnswersList->ScrollBar()->TryScrollDec();
 }
 
+// The global focus can clear while the pointer is still on the highlighted reply.
+static CUIQuestionItem* CurrentReply(CUIScrollView* list)
+{
+    const auto focused = UI().Focus().GetFocused();
+    CUIQuestionItem* hovered = nullptr;
+    for (auto item : list->Items())
+    {
+        auto row = dynamic_cast<CUIQuestionItem*>(item);
+        if (!row)
+            continue;
+        if (focused && focused->GetParent() == row)
+            return row;
+        if (row->CursorOverWindow() && list->CursorOverWindow())
+            hovered = row;
+    }
+    return hovered;
+}
+
 void CUITalkDialogWnd::FocusOnNextQuestion(bool next, bool loop) const
 {
+    // Walk the actual answer order, including rows outside the visible scroll area.
     auto& focus = UI().Focus();
-
-    const auto focused = focus.GetFocused();
-
-    if (auto questionItem = focused ? dynamic_cast<CUIQuestionItem*>(focused->GetParent()) : nullptr)
+    const auto& items = UIQuestionsList->Items();
+    auto current = CurrentReply(UIQuestionsList);
+    auto it = std::find(items.begin(), items.end(), current);
+    if (it == items.end())
     {
-        const Fvector2 vec = focused->GetAbsoluteCenterPos();
-        const auto direction = next ? FocusDirection::Down : FocusDirection::Up;
-
-        auto [candidate, candidate2] = focus.FindClosestFocusable(vec, direction);
-        if (!candidate)
-            candidate = candidate2;
-
-        questionItem = candidate ? dynamic_cast<CUIQuestionItem*>(candidate->GetParent()) : nullptr;
-
-        if (questionItem)
-        {
-            focus.SetFocused(candidate);
-        }
-        else if (loop)
-        {
-            if (next)
-                FocusOnFirstQuestion();
-            else
-                FocusOnLastQuestion();
-        }
+        if (next)
+            FocusOnFirstQuestion();
+        else
+            FocusOnLastQuestion();
         return;
     }
 
-    // Failed to find something, let's try first
-    FocusOnFirstQuestion();
+    if (next)
+    {
+        if (++it == items.end())
+        {
+            if (loop)
+                FocusOnFirstQuestion();
+            return;
+        }
+    }
+    else
+    {
+        if (it == items.begin())
+        {
+            if (loop)
+                FocusOnLastQuestion();
+            return;
+        }
+        --it;
+    }
+
+    if (auto row = dynamic_cast<CUIQuestionItem*>(*it))
+    {
+        UIQuestionsList->ScrollToWindow(row, .5f);
+        focus.SetFocused(row->m_text);
+    }
 }
 
 void CUITalkDialogWnd::FocusOnFirstQuestion() const
@@ -474,6 +544,7 @@ void CUITalkDialogWnd::FocusOnFirstQuestion() const
     if (!questionItem)
         return;
 
+    UIQuestionsList->ScrollToWindow(questionItem, 0.f);
     UI().Focus().SetFocused(questionItem->m_text);
 }
 
@@ -487,6 +558,7 @@ void CUITalkDialogWnd::FocusOnLastQuestion() const
     if (!questionItem)
         return;
 
+    UIQuestionsList->ScrollToWindow(questionItem, 0.f);
     UI().Focus().SetFocused(questionItem->m_text);
 }
 
@@ -494,11 +566,9 @@ bool CUITalkDialogWnd::OnKeyboardAction(int dik, EUIMessages keyboard_action)
 {
     if (keyboard_action == WINDOW_KEY_PRESSED)
     {
-        const auto focused = UIQuestionsList->CursorOverWindow() ? UI().Focus().GetFocused() : nullptr;
-
-        if (focused && IsBinded(kUI_ACCEPT, dik, EKeyContext::UI))
+        if (IsBinded(kUI_ACCEPT, dik, EKeyContext::UI))
         {
-            if (const auto questionItem = dynamic_cast<CUIQuestionItem*>(focused->GetParent()))
+            if (const auto questionItem = CurrentReply(UIQuestionsList))
             {
                 questionItem->OnTextClicked(nullptr, nullptr);
                 return true;
@@ -519,6 +589,17 @@ CUIQuestionItem::CUIQuestionItem(CUIXml* xml_doc, LPCSTR path)
     string512 str;
 
     strconcat(sizeof(str), str, path, ":content_text");
+    if (gw::appearance::Talk())
+    {
+        auto selection = xr_new<CUIStatic>("answer_selection");
+        selection->SetWindowName("answer_selection");
+        selection->SetAutoDelete(true);
+        selection->SetStretchTexture(true);
+        selection->InitTexture("gw_reflex_row");
+        selection->Show(false);
+        selection->Enable(false);
+        AttachChild(selection);
+    }
     m_text = UIHelper::Create3tButton(*xml_doc, str, this);
 
     Register(m_text);
@@ -537,12 +618,25 @@ void CUIQuestionItem::Init(LPCSTR val, LPCSTR text)
     m_text->TextItemControl()->SetText(text);
     m_text->AdjustHeightToText();
     float new_h = _max(m_min_height, m_text->GetWndPos().y + m_text->GetHeight());
+    if (auto selection = FindChild("answer_selection"))
+    {
+        new_h += 4.f;
+        m_text->SetHeight(new_h - m_text->GetWndPos().y);
+        selection->SetWndSize({GetWidth(), new_h});
+        new_h += 3.f;
+    }
     SetHeight(new_h);
 }
 
 void CUIQuestionItem::Update()
 {
     inherited::Update();
+    if (auto selection = static_cast<CUIStatic*>(FindChild("answer_selection")))
+    {
+        const bool focused = UI().Focus().GetFocused() == m_text;
+        selection->Show(focused || CursorOverWindow());
+        selection->SetTextureColor(focused ? 0xffffffff : 0x99ffffff);
+    }
     // The scroll pad observes the row, while state fonts resize its button.
     SetHeight(_max(m_min_height, m_text->GetWndPos().y + m_text->GetHeight()));
 }
@@ -563,6 +657,8 @@ CUIAnswerItem::CUIAnswerItem(CUIXml* xml_doc, LPCSTR path)
     string512 str;
 
     strconcat(sizeof(str), str, path, ":content_text");
+    if (xr_strcmp(path, "actor_answer_item") == 0 && xml_doc->NavigateToNode("actor_answer_item:rule", 0))
+        UIHelper::CreateStatic(*xml_doc, "actor_answer_item:rule", this)->Enable(false);
     m_text = UIHelper::CreateStatic(*xml_doc, str, this);
 
     strconcat(sizeof(str), str, path, ":name_caption");
@@ -580,6 +676,8 @@ void CUIAnswerItem::Init(LPCSTR text, LPCSTR name)
     m_text->SetText(text);
     m_text->AdjustHeightToText();
     float new_h = _max(m_min_height, m_text->GetWndPos().y + m_text->GetHeight());
+    if (auto rule = FindChild("speaker_rule"))
+        rule->SetHeight(new_h);
     new_h += m_bottom_footer;
     SetHeight(new_h);
 }

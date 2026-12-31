@@ -147,6 +147,7 @@ target_sources(xrGame PRIVATE
     addon_merge.h
     addon_slots.cpp
     addon_slots.h
+    ui/GWAppearance.h
     addon_object_events.cpp
     addon_object_events.h
     addon_perf.cpp
@@ -826,6 +827,7 @@ target_sources(xrGame PRIVATE
     CommandMode.h
     MutantEvolution.cpp
     MutantEvolution.h
+    MutantEvolutionGod.h
     Level_input.cpp
     Level_load.cpp
     level_location_selector.h
@@ -1732,6 +1734,7 @@ target_sources(xrGame PRIVATE
     ai/monsters/ai_monster_defs.h
     ai/monsters/ai_monster_effector.cpp
     ai/monsters/ai_monster_effector.h
+    ai/monsters/mutant_psi_effectors.h
     ai/monsters/ai_monster_motion_stats.cpp
     ai/monsters/ai_monster_motion_stats.h
     ai/monsters/ai_monster_shared_data.h

@@ -589,6 +589,25 @@ void CActor::g_SetAnimation(u32 mstate_rl)
     }
 
     // есть анимация для всего - запустим / иначе запустим анимацию по частям
+    // The player clips affect only the torso partition. Preserve normal leg selection,
+    // ground contact, step timing and head tracking in every camera mode.
+    using gw_fists::Body;
+    const Body fists = (mstate_rl & mcClimb) ? Body::Off : gw_fists::body(*this);
+    MotionID fistMotion;
+    if (fists != Body::Off)
+    {
+        static constexpr pcstr clips[] = {
+            nullptr, "gw_player_fists_in", "gw_player_fists_idle", "gw_player_fists_walk",
+            "gw_player_fists_run", "gw_player_fists_sprint", "gw_player_fists_left",
+            "gw_player_fists_right", "gw_player_fists_guard_in", "gw_player_fists_guard",
+            "gw_player_fists_guard_out", "gw_player_fists_out"
+        };
+        static_assert(std::size(clips) == static_cast<size_t>(Body::Lower) + 1);
+        fistMotion = smart_cast<IKinematicsAnimated*>(Visual())->ID_Cycle_Safe(clips[static_cast<size_t>(fists)]);
+        if (fistMotion)
+            M_torso = fistMotion;
+    }
+
     if (m_current_torso != M_torso)
     {
         if (m_bAnimTorsoPlayed)
@@ -688,6 +707,15 @@ void CActor::g_SetAnimation(u32 mstate_rl)
 
     if (!m_current_torso_blend)
         return;
+
+    if (fistMotion)
+    {
+        // Read the authoritative phase only. Never dispatch attacks or restart a cycle
+        // just because the camera changed. Idle and held guard loop on their own.
+        if (fists != Body::Idle && fists != Body::Hold)
+            m_current_torso_blend->timeCurrent = gw_fists::progress() * m_current_torso_blend->timeTotal;
+        return;
+    }
 
     IKinematicsAnimated* skeleton_animated = smart_cast<IKinematicsAnimated*>(Visual());
 
