@@ -2,8 +2,9 @@
 #include <tracy/Tracy.hpp>
 #include "step_manager.h"
 #include "entity_alive.h"
-#include "custommonster.h"
+#include "CustomMonster.h"
 #include "MutantEvolution.h"
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>

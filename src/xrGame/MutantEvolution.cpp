@@ -68,6 +68,7 @@
 #include "ai/monsters/dog/dog.h"
 #include "memory_manager.h"
 #include "visual_memory_manager.h"
+#include <algorithm>
 #include <shared_mutex>
 #include <mutex>
 #include <memory>
