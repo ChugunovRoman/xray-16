@@ -16,6 +16,7 @@
 #include "aimers_bone.h"
 #include "stalker_animation_manager.h"
 #include "Weapon.h"
+#include "MutantEvolution.h"
 
 using MonsterSpace::SBoneRotation;
 
@@ -168,7 +169,7 @@ void CSightManager::Exec_Look(float time_delta)
     m_object->angle_lerp_bounds(body.current.yaw, body.target.yaw,
         select_speed(angle_difference(body.current.yaw, body.target.yaw), body_speed, eff_min_speed,
             eff_min_angle, eff_max_angle),
-        time_delta);
+        time_delta*mutant_evolution::controller_turn_factor(object()));
     m_object->angle_lerp_bounds(body.current.pitch, body.target.pitch,
         select_speed(angle_difference(body.current.pitch, body.target.pitch), body_speed, eff_min_speed,
             eff_min_angle, eff_max_angle),

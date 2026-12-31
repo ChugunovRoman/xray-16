@@ -34,6 +34,8 @@
 #include "map_manager.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 
 using namespace ALife;
 
@@ -79,11 +81,131 @@ void EmitObjectsSkipped(pcstr save_name, const xr_vector<ALife::_OBJECT_ID>& ids
 }
 } // namespace
 
-CALifeStorageManager::~CALifeStorageManager() {}
-void CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name, bool evolution_travel)
+// A staged native stream is the transaction flag. Its atomic rename commits both files.
+// Before that point the previous sidecar (or the absence marker) makes rollback idempotent.
+namespace gw_save
 {
-    if (mutant_evolution::prepared() && !evolution_travel)
-        return;
+// Single-player console saves dispatch synchronously through the local server.
+thread_local bool packet_saved = false;
+namespace fs = std::filesystem;
+using gw::addons::PathFromUtf8;
+
+static fs::path suffix(fs::path p, pcstr ext) { p += ext; return p; }
+
+static bool erase(const fs::path& p)
+{
+    std::error_code ec;
+    fs::remove(p, ec);
+    return !ec;
+}
+
+static bool replace(const fs::path& from, const fs::path& to)
+{
+    std::error_code ec;
+    fs::rename(from, to, ec);
+    return !ec;
+}
+
+static bool write(const fs::path& file, const void* header, size_t size, const void* data, size_t count)
+{
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    if (size) out.write(static_cast<const char*>(header), size);
+    if (count) out.write(static_cast<const char*>(data), count);
+    out.flush();
+    out.close();
+    return out.good();
+}
+
+static bool recover(const fs::path& game)
+{
+    auto side = game;
+    side.replace_extension(".scoc");
+    const auto temp = suffix(game, ".gw-new");
+    const auto backup = suffix(game, ".gw-previous");
+    const auto empty = suffix(game, ".gw-absent");
+    std::error_code ec;
+    const bool pending = fs::exists(temp, ec);
+    if (ec) return false;
+    const bool had = fs::exists(backup, ec);
+    if (ec) return false;
+    const bool first = fs::exists(empty, ec);
+    if (ec || (first && had)) return false;
+    if (pending && had && !replace(backup, side)) return false;
+    if (pending && first && !erase(side)) return false;
+    return erase(backup) && erase(empty) && erase(temp) && erase(suffix(side, ".gw-new"));
+}
+
+bool resolve(string_path& name)
+{
+    luabind::functor<pcstr> policy;
+    if (!GEnv.ScriptEngine->functor("alife_storage_manager.save_slot", policy)) return true;
+    const pcstr selected = policy((pcstr)name);
+    if (!selected || !strcmp(selected, "!cancel") || xr_strlen(selected) >= sizeof(name)) return false;
+    xr_strcpy(name, selected);
+    return true;
+}
+
+void recover_all()
+{
+    const pcstr root = FS.get_path("$game_saves$")->m_Path;
+    std::error_code ec;
+    xr_vector<fs::path> targets;
+    for (fs::directory_iterator it(PathFromUtf8(root), ec), end; !ec && it != end; it.increment(ec))
+    {
+        const auto& p = it->path();
+        const auto ext = p.extension();
+        if (ext != ".gw-new" && ext != ".gw-previous" && ext != ".gw-absent") continue;
+        auto game = p;
+        game.replace_extension();
+        if (game.extension() == ".scop" || game.extension() == ".sav")
+            targets.push_back(game);
+        else if (game.extension() == ".scoc" && ext == ".gw-new")
+            targets.push_back(game.replace_extension(".scop"));
+    }
+    for (const auto& game : targets)
+        if (!recover(game)) Msg("! [save] recovery incomplete: %s", gw::addons::PathToUtf8(game).c_str());
+    if (!targets.empty()) FS.rescan_path(root, false);
+}
+
+// Replace only the staged script state of an existing ironman save.
+bool commit_sidecar(pcstr stem)
+{
+    if (!stem || !*stem || strpbrk(stem, "/\\:")) return false;
+    string_path file;
+    FS.update_path(file, "$game_saves$", stem);
+    const auto side = suffix(PathFromUtf8(file), ".scoc");
+    return replace(suffix(side, ".gw-new"), side);
+}
+
+static bool publish(const fs::path& game, bool paired, u32 original, const void* data, u32 count)
+{
+    const auto temp = suffix(game, ".gw-new");
+    const u32 header[] = { u32(-1), ALIFE_VERSION, original };
+    if (!count || !write(temp, header, sizeof(header), data, count)) return false;
+    if (paired)
+    {
+        auto side = game;
+        side.replace_extension(".scoc");
+        std::error_code ec;
+        const bool had = fs::exists(side, ec);
+        if (ec) return false;
+        if (had)
+        {
+            if (!replace(side, suffix(game, ".gw-previous"))) return false;
+        }
+        else if (!write(suffix(game, ".gw-absent"), nullptr, 0, nullptr, 0)) return false;
+        if (!replace(suffix(side, ".gw-new"), side)) return false;
+    }
+    return replace(temp, game);
+}
+} // namespace gw_save
+
+CALifeStorageManager::~CALifeStorageManager() {}
+bool CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name, bool evolution_travel)
+{
+    if (mutant_evolution::prepared() && !evolution_travel && !mutant_evolution::can_player_save())
+        return false;
 
     GW_FRAME_EVENT(Save); // 50n: the frame spike report
     // 50z5-extra-diagnostics.md: the "* [save]" line - the stages of the save and its size
@@ -98,8 +220,7 @@ void CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name, boo
     strncpy_s(save_name, sizeof(save_name), save_name_no_check,
         sizeof(save_name) - 5 - xr_strlen(gameSaveExtension) - xr_strlen(game_saves_path));
 
-    if (!evolution_travel)
-        xr_strcpy(g_last_saved_game, save_name);
+    if (!evolution_travel && !gw_save::resolve(save_name)) return false;
 
     string_path saveBackup;
     xr_strcpy(saveBackup, m_save_name);
@@ -112,7 +233,7 @@ void CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name, boo
         if (!xr_strlen(m_save_name))
         {
             Log("There is no file name specified!");
-            return;
+            return false;
         }
     }
 
@@ -120,11 +241,26 @@ void CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name, boo
     // and the plugin blocks take its results)
     alife_time_skip::Finish(static_cast<CALifeUpdateManager&>(*this), "save");
 
-	//Alundaio: To get the savegame fname to make our own custom save states
-    luabind::functor<void> funct1;
-    if (GEnv.ScriptEngine->functor("alife_storage_manager.CALifeStorageManager_before_save", funct1))
-        funct1((pcstr)m_save_name);
-	//-Alundaio
+    string_path temp;
+    FS.update_path(temp, "$game_saves$", m_save_name);
+    const auto game = gw::addons::PathFromUtf8(temp);
+    std::error_code error;
+    std::filesystem::create_directories(game.parent_path(), error);
+    luabind::functor<int> prepare;
+    if (error || !gw_save::recover(game) ||
+        !GEnv.ScriptEngine->functor("alife_storage_manager.CALifeStorageManager_stage_save", prepare))
+    {
+        Msg("! [save] cannot prepare %s", temp);
+        xr_strcpy(m_save_name, saveBackup);
+        return false;
+    }
+    const int staged = prepare((pcstr)m_save_name);
+    if (staged != 1 && staged != 2)
+    {
+        Msg("! [save] script state not written: %s", temp);
+        xr_strcpy(m_save_name, saveBackup);
+        return false;
+    }
 
     // Addons: plugins store their data (save_write) before the stream is built.
     {
@@ -158,16 +294,18 @@ void CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name, boo
     }
 
     const u64 save_t_compressed = xray::perf::Ticks(); // 50z5
-    string_path temp;
-    FS.update_path(temp, "$game_saves$", m_save_name);
-    IWriter* writer = FS.w_open(temp);
-    writer->w_u32(u32(-1));
-    writer->w_u32(ALIFE_VERSION);
-
-    writer->w_u32(source_count);
-    writer->w(dest_data, dest_count);
+    const bool committed = gw_save::publish(game, staged == 2, source_count, dest_data, dest_count);
     xr_free(dest_data);
-    FS.w_close(writer);
+    const bool recovered = gw_save::recover(game);
+    if (!recovered) Msg("! [save] recovery pending: %s", temp);
+    if (!committed)
+    {
+        Msg("! [save] write failed: %s", temp);
+        xr_strcpy(m_save_name, saveBackup);
+        return false;
+    }
+    FS.rescan_path(game_saves_path, false);
+    if (!evolution_travel) xr_strcpy(g_last_saved_game, save_name);
     const u64 save_t_written = xray::perf::Ticks(); // 50z5
 #ifdef DEBUG
     Msg("* Game %s is successfully saved to file '%s' (%d bytes compressed to %d)", m_save_name, temp, source_count,
@@ -199,6 +337,7 @@ void CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name, boo
 
     if (!update_name)
         xr_strcpy(m_save_name, saveBackup);
+    return true;
 }
 
 void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR file_name)
@@ -366,6 +505,12 @@ bool CALifeStorageManager::load(LPCSTR save_name_no_check)
     }
     string_path file_name;
     FS.update_path(file_name, "$game_saves$", m_save_name);
+    if (!gw_save::recover(gw::addons::PathFromUtf8(file_name)))
+    {
+        Msg("! [save] cannot recover pair: %s", file_name);
+        xr_strcpy(m_save_name, saveBackup);
+        return false;
+    }
 
     xr_strcpy(g_last_saved_game, save_name);
     xrDebug::SetBugReportFile(file_name);
@@ -426,14 +571,14 @@ bool CALifeStorageManager::load(LPCSTR save_name_no_check)
 
 void CALifeStorageManager::save(NET_Packet& net_packet)
 {
-    if (mutant_evolution::prepared())
+    if (mutant_evolution::prepared() && !mutant_evolution::can_player_save())
         return;
 
     prepare_objects_for_save();
 
     shared_str game_name;
     net_packet.r_stringZ(game_name);
-    save(game_name.c_str(), !!net_packet.r_u8());
+    gw_save::packet_saved = save(game_name.c_str(), !!net_packet.r_u8());
 }
 
 void CALifeStorageManager::prepare_objects_for_save()

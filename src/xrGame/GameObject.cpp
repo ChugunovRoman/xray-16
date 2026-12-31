@@ -48,6 +48,7 @@
 #include "enemy_manager.h"
 #include "Actor.h"
 #include "CommandMode.h"
+#include "MutantEvolution.h"
 #include "xrEngine/xr_collide_form.h"
 #include "script_game_object.h"
 #include "xrScriptEngine/script_callback_ex.h"
@@ -1742,6 +1743,11 @@ void CGameObject::renderable_Render(u32 context_id, IRenderable* root)
     if (!svp_worker_is_current_thread())
         MakeMeCrow();
     // ~
+    if (mutant_evolution::render_first_person_body(*this,context_id,root))
+    {
+        Visual()->getVisData().hom_frame = Device.dwFrame;
+        return;
+    }
     if (command_mode::active() && xray::perf::TlPass() == xray::perf::pass::Main &&
         smart_cast<CAI_Stalker *>(this))
     {

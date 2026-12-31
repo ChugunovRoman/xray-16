@@ -1,6 +1,7 @@
 #include "StdAfx.h"
 #include "base_monster.h"
 #include "MutantEvolution.h"
+#include "MutantEvolutionGod.h"
 #include "xrPhysics/PhysicsShell.h"
 #include "Hit.h"
 #include "PHDestroyable.h"
@@ -335,6 +336,18 @@ void CBaseMonster::UpdateCL()
 
     inherited::UpdateCL();
 
+    if (g_Alive() && mutant_evolution::knocked_monster(*this))
+    {
+        // Brief native knockdown interrupts locomotion without claiming script ownership.
+        path().disable_path();
+        set_action(ACT_STAND_IDLE);
+        anim().update_frame();
+        SelectAnimation(XFORM().k, XFORM().k, 0.f);
+        CStepManager::update(false);
+        m_pPhysics_support->in_UpdateCL();
+        return;
+    }
+
     if (g_Alive() && mutant_evolution::possessed(*this))
     {
         path().disable_path();
@@ -390,8 +403,12 @@ void CBaseMonster::shedule_Update(u32 dt)
 
     inherited::shedule_Update(dt);
 
-    if (g_Alive() && mutant_evolution::possessed(*this))
+    if (g_Alive() && (mutant_evolution::possessed(*this) || mutant_evolution::knocked_monster(*this)))
     {
+        // A body whose ordinary AI is suspended can still own a previous human-view
+        // psychic aura. Keep the suppression/cleanup path scheduled, not its AI.
+        if (mutant_evolution::mutant_psi_view_immune())
+            m_psy_aura.update_schedule();
         m_pPhysics_support->in_shedule_Update(dt);
         return;
     }
@@ -460,7 +477,13 @@ void CBaseMonster::Die(IGameObject* who)
 
 void CBaseMonster::Hit(SHit* pHDS)
 {
-    if (mutant_evolution::shielded(*this))
+    // Reject monster psi before plugins, wounds or effects; all physical hits retain normal handling.
+    if (mutant_evolution::god_target(this) || (pHDS && mutant_evolution::ignore_monster_psi_hit(*this, *pHDS)))
+        return;
+    // The possessed Burer blocks only firearm hits in CBurer::Hit.
+    // Non-firearm hits forwarded there must retain their normal damage, not
+    // receive this generic possession-shield multiplier a second time.
+    if (mutant_evolution::shielded(*this) && cNameSect() != "burer_normal")
     {
         pHDS->power *= .2f;
         pHDS->powerMonster *= .2f;

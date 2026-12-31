@@ -11,6 +11,7 @@
 #include "Include/xrRender/KinematicsAnimated.h"
 #include "ai_debug.h"
 #include "movement_manager.h"
+#include "MutantEvolution.h"
 
 #define MIN_TURN_ANGLE PI_DIV_6 * .5f
 
@@ -46,7 +47,19 @@ void CAI_Rat::SelectAnimation(const Fvector& /**_view**/, const Fvector& /**_mov
     IKinematicsAnimated* tpVisualObject = smart_cast<IKinematicsAnimated*>(Visual());
     MotionID tpGlobalAnimation;
 
-    if (!g_Alive())
+    if (g_Alive() && mutant_evolution::possessed_rat(*this))
+    {
+        const auto& clips=m_tRatAnimations.tNormal.tGlobal;
+        switch (mutant_evolution::motion())
+        {
+        case mutant_evolution::Motion::Walk: tpGlobalAnimation=clips.tWalk.fwd; break;
+        case mutant_evolution::Motion::Run: tpGlobalAnimation=clips.tRun.fwd; break;
+        case mutant_evolution::Motion::Attack: tpGlobalAnimation=clips.tpaAttack[2]; break;
+        case mutant_evolution::Motion::Feed: tpGlobalAnimation=clips.tpaAttack[0]; break;
+        default: tpGlobalAnimation=clips.tpaIdle[0]; break;
+        }
+    }
+    else if (!g_Alive())
     {
         for (int i = 0; i < 2; ++i)
         {

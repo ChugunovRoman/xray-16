@@ -31,6 +31,10 @@
 #include "MutantEvolution.h"
 #include "ai/monsters/basemonster/base_monster.h"
 #include "ai/trader/ai_trader.h"
+#include "ai/stalker/ai_stalker.h"
+#include "ai/stalker/ai_stalker_impl.h"
+#include "memory_manager.h"
+#include "enemy_manager.h"
 
 void CActor::AddEncyclopediaArticle(const CInfoPortion* info_portion) const
 {
@@ -231,6 +235,16 @@ void CActor::UpdateAvailableDialogs(CPhraseDialogManager* partner)
     CPhraseDialogManager::UpdateAvailableDialogs(partner);
 }
 
+bool CActor::IsCombatTalkBlocked(CInventoryOwner* partner) const
+{
+    if (!partner || !IsGameTypeSingle())
+        return false;
+
+    auto* npc = smart_cast<CAI_Stalker*>(partner);
+    return npc && npc->g_Alive() && npc->memory().enemy().selected() == this &&
+        xr_strcmp(npc->CharacterInfo().Community().id().c_str(), "zombied") != 0;
+}
+
 void CActor::TryToTalk()
 {
     if (!IsTalking())
@@ -242,7 +256,7 @@ void CActor::TryToTalk()
 void CActor::RunTalkDialog(CInventoryOwner* talk_partner, bool disable_break)
 {
     //предложить поговорить с нами
-    if (talk_partner->OfferTalk(this))
+    if (!IsCombatTalkBlocked(talk_partner) && talk_partner->OfferTalk(this))
     {
         StartTalk(talk_partner);
 

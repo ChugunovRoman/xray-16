@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include "ai/monsters/basemonster/base_monster.h"
 #include "ai/monsters/telekinesis.h"
 #include "ai/monsters/energy_holder.h"
@@ -96,6 +97,9 @@ public:
 
     void UpdateHeight();
     void PreparePlayerBody();
+    // Player cloud is graphical only; stock Hide() destroys physics.
+    bool SetPlayerLightning(bool enabled);
+
 
     // Invisibility
 
@@ -106,6 +110,7 @@ public:
 private:
     void Hide();
     void Show();
+    std::atomic<bool> m_player_lightning{false};
 
     float m_height_change_velocity;
     u32 m_height_change_min_time;

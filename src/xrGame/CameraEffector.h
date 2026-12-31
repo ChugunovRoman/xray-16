@@ -16,6 +16,7 @@
 #define effControllerAura2 (eStartEffectorID + 8)
 #define effBigMonsterHit (eStartEffectorID + 9)
 #define effActorDeath (eStartEffectorID + 10)
+#define effEvolutionPsi (eStartEffectorID + 11)
 
 #define effPoltergeistTeleDetectStartEffect 2048
 // warning: ~50 constants after effPoltergeistTeleDetectStartEffect are reserved for poltergeists
@@ -38,3 +39,4 @@
 #define eCEDOF ((ECamEffectorType)(cefNext + 16))
 #define eCEWeaponAction ((ECamEffectorType)(cefNext + 17))
 #define eCEActorMoving ((ECamEffectorType)(cefNext + 18))
+#define eCEEvolutionPsi ((ECamEffectorType)(cefNext + 19))

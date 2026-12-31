@@ -24,6 +24,7 @@
 #include "ai_space.h"
 #include "xrEngine/profiler.h"
 #include "Actor.h"
+#include "MutantEvolution.h"
 #include "xrEngine/CameraBase.h"
 #include "GamePersistent.h"
 #include "actor_memory.h"
@@ -358,6 +359,9 @@ float CVisualMemoryManager::object_visible_distance(
     min_view_distance *= current_state().m_min_view_distance;
 
     float distance = (1.f - alpha / fov) * (max_view_distance - min_view_distance) + min_view_distance;
+    const float polter_factor=mutant_evolution::polter_visibility_range(game_object);
+    if (polter_factor<1.f)
+        distance=std::max(current_state().m_always_visible_distance,distance*polter_factor);
 
     return (distance);
 }
@@ -427,7 +431,8 @@ float CVisualMemoryManager::get_visible_value(const CGameObject* game_object,
     // gwd_skills (spec.md A17): how fast NPCs notice the actor (its visibility multiplier); the "always visible"
     // distance above is not changed
     const float actor_factor =
-        (g_actor && game_object == g_actor) ? g_actor->GwFactor(CActor::gwafVisibility) : 1.f;
+        ((g_actor && game_object == g_actor) ? g_actor->GwFactor(CActor::gwafVisibility) : 1.f) *
+        mutant_evolution::snork_visibility_factor(game_object);
 
     if (npc_perf_visible_value_native)
     {
@@ -490,15 +495,15 @@ bool CVisualMemoryManager::visible(const CGameObject* game_object, float time_de
 
     if (should_ignore_object(game_object))
     {
-        return false;
+        return mutant_evolution::fracture_recognition(m_object,game_object,false);
     }
 
     if (game_object->getDestroy())
-        return (false);
+        return mutant_evolution::fracture_recognition(m_object,game_object,false);
 
 #ifndef USE_STALKER_VISION_FOR_MONSTERS
     if (!m_stalker && !m_client)
-        return (true);
+        return mutant_evolution::fracture_recognition(m_object,game_object,true);
 #endif
 
     SEyeView own_eye;
@@ -515,9 +520,9 @@ bool CVisualMemoryManager::visible(const CGameObject* game_object, float time_de
                 object->m_value = 0.f;
             else
                 object->m_update_time = Device.dwTimeGlobal;
-            return (object->m_value >= current_state().m_visibility_threshold);
+            return mutant_evolution::fracture_recognition(m_object,game_object,object->m_value >= current_state().m_visibility_threshold);
         }
-        return (false);
+        return mutant_evolution::fracture_recognition(m_object,game_object,false);
     }
 
     if (!object)
@@ -532,7 +537,7 @@ bool CVisualMemoryManager::visible(const CGameObject* game_object, float time_de
         new_object.m_update_time = Device.dwTimeGlobal;
         new_object.m_prev_time = get_prev_time(game_object);
         add_not_yet_visible_object(new_object);
-        return (new_object.m_value >= current_state().m_visibility_threshold);
+        return mutant_evolution::fracture_recognition(m_object,game_object,new_object.m_value >= current_state().m_visibility_threshold);
     }
 
     object->m_update_time = Device.dwTimeGlobal;
@@ -541,7 +546,7 @@ bool CVisualMemoryManager::visible(const CGameObject* game_object, float time_de
     clamp(object->m_value, 0.f, current_state().m_visibility_threshold + EPS_L);
     object->m_prev_time = get_prev_time(game_object);
 
-    return (object->m_value >= current_state().m_visibility_threshold);
+    return mutant_evolution::fracture_recognition(m_object,game_object,object->m_value >= current_state().m_visibility_threshold);
 }
 
 bool CVisualMemoryManager::should_ignore_object(IGameObject const* object) const
@@ -560,6 +565,8 @@ bool CVisualMemoryManager::should_ignore_object(IGameObject const* object) const
 
         if (CBaseMonster const* const monster = smart_cast<CBaseMonster const*>(object))
     {
+        if (mutant_evolution::bloodsucker_cloaked(object))
+            return mutant_evolution::bloodsucker_hidden_from(object,m_object);
         if (!monster->can_be_seen())
         {
             return true;

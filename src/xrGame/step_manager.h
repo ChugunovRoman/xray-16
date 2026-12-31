@@ -1,5 +1,6 @@
 #pragma once
 #include "step_manager_defs.h"
+#include "xrSound/Sound.h"
 
 class CEntityAlive;
 class CBlend;
@@ -15,10 +16,12 @@ class CStepManager
 
     u16 m_foot_bones[MAX_LEGS_COUNT];
     CBlend* m_blend;
+    float m_previous_anim_phase = -1.f;
     struct material_sound
     {
         u8 m_last_step_sound_played;
         SGameMtlPair* last_mtl_pair;
+        ref_sound giant_step;
         material_sound() : m_last_step_sound_played(u8(-1)), last_mtl_pair(0) {}
         void play_next(SGameMtlPair* mtl_pair, CEntityAlive* object, float volume, bool b_hud_mode);
     } m_step_sound;

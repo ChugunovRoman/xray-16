@@ -7,6 +7,8 @@
 #include <tracy/Tracy.hpp>
 #include "Entity.h"
 #include "Actor.h"
+#include "MutantEvolution.h"
+#include "MutantEvolutionGod.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "Entity.h"
 #include "Level.h"
@@ -390,6 +392,7 @@ void CEntity::net_Destroy()
 
 void CEntity::KillEntity(u16 whoID, bool bypass_actor_check)
 {
+    if (mutant_evolution::god_target(this)) return;
     if (IsGameTypeSingle() && this->ID() == Actor()->ID())
     {
         Actor()->use_HolderEx(nullptr, true);

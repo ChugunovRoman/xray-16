@@ -339,6 +339,7 @@ void CPHMovementControl::UpdateCollisionDamage()
     {
         gcontact_HealthLost = ((fContactSpeed - fMinCrashSpeed)) / (fMaxCrashSpeed - fMinCrashSpeed);
         VERIFY(m_character);
+        mutant_evolution::polter_hold_contact(m_character->PhysicsRefObject(),fContactSpeed,gcontact_HealthLost,fMinCrashSpeed);
         m_character->SetHitType(DefineCollisionHitType(m_character->LastMaterialIDX()));
     }
 

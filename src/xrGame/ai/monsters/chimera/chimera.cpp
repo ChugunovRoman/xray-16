@@ -1,5 +1,6 @@
 #include "StdAfx.h"
 #include "chimera.h"
+#include "MutantEvolution.h"
 #include "chimera_state_manager.h"
 #include "detail_path_manager.h"
 #include "ai/monsters/monster_velocity_space.h"
@@ -16,6 +17,12 @@ CChimera::CChimera()
 }
 
 CChimera::~CChimera() { xr_delete(StateMan); }
+void CChimera::Hit(SHit* pHDS)
+{
+    const float before=GetfHealth();
+    inherited::Hit(pHDS);
+    mutant_evolution::chimera_after_hit(*this,before);
+}
 void CChimera::Load(LPCSTR section)
 {
     inherited::Load(section);

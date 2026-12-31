@@ -22,6 +22,7 @@ struct SZoneObjectInfo
     bool nonalive_object{};
     //игнорирование объекта в зоне
     bool zone_ignore{};
+    bool evolution_fire_body{};
     //присоединенные партиклы
     xr_vector<CParticlesObject*> particles_vector;
     //время прибывания в зоне

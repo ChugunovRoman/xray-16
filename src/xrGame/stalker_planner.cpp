@@ -341,7 +341,10 @@ void CStalkerPlanner::update(u32 time_delta)
     // an enemy is acquired in the same frame as the wake request.
     const bool command_wake_pending = m_command_wake_pending;
     m_command_wake_pending = false;
-    bool run_solve = command_wake_pending ||
+    // Do not defer the first close encounter behind the idle planner's stagger.
+    const bool close_enemy = initialized() && current_action_id() != eWorldOperatorCombatPlanner &&
+        npc_fists::urgent(object());
+    bool run_solve = close_enemy || command_wake_pending ||
         should_run_stalker_planner_solve(object(), m_next_solve_update_time, m_solve_update_interval, now_ms);
     {
         ZoneScopedN("brain_update/solve_gate");
@@ -360,7 +363,7 @@ void CStalkerPlanner::update(u32 time_delta)
         PERF_SCOPE(stk_brain_solve);
 
         m_solution_changed = false;
-        const bool can_skip_actuality_check = m_actuality && !m_current_state.conditions().empty() &&
+        const bool can_skip_actuality_check = !close_enemy && m_actuality && !m_current_state.conditions().empty() &&
             !should_run_stalker_planner_actuality_check(object(), m_next_actuality_check_time, m_actuality_check_interval, now_ms);
         if (!can_skip_actuality_check && npc_combat_stats::enabled())
             npc_combat_stats::sample(npc_combat_stats::Event::Actual);
@@ -548,6 +551,10 @@ void CStalkerPlanner::update(u32 time_delta)
             break;
         }
         }
+        if (current_action_id() == eWorldOperatorCombatPlanner || (close_enemy &&
+            (current_action_id() == eWorldOperatorALifePlanner || current_action_id() == eWorldOperatorDangerPlanner ||
+                current_action_id() == eWorldOperatorGatherItems)))
+            npc_fists::orient(object());
     }
 
 #ifdef GOAP_DEBUG

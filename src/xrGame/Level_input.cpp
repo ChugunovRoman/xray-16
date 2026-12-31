@@ -152,6 +152,16 @@ static EGameActions evolution_input_action(int key, EGameActions ordinary)
     if (!evolution_input_active())
         return ordinary;
     const auto action = GetBindedAction(key, EKeyContext::Evolution);
+    // The usual human crouch and mutant sprint share a default physical key.
+    // While controlling an actual stalker, the ordinary crouch bind wins
+    // this conflict (including alternate and re-bound keys). The normal
+    // sprint toggle and a separately bound Evolution sprint still work.
+    if (action == kEVOLUTION_SPRINT && mutant_evolution::host_remaining() > 0)
+    {
+        const auto normal = ordinary == kNOTBINDED ? GetBindedAction(key) : ordinary;
+        if (normal == kCROUCH || normal == kCROUCH_TOGGLE)
+            return normal;
+    }
     return action != kNOTBINDED ? action : ordinary;
 }
 

@@ -41,11 +41,522 @@
 #include "smart_cover_evaluators.h"
 #include "Inventory.h"
 #include "WeaponMagazined.h"
+#include "WeaponKnife.h"
+#include "Actor.h"
+#include "sight_manager.h"
+#include "stalker_animation_manager.h"
+#include "xrAICore/Navigation/level_graph.h"
+#include "xrAICore/Navigation/ai_object_location.h"
+#include "detail_path_manager_space.h"
 #include <tracy/Tracy.hpp>
 #include "xrCore/Profiling/PerfMetrics.hpp"
 
 using namespace StalkerSpace;
 using namespace StalkerDecisionSpace;
+
+
+namespace npc_fists
+{
+enum Phase { Holster, Approach, Raise, Ready, Left, Right, Cover, Guard, Open, Lower, Rest, Backstep };
+static constexpr pcstr clips[] = { nullptr, nullptr, "gw_npc_fists_in", "gw_npc_fists_idle",
+    "gw_npc_fists_left", "gw_npc_fists_right", "gw_npc_fists_guard_in", "gw_npc_fists_guard",
+    "gw_npc_fists_guard_out", "gw_npc_fists_out", nullptr, nullptr };
+static constexpr pcstr config = "gw_npc_fists";
+struct Duel
+{
+    u16 target;
+    Phase phase = Holster;
+    u32 until = 0, started = 0, nextStep = 0;
+    u32 nextGuard = 0;
+    bool missed = false, contacted = false, armed = false, flanking = false;
+    int side = 1;
+    Fvector dest{};
+};
+static xr_map<CAI_Stalker*, Duel> duels;
+static float reach() { return pSettings->r_float("gw_fists", "reach") * pSettings->r_float(config, "reach_scale"); }
+static float rate() { return pSettings->r_float("gw_fists", "attack_speed") * pSettings->r_float(config, "speed_scale"); }
+
+static void enter(CAI_Stalker& n, Duel& d, Phase phase, u32 ms)
+{
+    d.phase = phase;
+    d.started = Device.dwTimeGlobal;
+    d.until = d.started + ms;
+    d.contacted = false;
+    if (pSettings->r_bool(config, "trace"))
+        Msg("[npc_fists] %s -> %d %u %u", n.cName().c_str(), phase, d.started, d.target);
+}
+
+static void effect(CAI_Stalker& n, pcstr key)
+{
+    pcstr list = pSettings->r_string("gw_fists", key);
+    string_path name;
+    _GetItem(list, Random.randI(_GetItemCount(list)), name);
+    ref_sound sound;
+    sound.create(name, st_Effect, sg_SourceType);
+    Fvector pos = n.Position();
+    pos.y += 1.3f;
+    sound.play_no_feedback(&n, 0, 0.f, &pos);
+}
+
+static bool facing(CAI_Stalker& n, const CEntityAlive& e)
+{
+    Fvector v;
+    v.sub(e.Position(), n.Position());
+    v.y = 0.f;
+    return v.dotproduct(n.XFORM().k) > .76f * v.magnitude();
+}
+
+static bool available(CAI_Stalker& n)
+{
+    return n.g_Alive() && !n.wounded() && !n.critically_wounded() && !n.movement().in_smart_cover() &&
+        !n.movement().entering_smart_cover_with_animation() && !n.animation().global_selector() &&
+        n.animation().script_animations().empty() && !n.animation_movement();
+}
+
+// Hit handlers receive a copy of SHit. Keep the verdict scoped to this synchronous dispatch.
+struct Contact
+{
+    const SHit& hit;
+    bool blocked = false;
+    bool cancelled = false;
+};
+static thread_local Contact* current = nullptr;
+
+void cancel_contact(const SHit* hit)
+{
+    // Match the original dispatch, not a nested hit from a subscriber.
+    if (current && &current->hit == hit)
+        current->cancelled = true;
+}
+
+void mark_block(const SHit& hit)
+{
+    if (current && current->hit.who == hit.who && current->hit.weaponID == hit.weaponID &&
+        current->hit.hit_type == hit.hit_type)
+        current->blocked = true;
+}
+
+static xr_map<CAI_Stalker*, u32> staggerUntil;
+
+bool deliver(CEntityAlive& target, SHit& hit, bool elbow)
+{
+    Contact contact{hit};
+    auto* previous = current;
+    current = &contact;
+    target.Hit(&hit);
+    current = previous;
+    if (contact.cancelled)
+        return true; // Suppress impact sound, stagger and animation.
+    auto* n = smart_cast<CAI_Stalker*>(&target);
+    if (!n || !target.g_Alive() || target.getDestroy())
+        return contact.blocked;
+    const bool playerHit = smart_cast<CActor*>(hit.who) && available(*n) &&
+        xr_strcmp(n->CharacterInfo().Community().id().c_str(), "zombied");
+    if (elbow && playerHit && !contact.blocked)
+    {
+        const u32 duration = pSettings->r_u32("gw_fists", "elbow_stagger_ms");
+        staggerUntil[n] = Device.dwTimeGlobal + duration;
+        auto it = duels.find(n);
+        if (it != duels.end() && clips[it->second.phase])
+            enter(*n, it->second, Ready, duration);
+        if (auto* gun = smart_cast<CWeapon*>(n->inventory().ActiveItem()))
+            n->set_goal(eObjectActionAimReady1, n->inventory().ActiveItem());
+    }
+    if (playerHit || duels.count(n))
+    {
+        if (auto* model = smart_cast<IKinematicsAnimated*>(target.Visual()))
+        {
+            const MotionID fx = model->ID_FX_Safe(contact.blocked ? "norm_damage_10" : "norm_damage_4");
+            if (fx)
+                model->PlayFX(fx, contact.blocked ? .32f : elbow ? .92f : playerHit ? .67f : .45f);
+        }
+    }
+    return contact.blocked;
+}
+
+void block(CAI_Stalker& n, SHit& h)
+{
+    auto it = duels.find(&n);
+    if (it == duels.end() || it->second.phase != Guard || !h.who || h.power <= 0.f ||
+        Device.dwTimeGlobal >= it->second.until || !available(n))
+        return;
+    auto* a = smart_cast<CEntityAlive*>(h.who);
+    if (!a || a == &n || !a->g_Alive() || a->Position().distance_to(n.Position()) > pSettings->r_float("gw_fists","block_range"))
+        return;
+    bool cut = h.hit_type == ALife::eHitTypeWound || h.hit_type == ALife::eHitTypeWound_2;
+    if (!(h.weaponID == a->ID() && (cut || (h.hit_type == ALife::eHitTypeStrike && _abs(h.dir.y) < .999f))) &&
+        !(cut && smart_cast<CWeaponKnife*>(Level().Objects.net_Find(h.weaponID))))
+        return;
+    if (pSettings->r_bool(config, "trace"))
+        Msg("[npc_fists] blocked %u",n.ID());
+    h.power *= 1.f - std::clamp(pSettings->r_float("gw_fists","block_reduction"), 0.f, 1.f);
+    mark_block(h);
+    effect(n,"guard");
+}
+
+static bool perceived(CAI_Stalker& n, const CEntityAlive& enemy)
+{
+    // At arm's length the head can look past the enemy between visual memory updates.
+    // Only the already selected target can qualify, with a direct, unobstructed chest ray.
+    const bool visible = n.memory().visual().visible_now(&enemy);
+    if (!visible && (n.Position().distance_to_sqr(enemy.Position()) > 1.28f * 1.28f || !facing(n,enemy)))
+        return false;
+    Fvector from = n.Position(), line;
+    from.y += 1.32f;
+    enemy.Center(line);
+    line.y += .18f;
+    line.sub(from);
+    const float length = line.magnitude();
+    collide::rq_result obstruction;
+    if (length < EPS)
+        return false;
+    if (Level().ObjectSpace.RayPick(from, line.div(length), length, collide::rqtBoth, obstruction, &n))
+        return obstruction.O == &enemy;
+    return visible;
+}
+
+static bool strike(CAI_Stalker& n, const CEntityAlive& e)
+{
+    if (!e.g_Alive() || e.getDestroy() || e.Position().distance_to_sqr(n.Position()) < .25f || !facing(n,e) ||
+        e.Position().distance_to(n.Position()) > reach() ||
+        (e.Position().distance_to_sqr(n.Position()) > 1.28f * 1.28f && !n.memory().visual().visible_now(&e)))
+        return false;
+    Fvector start = n.Position(), dir;
+    start.y += 1.32f;
+    e.Center(dir);
+    dir.y += .18f;
+    dir.sub(start);
+    float len = dir.magnitude();
+    if (len < EPS || len > reach() + .12f)
+        return false;
+    dir.div(len);
+    collide::rq_result ray;
+    if (!Level().ObjectSpace.RayPick(start, dir, len, collide::rqtBoth, ray, &n) || ray.O != &e)
+        return false;
+    float power = pSettings->r_float("gw_fists", "damage");
+    SHit hit(power, power, dir, &n, BI_NONE, Fvector().set(0.f,0.f,0.f), 0.f, ALife::eHitTypeStrike, 0.f, false);
+    hit.weaponID = n.ID();
+    const bool blocked = deliver(const_cast<CEntityAlive&>(e), hit);
+    if (!blocked)
+        effect(n,"impact");
+    if (pSettings->r_bool(config, "trace"))
+        Msg("[npc_fists] contact %u %u %.2f blocked=%d at %u", n.ID(), e.ID(), len, blocked, Device.dwTimeGlobal);
+    return true;
+}
+
+pcstr motion(CAI_Stalker& n, float& speed)
+{
+    auto it = duels.find(&n);
+    if (it == duels.end() || !clips[it->second.phase] || !available(n))
+        return nullptr;
+    Duel& d = it->second;
+    const auto* e = n.memory().enemy().selected();
+    const u32 now = Device.dwTimeGlobal;
+    if (d.phase == Left || d.phase == Right)
+    {
+        speed = rate();
+        const auto* blend = n.animation().global().blend();
+        const float contact = pSettings->r_u32("gw_fists", d.phase == Left ? "left_frame" : "right_frame") / 30.f;
+        if (!d.contacted && blend && blend->timeCurrent >= contact &&
+            n.animation().global().animation() == smart_cast<IKinematicsAnimated*>(n.Visual())->ID_Cycle_Safe(clips[d.phase]))
+        {
+            d.contacted = true;
+            if (pSettings->r_bool(config, "trace"))
+                Msg("[npc_fists] swing %u at %u", n.ID(), now);
+            if (e && e->ID() == d.target)
+                d.missed = !strike(n,*e);
+        }
+    }
+    if (now >= d.until)
+    {
+        switch (d.phase)
+        {
+        case Cover: enter(n,d,Guard,Random.randI(260,480)); break;
+        case Guard: enter(n,d,Open,333); break;
+        case Left: case Right: case Raise: case Open:
+            speed = 1.f;
+            enter(n,d,Ready,pSettings->r_u32(config,"recovery_ms")); break;
+        case Lower: enter(n,d,Rest,2400); break;
+        default: break;
+        }
+    }
+    return clips[d.phase];
+}
+
+static bool step(CAI_Stalker& n, Duel& d, const CEntityAlive& e, bool flank, bool retreat = false)
+{
+    auto& m = n.movement();
+    auto& graph = ai().level_graph();
+    Fvector v;
+    v.sub(n.Position(), e.Position());
+    v.y = 0.f;
+    v.normalize_safe();
+    for (int i = 0; i < 3; ++i)
+    {
+        float side = retreat ? (i == 0 ? 0.f : (i == 1 ? d.side : -d.side) * .52f) : i == 2 ? 0.f : (i ? -d.side : d.side) * (flank ? .82f : .42f);
+        Fvector goal;
+        goal.mad(retreat ? n.Position() : e.Position(),v,retreat ? 1.08f : flank ? (i == 2 ? 1.45f : .89f) : .98f);
+        goal.x += v.z * side;
+        goal.z -= v.x * side;
+        goal.y = n.Position().y;
+        if (goal.distance_to(n.Position()) < .42f)
+            continue;
+        const u32 id = graph.check_position_in_direction(n.ai_location().level_vertex_id(), n.Position(), goal);
+        if (id == n.ai_location().level_vertex_id() || !graph.valid_vertex_id(id) || !m.accessible(id) || !m.accessible(goal))
+            continue;
+        Fvector path, origin = n.Position();
+        origin.y += 1.f;
+        path.sub(goal, n.Position());
+        const float length = path.magnitude();
+        path.div(length);
+        collide::rq_result obstacle;
+        if (Level().ObjectSpace.RayPick(origin, path, length + .25f, collide::rqtBoth, obstacle, &n))
+            continue;
+        bool occupied = false;
+        for (auto& pair : duels)
+            if (pair.first != &n && pair.second.phase != Rest &&
+                (pair.first->Position().distance_to(goal) < .85f ||
+                 (pair.second.phase == Approach && pair.second.dest.distance_to(goal) < .85f)))
+                occupied = true;
+        if (occupied)
+            continue;
+        d.side = side > 0 ? -1 : 1;
+        d.dest = goal;
+        d.flanking = flank;
+        m.set_level_dest_vertex(id);
+        m.set_desired_position(&d.dest);
+        m.set_movement_type(eMovementTypeWalk);
+        enter(n,d,retreat ? Backstep : Approach,retreat ? 850 : flank ? 850 : 1500);
+        return true;
+    }
+    return false;
+}
+
+bool urgent(CAI_Stalker& n)
+{
+    const auto* e = n.memory().enemy().selected();
+    if (!e || !e->g_Alive() || e->getDestroy() || n.Position().distance_to_sqr(e->Position()) > 1.28f * 1.28f ||
+        !pSettings->section_exist(config) || !pSettings->r_bool(config,"enabled"))
+        return false;
+    if (pSettings->r_bool(config,"trace"))
+        Msg("[npc_fists] near %u t=%u action=%u can=%d visible=%d front=%d path=%d",n.ID(),Device.dwTimeGlobal,
+            n.brain().current_action_id(),available(n),n.memory().visual().visible_now(e),facing(n,*e),perceived(n,*e));
+    return
+        xr_strcmp(n.CharacterInfo().Community().id().c_str(),"zombied") && available(n) &&
+        (!n.memory().danger().selected() || n.memory().danger().selected()->type() != CDangerObject::eDangerTypeGrenade) &&
+        perceived(n,*e);
+}
+
+// While the normal planner finishes turning or changing actions, face the threat now.
+void orient(CAI_Stalker& n)
+{
+    if (duels.find(&n) != duels.end() || !urgent(n))
+        return;
+    const auto* e = n.memory().enemy().selected();
+    n.sight().setup(CSightAction(e,true,true));
+    if (pSettings->r_bool(config,"trace"))
+        Msg("[npc_fists] turn %u at %u",n.ID(),Device.dwTimeGlobal);
+}
+
+static bool update(CAI_Stalker& n)
+{
+    auto* e = n.memory().enemy().selected();
+    const u32 now = Device.dwTimeGlobal;
+    auto it = duels.find(&n);
+    if (it == duels.end() && (!e || n.Position().distance_to_sqr(e->Position()) > 3.2f * 3.2f))
+        return false;
+    if (!e || !e->g_Alive() || e->getDestroy() || !available(n) ||
+        (n.memory().danger().selected() && n.memory().danger().selected()->type() == CDangerObject::eDangerTypeGrenade) ||
+        (it != duels.end() && it->second.target != e->ID()))
+    {
+        duels.erase(&n);
+        return false;
+    }
+    const float distance = n.Position().distance_to(e->Position());
+    auto& m = n.movement();
+    if (it != duels.end() && it->second.phase == Rest)
+    {
+        if (now < it->second.until)
+            return false;
+        duels.erase(it);
+        it = duels.end();
+    }
+    if (it == duels.end())
+    {
+        if (distance > 3.2f || !pSettings->section_exist(config) || !pSettings->r_bool(config,"enabled") ||
+            !xr_strcmp(n.CharacterInfo().Community().id().c_str(),"zombied"))
+            return false;
+        auto* skeleton = smart_cast<IKinematicsAnimated*>(n.Visual());
+        if (!skeleton || !skeleton->ID_Cycle_Safe(clips[Raise]))
+            return false;
+        auto* weapon = smart_cast<CWeapon*>(n.best_weapon());
+        bool armed = weapon && !smart_cast<CWeaponKnife*>(weapon);
+        auto* gun = smart_cast<CWeapon*>(n.inventory().ActiveItem());
+        armed |= gun && !smart_cast<CWeaponKnife*>(gun);
+        const bool ready = gun && !smart_cast<CWeaponKnife*>(gun) && gun->ready_to_kill();
+        if (armed && (distance > 1.28f || (ready && !facing(n,*e))))
+            return false;
+        if (smart_cast<CMissile*>(n.inventory().ActiveItem()))
+            return false;
+        if (!perceived(n,*e))
+            return false;
+        Duel& d = duels[&n];
+        d.armed = armed;
+        d.target = e->ID();
+        d.side = Random.randI(2) ? 1 : -1;
+        if (pSettings->r_bool(config,"trace"))
+            Msg("[npc_fists] close %u now=%u dist=%.2f ready=%d reload=%d", n.ID(),now,distance,ready,gun && gun->GetState()==CWeapon::eReload);
+        it = duels.find(&n);
+        m.set_desired_direction(nullptr);
+        m.set_path_type(MovementManager::ePathTypeLevelPath);
+        m.set_detail_path_type(DetailPathManager::eDetailPathTypeSmooth);
+        m.set_nearest_accessible_position();
+        m.set_body_state(eBodyStateStand);
+        m.set_mental_state(eMentalStateDanger);
+        m.set_movement_type(eMovementTypeStand);
+        if (!ready || !step(n,d,*e,false,true))
+        {
+            enter(n,d,Holster,1450);
+            if (n.inventory().ActiveItem())
+                n.inventory().Activate(NO_ACTIVE_SLOT);
+        }
+    }
+    Duel& d = it->second;
+    if (d.phase == Backstep)
+    {
+        auto* item = n.inventory().ActiveItem();
+        if (!item || distance > 1.72f || now >= d.until || !perceived(n,*e) ||
+            d.dest.distance_to(n.Position()) < .25f)
+        {
+            m.set_movement_type(eMovementTypeStand);
+            m.set_nearest_accessible_position();
+            if (distance <= 1.28f && now >= d.until && perceived(n,*e))
+                enter(n,d,Holster,1450);
+            else
+            {
+                enter(n,d,Rest,600);
+                return false;
+            }
+        }
+        else
+        {
+            n.sight().setup(CSightAction(e,true,true));
+            n.set_goal(eObjectActionAimReady1,item);
+            return true;
+        }
+    }
+    n.set_goal(eObjectActionIdle);
+    n.sight().setup(CSightAction(e,true,true));
+    if (d.phase == Lower)
+    {
+        if (now > d.until + 250)
+            enter(n,d,Rest,2400);
+        return true;
+    }
+    // A skipped animation update must never leave the planner waiting for a missing blend.
+    if (clips[d.phase] && d.phase != Ready && now > d.until + 350)
+    {
+        enter(n,d,Rest,1700);
+        return true;
+    }
+    if (distance > (d.armed ? 2.05f : 3.65f) || !perceived(n,*e))
+    {
+        m.set_movement_type(eMovementTypeStand);
+        if (clips[d.phase])
+            enter(n,d,Lower,466);
+        else
+            enter(n,d,Rest,1700);
+        return true;
+    }
+    if (d.phase == Holster && n.inventory().ActiveItem())
+    {
+        // The object planner can resume a pending reload while its old action is finalizing.
+        // Complete the hide through the weapon state machine before driving the full-body pose.
+        if (auto* gun = smart_cast<CWeapon*>(n.inventory().ActiveItem()))
+        {
+            if (now - d.started >= 320)
+            {
+                gun->SwitchState(CWeapon::eHidden);
+                n.inventory().Activate(NO_ACTIVE_SLOT, true);
+            }
+            else if (gun->GetState() != CWeapon::eHiding && gun->GetState() != CWeapon::eHidden)
+                n.inventory().Activate(NO_ACTIVE_SLOT);
+        }
+        if (now >= d.until && n.inventory().ActiveItem())
+            enter(n,d,Rest,2000);
+        return true;
+    }
+    if (d.phase == Approach)
+    {
+        // A retreat must be able to start even when the enemy is already inside hugging distance.
+        if (now < d.until && n.Position().distance_to(d.dest) > .27f && (d.flanking || distance > .85f))
+            return true;
+        m.set_movement_type(eMovementTypeStand);
+        m.set_nearest_accessible_position();
+        if (distance > reach())
+        {
+            enter(n,d,Rest,1400);
+            return true;
+        }
+    }
+    if (d.phase == Raise || d.phase == Left || d.phase == Right || d.phase == Cover ||
+        d.phase == Guard || d.phase == Open || (d.phase == Ready && now < d.until))
+        return true;
+    // Give the first fighter room to move before the other commits to a stationary pose.
+    if (distance < .55f && d.phase == Holster)
+    {
+        const auto* opponent = smart_cast<const CAI_Stalker*>(e);
+        auto other = duels.find(const_cast<CAI_Stalker*>(opponent));
+        if (other != duels.end() && other->second.phase == Approach && other->second.target == n.ID() &&
+            now < other->second.until)
+            return true;
+        if (step(n,d,*e,true))
+            return true;
+    }
+    if (distance > std::min(reach(), 1.32f) && d.phase != Approach && !d.missed)
+    {
+        if (!step(n,d,*e,false))
+            enter(n,d,clips[d.phase] ? Lower : Rest,clips[d.phase] ? 466 : 1400);
+        return true;
+    }
+    if (d.phase != Ready)
+    {
+        enter(n,d,Raise,466);
+        d.nextStep = now + 1900;
+        return true;
+    }
+    if (d.missed)
+    {
+        d.missed = false;
+        if (step(n,d,*e,distance <= reach()))
+            return true;
+    }
+    if (now >= d.nextStep && (distance < .8f || Random.randI(100) < 30))
+    {
+        d.nextStep = now + 2800;
+        if (step(n,d,*e,true))
+            return true;
+    }
+    if (distance < .55f || !facing(n,*e))
+    {
+        if (now - d.started > 1200)
+            enter(n,d,Lower,466);
+        return true;
+    }
+    if (now >= d.nextGuard && Random.randI(100) < 24)
+    {
+        d.nextGuard = now + 2050;
+        enter(n,d,Cover,300);
+    }
+    else
+    {
+        bool right = Random.randI(2) != 0;
+        enter(n,d,right ? Right : Left,u32((right ? 800.f : 634.f) / rate()));
+        effect(n,"swing");
+    }
+    return true;
+}
+} // namespace npc_fists
 
 #if XR_PERF_METRICS
 // 24-critical-path.md, M8: the timers of CActionPlanner::update (action_planner_inline.h) for a tagged planner
@@ -97,6 +608,8 @@ CStalkerCombatPlanner::~CStalkerCombatPlanner()
 {
     CAI_Stalker::on_best_cover_changed_delegate temp;
     temp.bind(this, &CStalkerCombatPlanner::on_best_cover_changed);
+    npc_fists::duels.erase(&object());
+    npc_fists::staggerUntil.erase(&object());
     object().unsubscribe_on_best_cover_changed(temp);
 }
 
@@ -152,6 +665,24 @@ void CStalkerCombatPlanner::update()
 {
     // 24-critical-path.md, M8/M9: Lua of this update (nested planners too) -> stalker/combat/lua_*; the stages of
     // this planner's own update -> stalker/combat/{solve,transition,exec,act/*} (action_planner_inline.h)
+    auto stun = npc_fists::staggerUntil.find(&object());
+    if (stun != npc_fists::staggerUntil.end())
+    {
+        if (Device.dwTimeGlobal < stun->second && npc_fists::available(object()))
+        {
+            object().movement().set_movement_type(eMovementTypeStand);
+            if (auto* gun = smart_cast<CWeapon*>(object().inventory().ActiveItem()))
+                object().set_goal(eObjectActionAimReady1, object().inventory().ActiveItem());
+            return;
+        }
+        npc_fists::staggerUntil.erase(stun);
+    }
+    if (npc_fists::update(object()))
+    {
+        if (inherited_planner::initialized())
+            inherited_planner::finalize();
+        return;
+    }
     PERF_AI_CONTEXT(xray::perf::ai_planner::Combat);
     {
         ZoneScopedN("combat_planner/update_inner");
@@ -330,7 +861,11 @@ void CStalkerCombatPlanner::initialize()
 
 void CStalkerCombatPlanner::finalize()
 {
-    inherited::finalize();
+    npc_fists::duels.erase(&object());
+    if (inherited_planner::initialized())
+        inherited::finalize();
+    else
+        inherited_action::finalize();
 
     if (!object().g_Alive())
         return;

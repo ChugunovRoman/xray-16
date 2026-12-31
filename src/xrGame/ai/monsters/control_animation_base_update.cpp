@@ -11,6 +11,10 @@
 #include "detail_path_manager.h"
 #include "monster_velocity_space.h"
 #include "ai/monsters/control_path_builder_base.h"
+namespace mutant_evolution {
+    bool rat_sprint_pose(const CCustomMonster& monster);
+    bool rat_jump_pose(const CCustomMonster& monster);
+}
 
 // DEBUG purpose only
 #if 0
@@ -74,7 +78,8 @@ void CControlAnimationBase::update()
 {
     if (m_state_attack)
     {
-        if (!mutant_evolution::possessed(*m_object) || !smart_cast<CChimera*>(m_object))
+        if (!mutant_evolution::possessed(*m_object) ||
+            (!smart_cast<CChimera*>(m_object) && !mutant_evolution::possessed_rat(*m_object)))
             return;
         // Possession can begin while the AI's old stand_idle_ attack is still latched.
         m_state_attack = false;
@@ -163,6 +168,23 @@ void CControlAnimationBase::SelectAnimation()
     }
 
     EAction action = m_tAction;
+    if (possessed && mutant_evolution::possessed_rat(*m_object))
+    {
+        if (mutant_evolution::rat_jump_pose(*m_object) && m_anim_storage[eAnimJumpGlide])
+        {
+            SetCurAnim(eAnimJumpGlide);
+            return;
+        }
+        if (action == ACT_RUN)
+        {
+            const auto gait=mutant_evolution::rat_sprint_pose(*m_object)?eAnimMiscAction_00:eAnimMiscAction_01;
+            if (m_anim_storage[gait])
+            {
+                SetCurAnim(gait);
+                return;
+            }
+        }
+    }
     if (possessed && action == ACT_RUN && smart_cast<CController*>(m_object))
     {
         SetCurAnim(eAnimMiscAction_00);
@@ -225,7 +247,15 @@ void CControlAnimationBase::SetTurnAnimation()
 void CControlAnimationBase::SelectVelocities()
 {
     const auto motion = cur_anim_info().get_motion();
+    if (motion == eAnimAttack && mutant_evolution::possessed_rat(*m_object))
+    {
+        cur_anim_info().speed._set_target(mutant_evolution::stat_value(7));
+        set_animation_speed();
+        return;
+    }
     if (motion == eAnimWalkFwd || motion == eAnimRun ||
+        ((motion == eAnimMiscAction_00 || motion == eAnimMiscAction_01) &&
+            mutant_evolution::possessed_rat(*m_object)) ||
         (motion == eAnimMiscAction_00 && smart_cast<CController*>(m_object)))
     {
         const float speed = mutant_evolution::locomotion_speed(*m_object);
@@ -278,6 +308,13 @@ void CControlAnimationBase::SelectVelocities()
 
     // получить скорости движения по анимации
     anim_vel.set(item_it->velocity.velocity.linear, item_it->velocity.velocity.angular_real);
+    // Boost only actual running gaits of the exact allied dogs affected
+    // by the player howl; not walking, turning in place, jumps or bites.
+    if (motion==eAnimRun || motion==eAnimRunDamaged || motion==eAnimRunTurnLeft || motion==eAnimRunTurnRight)
+        anim_vel.linear*=mutant_evolution::dog_howl_factor(*m_object)*mutant_evolution::psy_dog_phantom_speed(*m_object);
+    if (motion==eAnimWalkFwd || motion==eAnimWalkDamaged || motion==eAnimRun ||
+        motion==eAnimRunDamaged || motion==eAnimRunTurnLeft || motion==eAnimRunTurnRight)
+        anim_vel.linear*=mutant_evolution::predator_grip_factor(*m_object)*mutant_evolution::giant_stagger_factor(*m_object);
 
     //	// проверить на совпадение
     //	R_ASSERT(fsimilar(path_vel.linear,	anim_vel.linear));
@@ -331,6 +368,25 @@ void CControlAnimationBase::SelectVelocities()
     else
         cur_anim_info().speed._set_target(-1.f);
 
+    // NPC: keep path target and acceleration; render intermediate gait.
+    if (!m_object->state_invisible && !mutant_evolution::possessed(*m_object) &&
+        m_anim_storage[eAnimMiscAction_01] && m_anim_storage[eAnimMiscAction_00] &&
+        pSettings->line_exist(m_object->cNameSect(),"species") &&
+        xr_strcmp(pSettings->r_string(m_object->cNameSect(),"species"),"rat")==0 &&
+        (motion==eAnimRun || motion==eAnimWalkFwd))
+    {
+        const float real=_abs(m_man->movement().real_velocity());
+        if(real>=1.15f && real<2.6f)
+        {
+            cur_anim_info().set_motion(eAnimMiscAction_01);
+            cur_anim_info().speed._set_target(GetAnimSpeed(eAnimMiscAction_01)*std::clamp(real/1.45f,.5f,1.8f));
+        }
+        else if(real>=2.6f && motion==eAnimRun)
+        {
+            cur_anim_info().set_motion(eAnimMiscAction_00);
+            cur_anim_info().speed._set_target(GetAnimSpeed(eAnimMiscAction_00)*std::clamp(real/5.f,.5f,1.4f));
+        }
+    }
     set_animation_speed();
 
     // установка угловой скорости

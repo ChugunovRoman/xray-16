@@ -8,6 +8,7 @@
 
 #include "pch_script.h"
 #include "MutantEvolution.h"
+#include "MutantEvolutionGod.h"
 #include "CommandMode.h"
 #include "Level.h"
 #include "Actor.h"
@@ -1136,15 +1137,19 @@ static float g_ui_preview_frame_aspect = 0.f;
 // The fit framing of the next previews (level.ui_preview_fit): 0 - the engine framing by the box radius, > 0 - the top
 // part of the model box of this fraction of its height is fitted in the frame (SPreviewSceneSettings::frame_fit)
 static float g_ui_preview_fit = 0.f;
+// Validated, live Evolution slot only. The rotation path reuses its settings
+// and model identity, never trusts a new path or alters other preview slots.
+static shared_str g_ui_preview_detail_visual;
+static SPreviewSceneSettings g_ui_preview_detail_settings;
 
 // The settings of a UI preview of a model (level.ui_preview_*): the camera turned by yaw / pitch around the model
 // (framed by its box), a square texture of size texels
-static SPreviewSceneSettings ui_preview_settings(float yaw, float pitch, u32 size)
+static SPreviewSceneSettings ui_preview_settings(float yaw, float pitch, u32 size, u32 max_size = 512)
 {
     SPreviewSceneSettings settings;
     settings.yaw_deg = yaw;
     settings.pitch_deg = pitch;
-    clamp<u32>(size, 32, 512);
+    clamp<u32>(size, 32, max_size);
     settings.frame_width = size;
     settings.frame_height = size;
     // a non-square frame: width / height = frame_aspect of ui_preview_framing (0 or less - a square one)
@@ -1153,7 +1158,7 @@ static SPreviewSceneSettings ui_preview_settings(float yaw, float pitch, u32 siz
         // clamp() of xrCommon/math_funcs_inline.h takes its first argument by non-const reference and returns void:
         // the value is clamped in place, a temporary cannot be passed to it
         float frame_height = float(size) / g_ui_preview_frame_aspect;
-        clamp(frame_height, 32.f, 512.f);
+        clamp(frame_height, 32.f, float(max_size));
         settings.frame_height = u32(frame_height + 0.5f); // rounded: the addons compute the same height
     }
     settings.offset = g_ui_preview_pan;
@@ -2220,8 +2225,12 @@ void CLevel::script_register(lua_State* luaState)
         def("command_anchor_npc", &command_mode::anchor_npc),
         def("command_anchor_remove", &command_mode::anchor_remove),
         def("evolution_supported", &mutant_evolution::supported),
+        def("evolution_create_gps", &CreateEvolutionGPS),
+        def("evolution_gps_contact_count", &EvolutionGPSContactCount),
         def("evolution_prepare", &mutant_evolution::prepare),
         def("evolution_prepared", &mutant_evolution::prepared),
+            def("evolution_set_saves_unlocked", &mutant_evolution::set_saves_unlocked),
+            def("evolution_can_player_save", &mutant_evolution::can_player_save),
         def("evolution_host_remaining", &mutant_evolution::host_remaining),
         def("evolution_selected_host", &mutant_evolution::selected_host),
         def("evolution_ready", &mutant_evolution::ready),
@@ -2233,7 +2242,85 @@ void CLevel::script_register(lua_State* luaState)
         def("evolution_can_place", &mutant_evolution::can_place),
         def("evolution_busy", &mutant_evolution::busy),
         def("evolution_feed", &mutant_evolution::feed),
+        def("evolution_god_mode", &mutant_evolution::god_mode),
         def("evolution_ability_cooldown", &mutant_evolution::ability_cooldown),
+            def("evolution_restore_ability_cooldown", &mutant_evolution::restore_ability_cooldown),
+        def("evolution_configure_stats", &mutant_evolution::configure_stats),
+        def("evolution_configure_typed_damage", &mutant_evolution::configure_typed_damage),
+        def("evolution_configure_boar_perks", &mutant_evolution::configure_boar_perks),
+        def("evolution_start_boar_charge", &mutant_evolution::start_boar_charge),
+        def("evolution_start_dog_howl", &mutant_evolution::start_dog_howl),
+        def("evolution_stop_dog_howl", &mutant_evolution::stop_dog_howl),
+        def("evolution_dog_howl_ally", &mutant_evolution::dog_howl_ally),
+        def("evolution_dog_howl_value", &mutant_evolution::dog_howl_value),
+        def("evolution_dog_actual_speed", &mutant_evolution::dog_actual_speed),
+        def("evolution_configure_zombie_perks", &mutant_evolution::configure_zombie_perks),
+        def("evolution_configure_fracture_perks", &mutant_evolution::configure_fracture_perks),
+        def("evolution_start_fracture_sweep", &mutant_evolution::start_fracture_sweep),
+        def("evolution_fracture_sweep_active", &mutant_evolution::fracture_sweep_active),
+        def("evolution_start_zombie_grip", &mutant_evolution::start_zombie_grip),
+        def("evolution_zombie_grip_remaining", &mutant_evolution::zombie_grip_remaining),
+        def("evolution_zombie_slow_value", &mutant_evolution::zombie_slow_value),
+        def("evolution_configure_controller_core", &mutant_evolution::configure_controller_core),
+        def("evolution_configure_controller_mode", &mutant_evolution::configure_controller_mode),
+        def("evolution_controller_zombie_candidate", &mutant_evolution::controller_zombie_candidate),
+        def("evolution_controller_mark_zombie", &mutant_evolution::controller_mark_zombie),
+        def("evolution_controller_unmark_zombie", &mutant_evolution::controller_unmark_zombie),
+        def("evolution_controller_target_status", &mutant_evolution::controller_target_status),
+        def("evolution_controller_stupor_active", &mutant_evolution::controller_stupor_active),
+        def("evolution_controller_transition", &mutant_evolution::controller_transition),
+        def("evolution_controller_feedback_value", &mutant_evolution::controller_feedback_value),
+        def("evolution_controller_target_factor", &mutant_evolution::controller_target_factor),
+        def("evolution_configure_pseudodog_perks", &mutant_evolution::configure_pseudodog_perks),
+        def("evolution_configure_polter_perks", &mutant_evolution::configure_polter_perks),
+        def("evolution_configure_polter_remaining", &mutant_evolution::configure_polter_remaining),
+        def("evolution_start_polter_enhanced_throw", &mutant_evolution::start_polter_enhanced_throw),
+        def("evolution_polter_enhanced_active", &mutant_evolution::polter_enhanced_active),
+        def("evolution_take_polter_enhanced_throw", &mutant_evolution::take_polter_enhanced_throw),
+        def("evolution_polter_shots", +[](lua_State* L) -> luabind::object
+        {
+            auto result=luabind::newtable(L);int index=1;
+            for (const auto& shot:mutant_evolution::polter_shots())
+            {
+                auto row=luabind::newtable(L);
+                row["position"]=shot.position;row["alpha"]=shot.alpha;result[index++]=row;
+            }
+            return result;
+        }),
+        def("evolution_configure_snork_perks", &mutant_evolution::configure_snork_perks),
+        def("evolution_start_snork_leap", &mutant_evolution::start_snork_leap),
+        def("evolution_configure_snork_survival", &mutant_evolution::configure_snork_survival),
+        def("evolution_configure_cat_perks", &mutant_evolution::configure_cat_perks),
+        def("evolution_configure_bloodsucker_perks", &mutant_evolution::configure_bloodsucker_perks),
+        def("evolution_start_bloodsucker_cloak", &mutant_evolution::start_bloodsucker_cloak),
+        def("evolution_bloodsucker_cloak_remaining", &mutant_evolution::bloodsucker_cloak_remaining),
+        def("evolution_bloodsucker_cooldown", &mutant_evolution::bloodsucker_cooldown),
+        def("evolution_restore_bloodsucker_cooldown", &mutant_evolution::restore_bloodsucker_cooldown),
+        def("evolution_bloodsucker_since_damage", &mutant_evolution::bloodsucker_since_damage),
+        def("evolution_bloodsucker_melee_corpse", &mutant_evolution::bloodsucker_melee_corpse),
+        def("evolution_configure_chimera_perks", &mutant_evolution::configure_chimera_perks),
+        def("evolution_start_chimera_long_pounce", &mutant_evolution::start_chimera_long_pounce),
+        def("evolution_chimera_since_damage", &mutant_evolution::chimera_since_damage),
+            def("evolution_configure_giant_perks", &mutant_evolution::configure_giant_perks),
+            def("evolution_start_giant_stomp", &mutant_evolution::start_giant_stomp),
+            def("evolution_configure_giant_motion", &mutant_evolution::configure_giant_motion),
+        def("evolution_configure_psy_dog_perks", &mutant_evolution::configure_psy_dog_perks),
+        def("evolution_start_psy_dog_pack", &mutant_evolution::start_psy_dog_pack),
+        def("evolution_configure_psy_dog_resist", &mutant_evolution::configure_psy_dog_resist),
+        def("evolution_psy_dog_pack_remaining", &mutant_evolution::psy_dog_pack_remaining),
+        def("evolution_restore_psy_dog_pack_cooldown", &mutant_evolution::restore_psy_dog_pack_cooldown),
+            def("evolution_configure_burer_perks", &mutant_evolution::configure_burer_perks),
+            def("evolution_start_burer_barrier", &mutant_evolution::start_burer_barrier),
+            def("evolution_configure_burer_secondary", &mutant_evolution::configure_burer_secondary),
+            def("evolution_burer_runtime_value", &mutant_evolution::burer_runtime_value),
+            def("evolution_burer_barrier_remaining", &mutant_evolution::burer_barrier_remaining),
+        def("evolution_pursuit_running", &mutant_evolution::pursuit_running),
+        def("evolution_start_predator_pounce", &mutant_evolution::start_predator_pounce),
+        def("evolution_predator_pounce_active", &mutant_evolution::predator_pounce_active),
+        def("evolution_predator_grip_value", &mutant_evolution::predator_grip_value),
+        def("evolution_set_health", &mutant_evolution::set_health),
+        def("evolution_stat_value", &mutant_evolution::stat_value),
+        def("evolution_break_stealth", &mutant_evolution::break_stealth),
         def("evolution_awaken", &mutant_evolution::awaken),
         def("evolution_owns_attack", &mutant_evolution::owns_attack),
         def("evolution_action", &mutant_evolution::action),
@@ -2537,6 +2624,8 @@ void CLevel::script_register(lua_State* luaState)
         }),
         def("ui_preview_live_set", +[](u32 slot, pcstr visual, float yaw, float pitch, u32 size)
         {
+            if (slot == 3)
+                g_ui_preview_detail_visual = shared_str();
             // a missing model file would stop the game in the model pool: the slot is emptied instead (live_ready false)
             if (visual && visual[0] && !gw::preview_model::ModelFileExists(visual, "ui_preview_live_set"))
             {
@@ -2545,6 +2634,37 @@ void CLevel::script_register(lua_State* luaState)
             }
             GEnv.Render->PreviewScene_LiveSet(slot, visual, ui_preview_settings(yaw, pitch, size));
         }),
+        // Dedicated opt-in for the Evolution live portrait (slot 3). Existing callers and thumbnail limits stay unchanged.
+        def("ui_preview_live_set_detail", +[](pcstr visual, float yaw, float pitch, u32 size)
+        {
+            constexpr u32 slot = 3;
+            if (!visual || !visual[0] ||
+                !gw::preview_model::ModelFileExists(visual, "ui_preview_live_set_detail"))
+            {
+                g_ui_preview_detail_visual = shared_str();
+                GEnv.Render->PreviewScene_LiveClear(slot);
+                return;
+            }
+            g_ui_preview_detail_visual = visual;
+            g_ui_preview_detail_settings = ui_preview_settings(yaw, pitch, size, 1536);
+            GEnv.Render->PreviewScene_LiveSet(slot, visual, g_ui_preview_detail_settings);
+        }),
+        // Fast camera update: same validated slot/model/size only. The live
+        // renderer still owns RT allocation, dirty coalescing and device reset.
+        // On failed validation Lua repeats the normal selection path above.
+        def("ui_preview_live_rotate_detail", +[](pcstr visual, float yaw, float pitch, u32 size) -> bool
+        {
+            constexpr u32 slot = 3;
+            if (!visual || !visual[0] || !_valid(yaw) || !_valid(pitch) ||
+                !g_ui_preview_detail_visual.size() || xr_strcmp(g_ui_preview_detail_visual, visual) != 0 ||
+                size != g_ui_preview_detail_settings.frame_width ||
+                !GEnv.Render->PreviewScene_LiveReady(slot))
+                return false;
+            g_ui_preview_detail_settings.yaw_deg = yaw;
+            g_ui_preview_detail_settings.pitch_deg = pitch;
+            GEnv.Render->PreviewScene_LiveSet(slot, visual, g_ui_preview_detail_settings);
+            return true;
+        }),
         def("ui_preview_live_ready", +[](u32 slot) -> bool { return GEnv.Render->PreviewScene_LiveReady(slot); }),
         def("ui_preview_live_texture", +[](u32 slot) -> pcstr
         {
@@ -2552,7 +2672,12 @@ void CLevel::script_register(lua_State* luaState)
             name = GEnv.Render->PreviewScene_LiveTextureName(slot).c_str();
             return name.c_str();
         }),
-        def("ui_preview_live_clear", +[](u32 slot) { GEnv.Render->PreviewScene_LiveClear(slot); }),
+        def("ui_preview_live_clear", +[](u32 slot)
+        {
+            if (slot == 3)
+                g_ui_preview_detail_visual = shared_str();
+            GEnv.Render->PreviewScene_LiveClear(slot);
+        }),
 
         // RS11 (plans/addon_runtime_smarts, level_world_draw.h): shapes drawn in the world, kept by a string id until
         // set again / removed / the level unload. color - 0xAARRGGBB (GetARGB; the alpha is ignored); depth tested,

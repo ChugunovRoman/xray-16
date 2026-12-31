@@ -34,6 +34,13 @@
 #include "script_game_object.h"
 #include "script_game_object_impl.h"
 
+// Single modal repair request, scoped to the current actor menu selection.
+namespace
+{
+    u16 pendingRepairId = u16(-1);
+    float pendingCondition = 0.f;
+}
+
 void CUIActorMenu::TryRepairItem(CUIWindow* w, void* d)
 {
     PIItem item = get_upgrade_item();
@@ -69,6 +76,8 @@ void CUIActorMenu::TryRepairItem(CUIWindow* w, void* d)
 
     if (can_repair)
     {
+        pendingRepairId = item->cast_game_object()->ID();
+        pendingCondition = item->GetCondition();
         m_repair_mode = true;
         CallMessageBoxYesNo(question);
     }
@@ -78,19 +87,26 @@ void CUIActorMenu::TryRepairItem(CUIWindow* w, void* d)
 
 void CUIActorMenu::RepairEffect_CurItem()
 {
-    PIItem item = CurrentIItem();
-    if (!item)
-    {
+    PIItem item = get_upgrade_item();
+    const u16 id = pendingRepairId;
+    pendingRepairId = u16(-1);
+    if (!item || !m_pPartnerInvOwner || item->cast_game_object()->ID() != id ||
+        item->GetCondition() != pendingCondition || item->GetCondition() >= 0.99f)
         return;
-    }
     LPCSTR item_name = item->m_section_id.c_str();
-
+    luabind::functor<bool> allow;
+    if (!GEnv.ScriptEngine->functor("inventory_upgrades.can_repair_item", allow) ||
+        !allow(item_name, item->GetCondition(), m_pPartnerInvOwner->CharacterInfo().Profile().c_str()))
+        return;
     luabind::functor<void> funct;
-    if (GEnv.ScriptEngine->functor("inventory_upgrades.effect_repair_item", funct))
-        funct(item_name, item->GetCondition());
+    if (!GEnv.ScriptEngine->functor("inventory_upgrades.effect_repair_item", funct))
+        return;
+    funct(item_name, item->GetCondition());
 
     item->SetCondition(1.0f);
     SeparateUpgradeItem();
+    if (CurrentIItem() == item)
+        SetupUpgradeItem();
     CUICellItem* itm = CurrentItem();
     if (itm)
         itm->UpdateConditionProgressBar();

@@ -29,6 +29,7 @@
 #include "ActorHelmet.h"
 #include "Inventory.h"
 #include "Artefact.h"
+#include "GWAppearance.h"
 
 ui_actor_state_wnd::~ui_actor_state_wnd() { delete_data(m_hint_wnd); }
 
@@ -48,6 +49,7 @@ void ui_actor_state_wnd::init_from_xml(CUIXml& xml)
 
 void ui_actor_state_wnd::init_from_xml(CUIXml& xml, LPCSTR path)
 {
+    m_modern = gw::appearance::Inventory();
     XML_NODE stored_root = xml.GetLocalRoot();
     CUIXmlInit::InitWindow(xml, path, 0, this);
 
@@ -78,6 +80,7 @@ void ui_actor_state_wnd::init_from_xml(CUIXml& xml, LPCSTR path)
     m_state[stt_fire_wound]->init_from_xml(xml, "fire_wound_sensor", false);
     m_state[stt_shock]->init_from_xml(xml, "shock_sensor", false);
     m_state[stt_power]->init_from_xml(xml, "power_sensor", false);
+    m_state[stt_strike]->init_from_xml(xml, "strike_sensor", false);
 
     xml.SetLocalRoot(stored_root);
 }
@@ -96,17 +99,22 @@ void ui_actor_state_wnd::UpdateActorInfo(CInventoryOwner* owner)
     value = conditions.GetPower();
     m_state[stt_stamina]->set_progress(value);
 
-    value = actor->GetRestoreSpeed(ALife::ePowerRestoreSpeed);
-    m_state[stt_stamina]->set_text(value); // 0..0.99
+    if (m_modern)
+        m_state[stt_stamina]->set_readout(value, true);
+    else
+        m_state[stt_stamina]->set_text(actor->GetRestoreSpeed(ALife::ePowerRestoreSpeed));
 
     // show health icon
     value = conditions.GetHealth();
+    if (m_modern)
+        m_state[stt_health]->set_readout(value, true);
     value = floor(value * 55) / 55; // number of sticks in progress bar
     m_state[stt_health]->set_progress(value);
 
     // show bleeding icon
     value = conditions.BleedingSpeed();
-    m_state[stt_health]->show_static((value > 0.01f)); // Bleeding icon in Clear Sky
+    if (!m_modern || !CallOfPripyatMode)
+        m_state[stt_health]->show_static(value > 0.01f);
 
     m_state[stt_bleeding]->show_static(false, 1);
     m_state[stt_bleeding]->show_static(false, 2);
@@ -263,11 +271,23 @@ void ui_actor_state_wnd::UpdateActorInfo(CInventoryOwner* owner)
     }
     // power restore speed progress bar
     {
-        value = actor->GetRestoreSpeed(ALife::ePowerRestoreSpeed) / conditions.GetMaxPowerRestoreSpeed();
-        update_round_states(stt_power, value, 1.f);
+        update_round_states(stt_power, actor->GetRestoreSpeed(ALife::ePowerRestoreSpeed),
+            conditions.GetMaxPowerRestoreSpeed());
     }
 
     // -----------------------------------------------------------------------------------
+    if (m_modern)
+    {
+        // COP: absolute protection, not a zone maximum. HitArtefactsOnBelt subtracts
+        // the artefact response directly, without a second condition multiplier.
+        float strike = outfit ? outfit->GetDefHitTypeProtection(ALife::eHitTypeStrike) : 0.f;
+        if (helmet)
+            strike += helmet->GetDefHitTypeProtection(ALife::eHitTypeStrike);
+        for (auto item : actor->inventory().m_belt)
+            if (auto af = smart_cast<CArtefact*>(item))
+                strike += af->m_ArtefactHitImmunities.AffectHit(1.f, ALife::eHitTypeStrike);
+        update_round_states(stt_strike, strike, pSettings->r_float("inventory_strike_scale", "maximum"));
+    }
     m_state[stt_main]->set_progress_shape(conditions.GetRadiation());
     // -----------------------------------------------------------------------------------
 
@@ -278,8 +298,18 @@ void ui_actor_state_wnd::update_round_states(EStateType stt_type, float initial,
 {
     auto state = m_state[stt_type];
 
-    const float progress = floor(initial / max_power * 31) / 31; // number of sticks in progress bar
-    const float arrow = initial / max_power; //  = 0..1
+    const bool valid = max_power > EPS && _valid(max_power) && _valid(initial);
+    const float arrow = valid ? initial / max_power : 0.f;
+    const float progress = floorf(std::clamp(arrow, 0.f, 1.f) * 31.f) / 31.f;
+    if (m_modern)
+        state->set_readout(stt_type == stt_strike ? initial : arrow, stt_type != stt_strike, valid);
+    if (!valid)
+    {
+        static bool reported[stt_count]{};
+        if (!reported[stt_type])
+            Msg("! actor_state_info: invalid maximum for sensor %d (%f)", int(stt_type), max_power);
+        reported[stt_type] = true;
+    }
 
     if (!state->set_progress(progress))
     {
@@ -312,8 +342,27 @@ void ui_actor_state_wnd::UpdateHitZone()
 void ui_actor_state_wnd::Draw()
 {
     inherited::Draw();
-    if (m_hint_wnd)
+    if (m_hint_wnd && !m_modern)
         m_hint_wnd->Draw();
+    else if (m_hint_wnd && m_hint_wnd->is_visible())
+    {
+        for (auto child : m_hint_wnd->GetChildWndList())
+        {
+            auto label = smart_cast<CUIStatic*>(child);
+            if (!label || !label->GetText()) continue;
+            label->AdjustWidthToText();
+            const float width = _min(318.f, _max(48.f, label->GetWidth() + 5.f));
+            label->SetWidth(width);
+            if (!fsimilar(m_hint_wnd->GetWidth(), width + 20.f))
+            {
+                const shared_str text(label->GetText());
+                m_hint_wnd->SetWidth(width + 20.f);
+                m_hint_wnd->set_text(text.c_str());
+            }
+            break;
+        }
+        m_hint_wnd->Draw();
+    }
 }
 
 void ui_actor_state_wnd::Show(bool status)
@@ -385,6 +434,24 @@ void ui_actor_state_item::init_from_xml(CUIXml& xml, LPCSTR path, bool critical 
 void ui_actor_state_item::init_from_xml_plain(CUIXml& xml, LPCSTR path)
 {
     m_progress = UIHelper::CreateProgressBar(xml, path, this);
+}
+
+void ui_actor_state_item::set_readout(float value, bool percent, bool valid)
+{
+    if (!m_static || !m_progress)
+        return;
+    string64 text;
+    if (!valid)
+        xr_strcpy(text, "-");
+    else if (!percent)
+        xr_sprintf(text, "%.4g", value);
+    else
+    {
+        const float n = value * 100.f;
+        xr_sprintf(text, fabsf(n - roundf(n)) < .0001f ? "%.0f%%" : "%.3g%%", n);
+    }
+    if (!m_static->TextItemControl()->GetText() || xr_strcmp(m_static->TextItemControl()->GetText(), text))
+        m_static->TextItemControl()->SetText(text);
 }
 
 bool ui_actor_state_item::set_text(float value)

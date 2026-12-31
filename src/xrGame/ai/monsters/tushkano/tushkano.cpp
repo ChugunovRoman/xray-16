@@ -60,7 +60,19 @@ void CTushkano::Load(LPCSTR section)
     anim().LinkAction(ACT_WALK_FWD, eAnimWalkFwd);
     anim().LinkAction(ACT_WALK_BKWD, eAnimWalkFwd);
     anim().LinkAction(ACT_RUN, eAnimRun);
-    anim().LinkAction(ACT_EAT, eAnimStandIdle);
+    // SM_RAT is registered as CTushkano; non-rat tushkan unchanged.
+    const bool rat=xr_strcmp(pSettings->r_string(section,"species"),"rat")==0;
+    bool rat_feed=false;
+    if(rat)
+    {
+        SVelocityParam velocity_trot=velocity_run;
+        velocity_trot.velocity.linear=1.45f;
+        anim().AddAnim(eAnimMiscAction_01,"stand_trot_",0,&velocity_trot,PS_STAND,false);
+        anim().AddAnim(eAnimMiscAction_00,"stand_sprint_",0,&velocity_run,PS_STAND,false);
+        anim().AddAnim(eAnimJumpGlide,"gw_rat_jump_",0,&velocity_none,PS_STAND,false);
+        rat_feed=anim().AddAnim(eAnimEat,"stand_eat_",0,&velocity_none,PS_STAND,false);
+    }
+    anim().LinkAction(ACT_EAT, rat_feed?eAnimEat:eAnimStandIdle);
     anim().LinkAction(ACT_SLEEP, eAnimStandIdle);
     anim().LinkAction(ACT_REST, eAnimStandIdle);
     anim().LinkAction(ACT_DRAG, eAnimStandIdle);

@@ -10,6 +10,7 @@
 #include "addon_object_events.h"
 #include "base_monster.h"
 #include "Actor.h"
+#include "MutantEvolution.h"
 #include "ActorEffector.h"
 #include "ai/monsters/ai_monster_effector.h"
 #include "Include/xrRender/KinematicsAnimated.h"
@@ -313,6 +314,8 @@ void CBaseMonster::SetAttackEffector()
 
 void CBaseMonster::Hit_Psy(IGameObject* object, float value)
 {
+    if (!object || mutant_evolution::monster_psi_target_immune(smart_cast<const CEntityAlive*>(object)))
+        return;
     NET_Packet P;
     SHit HS;
     HS.GenHeader(GE_HIT, object->ID()); //					//	u_EventGen		(P,GE_HIT, object->ID()); //

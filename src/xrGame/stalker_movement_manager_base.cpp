@@ -9,6 +9,7 @@
 #include "StdAfx.h"
 #include <tracy/Tracy.hpp>
 #include "stalker_movement_manager_base.h"
+#include "MutantEvolution.h"
 #include "stalker_movement_manager_space.h"
 #include "script_entity_action.h"
 #include "ai/stalker/ai_stalker.h"
@@ -226,7 +227,7 @@ bool stalker_movement_manager_base::script_control()
     if (fis_zero(object().GetCurrentAction()->m_tMovementAction.m_fSpeed))
         return (false);
 
-    object().m_fCurSpeed = object().GetCurrentAction()->m_tMovementAction.m_fSpeed;
+    object().m_fCurSpeed = object().GetCurrentAction()->m_tMovementAction.m_fSpeed*mutant_evolution::predator_grip_factor(object())*mutant_evolution::giant_stagger_factor(object())*(mutant_evolution::controller_stupor(object())?0.f:1.f);
     set_desirable_speed(object().m_fCurSpeed);
     return (true);
 }
@@ -452,7 +453,7 @@ void stalker_movement_manager_base::parse_velocity_mask(stalker_movement_params&
         }
     }
 
-    object().m_fCurSpeed = current_velocity.linear_velocity;
+    object().m_fCurSpeed = current_velocity.linear_velocity*mutant_evolution::predator_grip_factor(object())*mutant_evolution::giant_stagger_factor(object())*(mutant_evolution::controller_stupor(object())?0.f:1.f);
     m_body.speed = current_velocity.real_angular_velocity;
     set_desirable_speed(object().m_fCurSpeed);
 
@@ -615,7 +616,7 @@ float stalker_movement_manager_base::speed(const EMovementDirection& movement_di
 
 void stalker_movement_manager_base::setup_speed_from_animation(const float& speed)
 {
-    set_desirable_speed(object().m_fCurSpeed = speed);
+    set_desirable_speed(object().m_fCurSpeed = speed*mutant_evolution::predator_grip_factor(object())*mutant_evolution::giant_stagger_factor(object())*(mutant_evolution::controller_stupor(object())?0.f:1.f));
 }
 
 void stalker_movement_manager_base::on_build_path()

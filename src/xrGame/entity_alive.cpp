@@ -1,6 +1,8 @@
 #include "pch_script.h"
 #include "addon_object_events.h"
 #include "entity_alive.h"
+#include "MutantEvolution.h"
+#include "MutantEvolutionGod.h"
 #include "xrCore/Profiling/PerfMetrics.hpp"
 #include "InventoryOwner.h"
 #include "Inventory.h"
@@ -346,8 +348,11 @@ void CEntityAlive::HitImpulse(float /**amount**/, Fvector& /**vWorldDir**/, Fvec
 
 void CEntityAlive::Hit(SHit* pHDS)
 {
+    if (mutant_evolution::god_target(this)) return;
     SHit HDS = *pHDS;
+    mutant_evolution::adjust_hit(*this, HDS);
     const float health_before = GetfHealth(); // relation_on_before_action: the health the hit took
+    const float psy_before = conditions().GetPsyHealth();
     //-------------------------------------------------------------------
     if (HDS.hit_type == ALife::eHitTypeWound_2)
         HDS.hit_type = ALife::eHitTypeWound;
@@ -377,6 +382,8 @@ void CEntityAlive::Hit(SHit* pHDS)
     conditions().SetConditionDeltaTime(0);
     //-------------------------------------------
     inherited::Hit(&HDS);
+    mutant_evolution::psy_dog_actual_hit(*this,HDS,health_before);
+    mutant_evolution::psi_dog_actual_incoming_psi(*this,HDS,health_before,psy_before);
 
     if (g_Alive() && IsGameTypeSingle())
     {
@@ -584,6 +591,11 @@ void CEntityAlive::UpdateFireParticles()
 
 ALife::ERelationType CEntityAlive::tfGetRelationType(const CEntityAlive* tpEntityAlive) const
 {
+    if (tpEntityAlive)
+    {
+        const int relation=mutant_evolution::controller_relation(*this,*tpEntityAlive);
+        if (relation) return relation>0?ALife::eRelationTypeFriend:ALife::eRelationTypeEnemy;
+    }
     int relation =
         MONSTER_COMMUNITY::relation(this->monster_community->index(), tpEntityAlive->monster_community->index());
 

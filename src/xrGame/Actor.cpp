@@ -71,6 +71,8 @@
 #include "InventoryBox.h"
 #include "location_manager.h"
 #include "player_hud.h"
+#include "WeaponKnife.h"
+#include "xrEngine/xr_level_controller.h"
 #include "ai/monsters/basemonster/base_monster.h"
 
 #include "Include/xrRender/UIRender.h"
@@ -235,8 +237,678 @@ CActor::CActor() : CEntityAlive(), current_ik_cam_shift(0)
     CurrentHeight = -1.f;
 }
 
+#include "stalker_combat_planner.h"
+namespace gw_fists
+{
+enum class Phase { Hidden, Idle, Left, Right, Enter, Hold, Exit };
+enum class Stride { Still, Walk, Crouch, Sneak, Forward, Left, Right, Back, Sprint };
+struct State
+{
+    CActor* owner{};
+    Stride stride = Stride::Still;
+    float cycle{}, cadence{}, stopped{};
+    float airTime{}, landing{}, stagger{}, recovery{}, impactTime{};
+    bool airborne{}, stunned{};
+    Phase phase{};
+    bool selected{}, knife{}, fire{}, guard{}, queued{}, fast{}, contacted{}, exhausted{};
+    u32 start{}, duration{}, contact{}, lastTap{}, taps{}, chargedAt{};
+    float rapidPower{};
+    bool elbow{};
+    u32 lastElbow{};
+    int pending = -1;
+    Body gait = Body::Idle;
+    float lift{}, lagX{}, lagY{}, reachBlend{}, guardBlend{};
+    u32 guardHit{};
+    Fvector lastDir{};
+    bool tracking{};
+};
+static State s;
+static ref_sound effects[7];
+static constexpr pcstr section = "gw_fists";
+
+void reset_model()
+{
+    const bool selected = s.selected;
+    const bool knife = s.knife;
+    auto* owner = s.owner;
+    s = {};
+    s.owner = owner;
+    s.selected = selected;
+    s.knife = knife;
+}
+
+void clear()
+{
+    for (auto& effect : effects)
+        effect.destroy();
+    s = {};
+}
+
+bool visible() { return s.phase != Phase::Hidden; }
+bool defer_knife(const CActor& actor)
+{
+    return s.owner == &actor && s.selected && visible();
+}
+
+static void sound(CActor& actor, unsigned index)
+{
+    static constexpr pcstr names[] = { "swing", "impact", "guard", "solid", "draw", "hide", "move_guard" };
+    pcstr list = pSettings->r_string(section, names[index]);
+    const int count = _GetItemCount(list);
+    if (!count)
+        return;
+    string_path name;
+    _GetItem(list, count == 1 ? 0 : Random.randI(count), name);
+    auto& effect = effects[index];
+    effect.destroy();
+    effect.create(name, st_Effect, sg_SourceType);
+    effect.play(&actor, sm_2D);
+}
+
+Body body(const CActor& actor)
+{
+    if (&actor != s.owner || !s.selected || !visible() || !actor.g_Alive())
+        return Body::Off;
+    if (s.pending >= 0)
+        return Body::Lower;
+    if (s.lift < 1.f)
+        return Body::Raise;
+    switch (s.phase)
+    {
+    case Phase::Left: return Body::Left;
+    case Phase::Right: return Body::Right;
+    case Phase::Enter: return Body::Enter;
+    case Phase::Hold: return Body::Hold;
+    case Phase::Exit: return Body::Exit;
+    default: return s.gait;
+    }
+}
+
+float progress()
+{
+    if (!s.owner || !visible())
+        return 0.f;
+    if (s.pending >= 0)
+        return 1.f - s.lift;
+    if (s.lift < 1.f)
+        return s.lift;
+    if (s.phase == Phase::Idle)
+    {
+        const CBlend* legs = s.owner->m_current_legs_blend;
+        return legs && legs->timeTotal > EPS ? fmodf(legs->timeCurrent / legs->timeTotal, 1.f) : 0.f;
+    }
+    return s.duration ? std::min(1.f, float(Device.dwTimeGlobal - s.start) / s.duration) : 0.f;
+}
+
+float stride_phase() { return s.cycle; }
+
+pcstr stride_clip()
+{
+    if (s.phase != Phase::Idle || s.airborne || s.stunned || s.recovery > 0.f)
+        return nullptr;
+    switch (s.stride)
+    {
+    case Stride::Walk: case Stride::Forward: return "gw_fists_walk";
+    case Stride::Crouch: return "gw_fists_crouch";
+    case Stride::Sneak: return "gw_fists_sneak";
+    case Stride::Left: return "gw_fists_run_left";
+    case Stride::Right: return "gw_fists_run_right";
+    case Stride::Back: return "gw_fists_run_back";
+    case Stride::Sprint: return "gw_fists_sprint";
+    default: return nullptr;
+    }
+}
+
+static Stride locomotion(CActor& actor, float dt)
+{
+    const u32 state = actor.MovingState();
+    if (state & (mcClimb | mcJump | mcFall | mcLanding | mcLanding2))
+        return Stride::Still;
+    const auto v = actor.character_physics_support()->movement()->GetVelocity();
+    const float speed = sqrtf(v.x*v.x + v.z*v.z);
+    const float threshold = s.stride == Stride::Still ? .28f : .14f;
+    if (!actor.AnyMove() || speed < threshold)
+    {
+        // A reversal can cross zero for a few frames. Don't flash idle between steps.
+        s.stopped += dt;
+        return s.stopped < .065f ? s.stride : Stride::Still;
+    }
+    s.stopped = 0.f;
+    const bool accelerated = isActorAccelerated(state, actor.IsZoomAimingMode());
+    if (state & mcCrouch)
+        return accelerated ? Stride::Crouch : Stride::Sneak;
+    if (state & mcSprint)
+        return Stride::Sprint;
+    if (!accelerated)
+        return Stride::Walk;
+
+    // Project actual travel onto the heading. Hysteresis keeps diagonals stable.
+    Fvector front = actor.cam_FirstEye()->Direction();
+    front.y = 0.f;
+    front.normalize_safe();
+    const float along = front.dotproduct(v);
+    const float across = front.z*v.x - front.x*v.z;
+    const bool strafe = s.stride == Stride::Left || s.stride == Stride::Right;
+    if (fabsf(across) > fabsf(along) * (strafe ? .72f : .91f))
+        return across > 0.f ? Stride::Right : Stride::Left;
+    return along < 0.f ? Stride::Back : Stride::Forward;
+}
+
+static void advance_stride(Stride next, float dt)
+{
+    // HUD cadence is independent of leg clip restarts and third-person timing.
+    float hz = 0.f;
+    switch (next)
+    {
+    case Stride::Still: break;
+    case Stride::Walk: hz = 1.f / 1.35f; break;
+    case Stride::Crouch: hz = .61f; break;
+    case Stride::Sneak: hz = .46f; break;
+    case Stride::Sprint: hz = 1.85f; break;
+    case Stride::Back: hz = 1.18f; break;
+    case Stride::Left: case Stride::Right: hz = 1.29f; break;
+    case Stride::Forward: hz = 1.12f / 1.35f; break;
+    }
+    s.cadence += (hz - s.cadence) * (1.f - expf(-dt * 13.f));
+    s.cycle = fmodf(s.cycle + s.cadence * dt, 1.f);
+}
+
+// Only suppress HUD locomotion. The body and gameplay keep their own state.
+static void update_impulses(CActor& actor, float dt)
+{
+    const u32 state = actor.MovingState();
+    const bool flying = !(state & mcClimb) && actor.character_physics_support()->movement()->Environment() == CPHMovementControl::peInAir &&
+        (s.airborne || (state & (mcJump | mcFall)));
+    if (flying)
+    {
+        s.airTime += dt;
+        s.landing = 0.f;
+    }
+    else if (s.airborne)
+    {
+        s.landing = .26f;
+        s.airTime = 0.f;
+    }
+    else
+        s.landing = std::max(0.f, s.landing - dt);
+    s.airborne = flying;
+
+    // xrs_facer adds fusker only when the butt strike got past the guard.
+    const bool hit = actor.Cameras().GetCamEffector(static_cast<ECamEffectorType>(959)) != nullptr;
+    s.impactTime = hit && s.stunned ? s.impactTime + dt : 0.f;
+    s.stunned = hit;
+    s.stagger += ((hit ? expf(-s.impactTime * 3.8f) : 0.f) - s.stagger) * (1.f - expf(-dt * (s.stunned ? 24.f : 15.f)));
+    s.recovery = s.stunned ? .14f : std::max(0.f, s.recovery - dt);
+}
+
+// Camera-relative offset only. Never feed hand lag back into aim or the contact ray.
+void pose(const Fmatrix& camera, Fvector& offset)
+{
+    const float dt = std::clamp(Device.fTimeDelta, 0.f, .1f);
+    if (s.tracking)
+    {
+        const float decay = expf(-dt * 16.f);
+        s.lagX = std::clamp(s.lagX * decay + .042f * s.lastDir.dotproduct(camera.i), -.012f, .012f);
+        s.lagY = std::clamp(s.lagY * decay + .032f * s.lastDir.dotproduct(camera.j), -.008f, .008f);
+    }
+    else
+        s.lagX = s.lagY = 0.f;
+    s.lastDir = camera.k;
+    s.tracking = true;
+    const float up = s.lift * s.lift * (3.f - 2.f * s.lift);
+    // HUD sleeves are open at the elbow. Keep the rim below the frustum through full
+    // extension, including the maximum upward lag. Ease out on interrupted punches.
+    float reach = 0.f;
+    if ((s.phase == Phase::Left || s.phase == Phase::Right) && s.duration)
+    {
+        const float t = float(Device.dwTimeGlobal - s.start) / s.duration;
+        const float ramp = std::clamp(std::min(t / .27f, (1.f - t) / .48f), 0.f, 1.f);
+        reach = ramp * ramp * (3.f - 2.f * ramp);
+    }
+    s.reachBlend = std::max(reach, s.reachBlend * expf(-dt * 18.f));
+    offset.set(s.lagX * up, -.041f - .028f * s.reachBlend - .125f * (1.f - up) + s.lagY * up,
+        -.036f - .058f * s.reachBlend - .018f * (1.f - up));
+    if (s.airborne)
+    {
+        const float t = std::min(1.f, s.airTime / .24f);
+        offset.y -= up * (.009f * t + .014f * sinf(PI * t));
+        offset.z -= up * .012f * t;
+    }
+    else if (s.landing > 0.f)
+    {
+        const float t = s.landing / .26f;
+        offset.y -= up * (.009f * t + .016f * sinf(PI * t) * t);
+        offset.z -= up * .012f * t;
+    }
+    // Camera moves right on impact. Lag behind the actual rotation, then settle.
+    offset.x += up * s.stagger * (1.6f * s.lagX - .018f);
+    offset.y -= up * s.stagger * .026f;
+    offset.z -= up * s.stagger * .014f;
+    const bool guarding = s.phase == Phase::Enter || s.phase == Phase::Hold;
+    if (guarding || s.phase == Phase::Exit)
+    {
+        s.guardBlend = std::clamp(s.guardBlend + (guarding ? dt : -dt) / .16f, 0.f, 1.f);
+        offset.y -= .025f * s.guardBlend * s.guardBlend * (3.f - 2.f * s.guardBlend);
+        const u32 age = Device.dwTimeGlobal - s.guardHit;
+        if (s.guardHit && age < 175)
+            offset.z -= .016f * sinf(PI * age / 175.f) * s.guardBlend;
+    }
+    else
+        s.guardBlend = 0.f;
+}
+
+static void stopRapid()
+{
+    if (s.fast)
+        s.queued = false;
+    s.fast = false;
+    s.taps = 0;
+}
+
+static u32 tapWindow()
+{
+    return std::clamp(pSettings->r_u32(section, "rapid_window_ms"), 60u, 400u);
+}
+
+// Charge only the part of this interval covered by the most recent press.
+// Power is normalized to 0..1. Suppress passive regeneration, retain other losses.
+static void chargeRapid(CActor& actor, u32 now)
+{
+    if (!s.fast)
+        return;
+    auto& condition = actor.conditions();
+    const u32 age = now - s.lastTap;
+    const u32 window = tapWindow();
+    // GodMode skips UpdateCondition (including regeneration), just as for sprint.
+    if (GodMode())
+    {
+        s.chargedAt = now;
+        s.rapidPower = condition.GetPower();
+        if (age > window)
+            stopRapid();
+        return;
+    }
+    const u32 ms = std::min(age, window) - std::min(s.chargedAt - s.lastTap, std::min(age, window));
+    s.chargedAt = now;
+    s.rapidPower = std::max(0.f, std::min(condition.GetPower(), s.rapidPower) - .00003f * ms);
+    condition.SetPower(s.rapidPower);
+    if (s.rapidPower <= 0.f)
+        s.exhausted = true;
+    if (s.exhausted || age > window)
+        stopRapid();
+}
+
+static void lower(CActor& actor, int cmd)
+{
+    if (s.pending < 0 && visible())
+        sound(actor, 5);
+    s.pending = cmd;
+    stopRapid();
+    s.fire = s.guard = s.queued = false;
+    s.contacted = true;
+}
+
+static bool allowed(CActor& actor)
+{
+    return actor.g_Alive() && actor.IsFocused() && !mutant_evolution::anchor(actor) && !actor.Holder() && !actor.inventory().melee_blocked()
+        && !mutant_evolution::prepared() && !command_mode::anchor(actor)
+        && CurrentGameUI() && !CurrentGameUI()->TopInputReceiver();
+}
+
+static bool empty(CInventory& inv)
+{
+    return inv.GetActiveSlot() == NO_ACTIVE_SLOT && inv.GetNextActiveSlot() == NO_ACTIVE_SLOT
+        && !inv.ItemFromSlot(KNIFE_SLOT) && !g_player_hud[0]->attached_item() && !g_player_hud[1]->attached_item();
+}
+
+bool press(CActor& actor, int cmd)
+{
+    auto& inv = actor.inventory();
+    if (cmd == kWPN_1 && !inv.ItemFromSlot(KNIFE_SLOT) && allowed(actor))
+    {
+        if (s.selected && visible())
+        {
+            if (s.pending < 0)
+                lower(actor, kWPN_1);
+            else
+            {
+                s.pending = -1;
+                sound(actor, 4);
+            }
+        }
+        else if (!s.selected)
+        {
+            s.owner = &actor;
+            s.selected = true;
+            inv.Activate(NO_ACTIVE_SLOT);
+            g_player_hud[1]->hide_detector();
+        }
+        return true;
+    }
+    if (!s.selected || s.owner != &actor)
+        return false;
+    if ((cmd >= kWPN_2 && cmd <= kWPN_6 && inv.ItemFromSlot(u16(cmd - kWPN_1 + 1))) ||
+        cmd == kDETECTOR || cmd == kARTEFACT)
+    {
+        if (visible())
+        {
+            lower(actor, cmd);
+            return true;
+        }
+        s.selected = false;
+        reset_model();
+        return false;
+    }
+    if ((cmd != kWPN_FIRE && cmd != kWPN_ZOOM) || !empty(inv) || !allowed(actor))
+        return false;
+    if (s.pending >= 0)
+        return true;
+    if (cmd == kWPN_ZOOM)
+    {
+        s.guard = true;
+        stopRapid();
+        s.fire = s.queued = false;
+    }
+    else if (!s.fire && !s.guard)
+    {
+        const u32 now = Device.dwTimeGlobal;
+        chargeRapid(actor, now);
+        const u32 gap = now - s.lastTap;
+        if (gap > tapWindow())
+        {
+            s.taps = 0;
+            s.exhausted = false;
+        }
+        if (!s.taps || gap)
+            ++s.taps;
+        s.lastTap = now;
+        if (!s.fast && !s.exhausted && s.taps >= std::clamp(pSettings->r_u32(section, "rapid_clicks"), 2u, 8u)
+            && actor.conditions().GetPower() > 0.f)
+        {
+            s.rapidPower = actor.conditions().GetPower();
+            s.chargedAt = now;
+            s.fast = true;
+        }
+        s.fire = true;
+        s.queued = !s.fast;
+    }
+    return true;
+}
+
+void release(CActor& actor, int cmd)
+{
+    if (s.owner != &actor)
+        return;
+    if (cmd == kWPN_FIRE)
+        s.fire = false;
+    if (cmd == kWPN_ZOOM)
+        s.guard = false;
+}
+
+static void play(Phase phase, pcstr clip, float speed = 1.f)
+{
+    s.duration = g_player_hud[0]->play_fists(clip, speed, visible());
+    if (s.duration == u32(-1))
+    {
+        Msg("! gw_fists: missing motion %s", clip);
+        s.selected = false;
+        reset_model();
+        return;
+    }
+    s.phase = phase;
+    s.start = Device.dwTimeGlobal;
+}
+
+static bool aimHit(CActor& actor, float reach, collide::rq_result& result, Fvector& dir)
+{
+    const bool first = actor.active_cam() == eacFirstEye;
+    const Fvector origin = first ? Device.vCameraPosition : actor.cam_FirstEye()->Position();
+    dir = first ? Device.vCameraDirection :
+        (actor.active_cam() == eacFreeLook ? actor.cam_FirstEye() : actor.cam_Active())->Direction();
+    return Level().ObjectSpace.RayPick(origin, dir, reach, collide::rqtBoth, result, &actor);
+}
+
+static void punch(CActor& actor, bool right)
+{
+    float speed = pSettings->r_float(section, "attack_speed");
+    clamp(speed, .25f, 3.f);
+    if (s.fast)
+        speed *= std::clamp(pSettings->r_float(section, "rapid_multiplier"), 1.f, 4.f);
+    s.queued = s.contacted = false;
+    s.elbow = false;
+    if (right && !s.fast && s.taps < 2 && (!s.lastElbow ||
+        Device.dwTimeGlobal - s.lastElbow >= pSettings->r_u32(section, "elbow_cooldown_ms")))
+    {
+        collide::rq_result nearHit;
+        Fvector direction;
+        if (aimHit(actor, pSettings->r_float(section, "elbow_reach"), nearHit, direction) && nearHit.O)
+        {
+            auto* victim = smart_cast<CEntityAlive*>(nearHit.O);
+            if (victim && victim->g_Alive() && Random.randF() < pSettings->r_float(section, "elbow_chance"))
+            {
+                s.elbow = true;
+                s.lastElbow = Device.dwTimeGlobal;
+            }
+        }
+    }
+    play(right ? Phase::Right : Phase::Left, s.elbow ? "gw_fists_elbow" :
+        right ? "gw_fists_punch_right" : "gw_fists_punch_left", speed);
+    if (!visible())
+        return;
+    const u32 frame = pSettings->r_u32(section, right ? "right_frame" : "left_frame");
+    s.contact = u32(ceilf(frame * 1000.f / (30.f * speed)));
+    sound(actor, 0);
+}
+
+static void contact(CActor& actor)
+{
+    s.contacted = true;
+    collide::rq_result result;
+    // A free camera may face the actor. Strike from the eyes along the torso aim.
+    Fvector dir;
+    if (!aimHit(actor, pSettings->r_float(section, s.elbow ? "elbow_reach" : "reach"), result, dir))
+        return;
+    auto* target = result.O ? smart_cast<CEntityAlive*>(result.O) : nullptr;
+    if (!target || !target->g_Alive())
+    {
+        sound(actor, 3);
+        return;
+    }
+    if (target == &actor || target->getDestroy())
+        return;
+    const float power = pSettings->r_float(section, "damage");
+    SHit hit(power, power, dir, &actor, BI_NONE, Fvector().set(0.f, 0.f, 0.f), 0.f, ALife::eHitTypeStrike, 0.f, false);
+    hit.weaponID = actor.ID();
+    if (!npc_fists::deliver(*target, hit, s.elbow && !s.fast))
+        sound(actor, 1);
+}
+
+static bool down(EGameActions action)
+{
+    bool held = false;
+    ForAllActionKeys(action, [&](size_t, int key) { held |= pInput->iGetAsyncKeyState(key); });
+    return held;
+}
+
+void update(CActor& actor)
+{
+    if (!IsGameTypeSingle())
+        return;
+    if (s.owner && s.owner != &actor)
+        clear();
+    auto& inv = actor.inventory();
+    const bool knife = inv.ItemFromSlot(KNIFE_SLOT) != nullptr;
+    if (!actor.g_Alive() || actor.getDestroy() || !actor.Ready() || mutant_evolution::prepared() || command_mode::anchor(actor))
+    {
+        if (s.owner)
+            clear();
+        return;
+    }
+    s.owner = &actor;
+    if (s.knife && !knife && inv.GetNextActiveSlot() == NO_ACTIVE_SLOT)
+        s.selected = true;
+    s.knife = knife && inv.GetActiveSlot() == KNIFE_SLOT;
+    if (!s.selected)
+        return;
+    if (knife && s.pending < 0 && inv.GetNextActiveSlot() == NO_ACTIVE_SLOT)
+        lower(actor, kWPN_1);
+    if (inv.GetNextActiveSlot() != NO_ACTIVE_SLOT)
+    {
+        if (visible() && s.pending < 0)
+            sound(actor, 5);
+        s.selected = false;
+        reset_model();
+        return;
+    }
+    const float dt = std::clamp(Device.fTimeDelta, 0.f, .05f);
+    const pcstr previousClip = stride_clip();
+    update_impulses(actor, dt);
+    if (s.pending >= 0)
+    {
+        if (s.phase == Phase::Enter || s.phase == Phase::Hold)
+            play(Phase::Exit, "gw_fists_block_out");
+        if (s.phase == Phase::Left || s.phase == Phase::Right)
+            play(Phase::Idle, "gw_fists_idle");
+        s.lift = std::max(0.f, s.lift - dt / .32f);
+        if (s.lift > 0.f && allowed(actor))
+            return;
+        const int cmd = s.pending;
+        s.selected = false;
+        reset_model();
+        if (cmd == kWPN_1)
+        {
+            if (knife)
+                inv.Activate(KNIFE_SLOT);
+        }
+        else if (allowed(actor))
+            actor.IR_OnKeyboardPress(cmd);
+        return;
+    }
+    if (!empty(inv) || !allowed(actor))
+    {
+        reset_model();
+        return;
+    }
+    if (!visible())
+    {
+        sound(actor, 4);
+        play(Phase::Idle, "gw_fists_idle");
+        return;
+    }
+    s.lift = std::min(1.f, s.lift + dt / .36f);
+    if (s.lift < 1.f)
+        return;
+    chargeRapid(actor, Device.dwTimeGlobal);
+    if (s.fire && !down(kWPN_FIRE))
+        s.fire = false;
+    if (s.guard && !down(kWPN_ZOOM))
+        s.guard = false;
+    const u32 elapsed = Device.dwTimeGlobal - s.start;
+    if (s.guard)
+    {
+        if (s.phase == Phase::Enter)
+        {
+            if (elapsed >= s.duration)
+                play(Phase::Hold, "gw_fists_block_hold");
+        }
+        else if (s.phase != Phase::Hold)
+        {
+            sound(actor, 6);
+            play(Phase::Enter, "gw_fists_block_in");
+        }
+        return;
+    }
+    if (s.phase == Phase::Hold || s.phase == Phase::Enter)
+    {
+        sound(actor, 6);
+        play(Phase::Exit, "gw_fists_block_out");
+        return;
+    }
+    if (s.phase == Phase::Left || s.phase == Phase::Right)
+    {
+        if (!s.contacted && elapsed >= s.contact)
+            contact(actor);
+        if (elapsed < s.duration)
+            return;
+    }
+    if (s.phase == Phase::Exit && elapsed < s.duration)
+        return;
+    if (s.fire || s.queued || s.fast)
+        punch(actor, s.phase == Phase::Left);
+    else
+    {
+        const Stride next = locomotion(actor, dt);
+        if (!s.airborne && !s.stunned && s.recovery <= 0.f)
+            advance_stride(next, dt);
+        const bool resume = s.phase != Phase::Idle;
+        if (resume || s.stride != next || previousClip != stride_clip())
+        {
+            s.stride = next;
+            s.gait = next == Stride::Walk ? Body::Walk : next == Stride::Sprint ? Body::Sprint :
+                (next == Stride::Still || next == Stride::Sneak || next == Stride::Crouch) ? Body::Idle : Body::Run;
+            s.phase = Phase::Idle;
+            pcstr clip = stride_clip();
+            if (resume || previousClip != clip)
+                play(Phase::Idle, clip ? clip : "gw_fists_idle");
+        }
+    }
+}
+
+static bool guarding(CActor& actor)
+{
+    return s.owner == &actor && s.guard && s.phase == Phase::Hold && s.pending < 0 &&
+        empty(actor.inventory()) && allowed(actor);
+}
+
+static void guardFeedback(CActor& actor)
+{
+    s.guardHit = Device.dwTimeGlobal;
+    sound(actor, 2);
+}
+
+// The scripted weapon butt strike applies its camera effect before creating SHit.
+bool blockFacer(CActor& actor, const Fvector& source)
+{
+    if (!guarding(actor))
+        return false;
+    Fvector toSource;
+    toSource.sub(source, actor.Position());
+    if (toSource.magnitude() > pSettings->r_float(section, "block_range"))
+        return false;
+    Fvector facing = actor.cam_FirstEye()->Direction();
+    facing.y = toSource.y = 0.f;
+    if (toSource.square_magnitude() < EPS_S || facing.square_magnitude() < EPS_S)
+        return false;
+    if (facing.normalize().dotproduct(toSource.normalize()) < .5f)
+        return false;
+    guardFeedback(actor);
+    return true;
+}
+
+void block(CActor& actor, SHit& hit, bool initiated)
+{
+    if (initiated || !hit.who || hit.power <= 0.f || !guarding(actor))
+        return;
+    auto* source = smart_cast<CEntityAlive*>(hit.who);
+    if (!source || source == &actor || !source->g_Alive() ||
+        source->Position().distance_to(actor.Position()) > pSettings->r_float(section, "block_range"))
+        return;
+    const bool direct = hit.weaponID == source->ID();
+    const bool cut = hit.hit_type == ALife::eHitTypeWound || hit.hit_type == ALife::eHitTypeWound_2;
+    // The giant's ground shock is a vertical strike, not a direct melee hit.
+    if (!(direct && (cut || (hit.hit_type == ALife::eHitTypeStrike && _abs(hit.dir.y) < .999f))) &&
+        !(cut && smart_cast<CWeaponKnife*>(Level().Objects.net_Find(hit.weaponID))))
+        return;
+    hit.power *= 1.f - std::clamp(pSettings->r_float(section, "block_reduction"), 0.f, 1.f);
+    npc_fists::mark_block(hit);
+    guardFeedback(actor);
+}
+} // namespace gw_fists
+
 CActor::~CActor()
 {
+    if (gw_fists::s.owner == this)
+        gw_fists::clear();
     xr_delete(m_location_manager);
     xr_delete(m_memory);
 
@@ -705,7 +1377,10 @@ void CActor::Hit(SHit* pHDS)
             if (GEnv.ScriptEngine->functor("_G.CActor__BeforeHitCallback", funct))
             {
                 if (!funct(smart_cast<CGameObject*>(this->lua_game_object()), &tLuaHit, HDS.boneID))
+                {
+                    npc_fists::cancel_contact(pHDS);
                     return;
+                }
             }
 
             HDS.power = tLuaHit.m_fPower;
@@ -718,7 +1393,11 @@ void CActor::Hit(SHit* pHDS)
             // actor_on_before_hit_ex (plans/addon_api_ideas, group plugin, P22): the hit as numbers, after Lua let it
             // through; a subscriber may change the power or cancel the hit (only when the event has subscribers)
             if (!gw::addons::character::ActorBeforeHit(this, HDS))
+            {
+                npc_fists::cancel_contact(pHDS);
                 return;
+            }
+            gw_fists::block(*this, HDS, b_initiated);
 
             /* AVO: send script callback*/
             callback(GameObject::eHit)(
@@ -1322,7 +2001,9 @@ void CActor::UpdateCL()
     { // P19b stage actor_ucl/player_hud (not re-indented)
     PERF_STAGE("actor_ucl/player_hud", actor_ucl_player_hud);
     Fmatrix trans, trans2;
-    if (cam_Active() == cam_FirstEye())
+    // The real controlled human uses the native Evolution FP camera even
+    // if the invisible actor's unrevised stock camera enum is third person.
+    if (mutant_evolution::host_hud(*this) || cam_Active() == cam_FirstEye())
     {
         Cameras().hud_camera_Matrix(trans);
         Cameras().hud_camera_Matrix(trans2);
@@ -1335,6 +2016,7 @@ void CActor::UpdateCL()
 
     if (IsFocused())
     {
+        gw_fists::update(*this);
         g_player_hud[0]->update(trans);
         g_player_hud[1]->update(trans2);
     }
@@ -1364,7 +2046,12 @@ void CActor::shedule_Update(u32 DT)
 
     if (IsFocused())
     {
-        BOOL bHudView = HUDview();
+        // The cinematic still hides HUD rendering. Pre-attach the real
+        // host weapon during entry so stock hand/weapon idle has a valid
+        // pose by the cut, including after the outfit HUD is reloaded.
+        const bool host_entry=mutant_evolution::weapon_body(*this) &&
+            mutant_evolution::controller_transition()==1;
+        BOOL bHudView = HUDview() || host_entry;
         if (bHudView)
         {
             CInventoryItem* pInvItem = inventory().ActiveItem();
@@ -1619,7 +2306,9 @@ void CActor::shedule_Update(u32 DT)
 
         if (GameID() == eGameIDSingle)
         {
-            if (m_pUsableObject && m_pUsableObject->tip_text())
+            if (IsCombatTalkBlocked(m_pPersonWeLookingAt))
+                m_sDefaultObjAction = nullptr;
+            else if (m_pUsableObject && m_pUsableObject->tip_text())
             {
                 m_sDefaultObjAction = StringTable().translate(m_pUsableObject->tip_text());
             }
@@ -1692,6 +2381,13 @@ void CActor::shedule_Update(u32 DT)
 #include "debug_renderer.h"
 void CActor::renderable_Render(u32 context_id, IRenderable* root)
 {
+    // Render_First explicitly submits CurrentViewEntity even when it is
+    // invisible. During possession this actor is only the camera/inventory
+    // anchor; its borrowed gun uses the real host's world transform. Drawing
+    // either here duplicates the real host and puts world gun into the eye.
+    // The host's own 3P/world/shadow path and Render_Last/OnHUDDraw stay intact.
+    if (mutant_evolution::weapon_body(*this))
+        return;
     VERIFY(_valid(XFORM()));
     inherited::renderable_Render(context_id, root);
     CInventoryOwner::renderable_Render(context_id, root);

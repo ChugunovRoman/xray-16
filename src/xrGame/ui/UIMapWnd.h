@@ -102,6 +102,11 @@ private:
     IMapDataSource* m_externalDataSource;
     u32 m_externalDataRevision;
     xr_vector<SExternalMapSpot> m_externalSpots;
+    struct SRuntimeMapSpot { SExternalMapSpot spot; u32 epoch{}; bool player{}; };
+    xr_map<u32, SRuntimeMapSpot> m_evolutionRuntimeSpots;
+    u32 m_runtimeSpotEpoch{1};
+    void ClearRuntimeSpots();
+    void UpdateRuntimeSpots();
     u32 m_lastExternalClickedId;
     EUiMapClick m_lastExternalClick;
     u32 m_lastExternalClickModifiers;
@@ -320,6 +325,16 @@ public:
     bool ConsumeExternalMapClick(u32& logical_id, EUiMapClick& click_type, u32& modifiers);
     bool GetExternalPointDesc(u32 logical_id, SMapPointDesc& out) const { return GetExternalPointDescInternal(logical_id, out); }
     bool SetExternalPointVisual(u32 logical_id, pcstr owner_faction, pcstr icon_texture);
+    // Independent read-only runtime overlay; no shared map-location pointers or global spot changes.
+    void BeginRuntimePoints();
+    void EndRuntimePoints();
+    bool SetRuntimePoint(u32 id, pcstr level_name, const Fvector& position, pcstr texture, u32 color, pcstr hint, bool player);
+    void RemoveRuntimePoint(u32 id);
+    u32 RuntimePointCount() const { return static_cast<u32>(m_evolutionRuntimeSpots.size()); }
+    bool HasRuntimePoint(u32 id) const { return m_evolutionRuntimeSpots.find(id) != m_evolutionRuntimeSpots.end(); }
+    Fvector RuntimePointPosition(u32 id) const;
+    pcstr RuntimePointLevel(u32 id) const;
+    pcstr RuntimePointIcon(u32 id) const;
     bool UpdateExternalSpotHint(u32 logical_id, pcstr hint_text);
     void SetPendingFocusActor(bool value) { m_pendingFocusActor = value; }
     void ClearPendingFocusActor() { m_pendingFocusActor = false; m_view_actor = false; }

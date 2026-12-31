@@ -12,6 +12,8 @@
 #include "ActorCondition.h"
 #include "level_changer.h"
 
+namespace gw_fists { bool blockFacer(CActor&, const Fvector&); }
+
 void CActor::script_register(lua_State* luaState)
 {
     using namespace luabind;
@@ -20,6 +22,7 @@ void CActor::script_register(lua_State* luaState)
     [
         class_<CActor, CGameObject>("CActor")
             .def(constructor<>())
+            .def("block_facer", &gw_fists::blockFacer)
             .def("conditions", &CActor::conditions),
         class_<CLevelChanger, CGameObject>("CLevelChanger")
             .def(constructor<>())

@@ -6,6 +6,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "GWAppearance.h"
 #include "xrUICore/Static/UIStatic.h"
 #include "xrUICore/Windows/UIFrameWindow.h"
 #include "xrUICore/UITheme.h"
@@ -85,7 +86,7 @@ bool CUIRankingWnd::Init()
 {
     Fvector2 pos;
     CUIXml xml;
-    if (!xml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, PDA_RANKING_XML, false))
+    if (!xml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, gw::appearance::ClassicPda() ? "classic_pda_ranking.xml" : PDA_RANKING_XML, false))
         return false;
 
     CUIXmlInit::InitWindow(xml, "main_wnd", 0, this);

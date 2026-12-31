@@ -1,4 +1,5 @@
 #include "StdAfx.h"
+#include "GWAppearance.h"
 #include "UIThemeBridge.h"
 #include "xrUICore/Buttons/UI3tButton.h"
 #include "xrUICore/UITheme.h"
@@ -74,7 +75,7 @@ CUIPdaWnd::~CUIPdaWnd()
 void CUIPdaWnd::Init()
 {
     CUIXml uiXml;
-    uiXml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, PDA_XML);
+    uiXml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, gw::appearance::ClassicPda() ? "classic_pda.xml" : PDA_XML);
 
     m_pActiveDialog = NULL;
     m_sActiveSection = "";
@@ -87,7 +88,7 @@ void CUIPdaWnd::Init()
     UITheme::Named(screen ? screen : UIMainPdaFrame, "pda", "background_static");
     UITheme::Named(gw::native_ui::Decoration(UIMainPdaFrame, "auto_static_1"), "pda", "background_rule");
     // Keep the original frame coordinates for scripted tabs and the special mode shells.
-    taskHost = UITheme::Named(UIHelper::CreateStatic(uiXml, "task_host", this, false), "pda", "task_host");
+    taskHost = gw::appearance::ClassicPda("ui.pda_map") ? nullptr : UITheme::Named(UIHelper::CreateStatic(uiXml, "task_host", this, false), "pda", "task_host");
     if (taskHost)
         taskHost->Show(false);
 
@@ -159,6 +160,8 @@ void CUIPdaWnd::Init()
     UITabControl->SetAutoDelete(true);
     buttons_background->AttachChild(UITabControl);
     CUIXmlInit::InitTabControl(uiXml, "tab", 0, UITabControl, true, ShadowOfChernobylMode);
+    if (taskHost && gw::appearance::ClassicPda())
+        UITabControl->SetWndPos(Fvector2().set(UITabControl->GetWndPos().x, 20.f));
     UITabControl->SetMessageTarget(this);
     UITabControl->SetAcceleratorsMode(true);
 
@@ -237,7 +240,7 @@ void CUIPdaWnd::Show(bool status)
     {
         InventoryUtilities::SendInfoToActor("ui_pda");
 
-        if (taskHost && m_sActiveSection == "eptTasks" && UITabControl->IsShown() &&
+        if (m_sActiveSection == "eptTasks" && UITabControl->IsShown() &&
             UITabControl->GetActiveId() != m_sActiveSection)
             UITabControl->SetActiveTab(m_sActiveSection);
         else if (!m_sActiveSection.empty())
@@ -395,7 +398,7 @@ void CUIPdaWnd::Show_SecondTaskWnd(bool status)
 
 void CUIPdaWnd::Show_MapWnd(bool status)
 {
-    const bool fullscreen = taskHost && pUITaskWnd && UITabControl->IsShown();
+    const bool fullscreen = pUITaskWnd && UITabControl->IsShown();
     if (!status || (!fullscreen && !pUIMapWnd))
         return;
 
@@ -517,7 +520,7 @@ void RearrangeTabButtons(CUITabControl* pTab)
 
 bool CUIPdaWnd::OnKeyboardAction(int dik, EUIMessages keyboard_action)
 {
-    const bool cycleTabs = taskHost && UITabControl->IsShown() && keyboard_action == WINDOW_KEY_PRESSED;
+    const bool cycleTabs = UITabControl->IsShown() && keyboard_action == WINDOW_KEY_PRESSED;
     const bool next = cycleTabs && (dik == SDL_SCANCODE_E || GetBindedAction(dik, EKeyContext::UI) == kUI_TAB_NEXT);
     if (cycleTabs && (next || dik == SDL_SCANCODE_Q || GetBindedAction(dik, EKeyContext::UI) == kUI_TAB_PREV))
     {

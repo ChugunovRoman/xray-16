@@ -5,6 +5,7 @@
 #include "StdAfx.h"
 
 #include "Weapon.h"
+#include "MutantEvolution.h"
 #include "bodycam_motion.h"
 #include "InventoryOwner.h"
 #include "Actor.h"
@@ -26,10 +27,10 @@ float CWeapon::GetConditionDispersionFactor() const
 float CWeapon::GetFireDispersion(bool with_cartridge, bool for_crosshair)
 {
     if (!with_cartridge)
-        return GetFireDispersion(1.0f, for_crosshair);
+        return GetFireDispersion(1.0f, for_crosshair)*mutant_evolution::controller_weapon_dispersion(*this);
     if (!m_magazine.empty())
         m_fCurrentCartirdgeDisp = m_magazine.back().param_s.kDisp;
-    return GetFireDispersion(m_fCurrentCartirdgeDisp, for_crosshair);
+    return GetFireDispersion(m_fCurrentCartirdgeDisp, for_crosshair)*mutant_evolution::controller_weapon_dispersion(*this);
 }
 
 float CWeapon::GetBaseDispersion(float cartridge_k)

@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "stalker_combat_planner.h"
 #include "xrCore/Threading/TaskManager.hpp"
 #include <chrono>
 #include <optional>
@@ -92,7 +93,7 @@ float CAI_Stalker::GetWeaponAccuracy() const
     float base = PI / 180.f;
 
     //влияние ранга на меткость
-    base *= m_fRankDisperison;
+    base *= m_fRankDisperison * mutant_evolution::psy_dog_shot_factor(*this);
 
     // GW 2026-11-15: a scope on the weapon. The accuracy of an NPC depended only on his rank and posture, so a
     // scoped rifle gave him nothing ("наш с прицелом мазал, а бандит с обычной пушкой попадал").
@@ -273,6 +274,7 @@ void CAI_Stalker::Hit(SHit* pHDS)
 {
     //хит может меняться в зависимости от ранга (новички получают больше хита, чем ветераны)
     SHit HDS = *pHDS;
+    npc_fists::block(*this, HDS);
     HDS.add_wound = true;
 
     // Plugin API: npc_on_before_hit - the subscribers may change the power of the hit or cancel it. Not for an
@@ -284,7 +286,10 @@ void CAI_Stalker::Hit(SHit* pHDS)
         hit_cancelled = !gw::addons::character::BeforeHit(this, HDS, false);
     }
     if (hit_cancelled)
+    {
+        npc_fists::cancel_contact(pHDS);
         return;
+    }
 
     //AVO: get bone names from IDs
     //if (HDS.whoID == 0) // if shot by actor
@@ -312,7 +317,9 @@ void CAI_Stalker::Hit(SHit* pHDS)
 
                 if (ap > BoneArmor)
                 {
-                    float d_hit_power = (ap - BoneArmor) / ap;
+                    // Negative armor is valid; ordinary buckshot has zero AP. Never divide by zero.
+                    // With no positive penetration use the unarmored incoming power.
+                    float d_hit_power = ap > EPS ? (ap - BoneArmor) / ap : 1.f;
                     if (d_hit_power < m_boneHitProtection->m_fHitFrac)
                         d_hit_power = m_boneHitProtection->m_fHitFrac;
 

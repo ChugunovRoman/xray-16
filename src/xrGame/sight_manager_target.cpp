@@ -14,6 +14,9 @@
 #include "ai_space.h"
 #include "ai/stalker/ai_stalker_space.h"
 #include "detail_path_manager.h"
+#include "MutantEvolution.h"
+#include "CharacterPhysicsSupport.h"
+#include "PHMovementControl.h"
 
 void CSightManager::SetPointLookAngles(
     const Fvector& tPosition, float& yaw, float& pitch, Fvector const& look_position, const CGameObject* object)
@@ -219,6 +222,13 @@ void CSightManager::SetLessCoverLook(const CLevelGraph::CLevelVertex* tpNode, fl
 
 bool CSightManager::GetDirectionAngles(float& yaw, float& pitch)
 {
+    if(mutant_evolution::controlled_stalker(object()))
+    {
+        auto* movement=object().character_physics_support()->movement();
+        Fvector direction;movement->GetCharacterVelocity(direction);direction.y=0.f;
+        if(direction.square_magnitude()<EPS_S)direction=object().Direction();
+        direction.getHP(yaw,pitch);return true;
+    }
     if (!object().movement().path().empty() &&
         (m_object->movement().detail().curr_travel_point_index() + 1 < m_object->movement().detail().path().size()))
     {

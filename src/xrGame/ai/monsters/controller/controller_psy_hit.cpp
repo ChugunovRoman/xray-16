@@ -7,6 +7,7 @@
 #include "ai/monsters/control_movement_base.h"
 #include "Level.h"
 #include "Actor.h"
+#include "MutantEvolution.h"
 #include "ActorEffector.h"
 #include "xrEngine/CameraBase.h"
 #include "CharacterPhysicsSupport.h"
@@ -36,6 +37,7 @@ void CControllerPsyHit::reinit()
 
     m_time_last_tube = 0;
     m_sound_state = eNone;
+    m_blocked = false;
 }
 
 bool CControllerPsyHit::tube_ready() const
@@ -49,6 +51,8 @@ bool CControllerPsyHit::tube_ready() const
 
 bool CControllerPsyHit::check_start_conditions()
 {
+    if (!Actor() || mutant_evolution::mutant_psi_view_immune())
+        return false;
     if (is_active())
         return false;
 
@@ -99,7 +103,7 @@ void CControllerPsyHit::deactivate()
     m_man->release_pure(this);
     m_man->unsubscribe(this, ControlCom::eventAnimationEnd);
 
-    if (m_blocked)
+    if (m_blocked && Actor())
     {
         NET_Packet P;
 
@@ -109,11 +113,21 @@ void CControllerPsyHit::deactivate()
         Actor()->u_EventSend(P);
     }
 
+    m_blocked = false;
     set_sound_state(eNone);
 }
 
 void CControllerPsyHit::on_event(ControlCom::EEventType type, ControlCom::IEventData* data)
 {
+    // Transfer away from a human may occur in the middle of this animation.
+    if (is_active() && mutant_evolution::mutant_psi_view_immune())
+    {
+        if (m_blocked)
+            stop();
+        m_man->deactivate(this);
+        return;
+    }
+
     if (type == ControlCom::eventAnimationEnd)
     {
         if (m_current_index < 3)
@@ -168,7 +182,8 @@ extern CActor* g_actor;
 
 bool CControllerPsyHit::see_enemy()
 {
-    return m_object->EnemyMan.see_enemy_now(Actor());
+    auto* victim=Actor()?mutant_evolution::weapon_body(*Actor()):nullptr;
+    return m_object->EnemyMan.see_enemy_now(victim?victim:Actor());
     // 	using namespace detail;
     // 	Fvector const self_head = get_head_position(m_object);
     // 	Fvector actor_center;
@@ -192,13 +207,14 @@ bool CControllerPsyHit::check_conditions_final()
     if (!m_object->g_Alive())
         return false;
 
-    if (!g_actor)
+    if (!g_actor || mutant_evolution::mutant_psi_view_immune())
         return false;
 
     // 	if (m_object->EnemyMan.get_enemy() != Actor())
     // 		return false;
 
-    if (!m_object->EnemyMan.is_enemy(Actor()))
+    auto* victim=mutant_evolution::weapon_body(*Actor());
+    if (!m_object->EnemyMan.is_enemy(victim?victim:Actor()))
         return false;
 
     if (!Actor()->g_Alive())
@@ -281,13 +297,21 @@ void CControllerPsyHit::death_glide_start()
 
 void CControllerPsyHit::death_glide_end()
 {
+    if (mutant_evolution::mutant_psi_view_immune())
+    {
+        if (m_blocked)
+            stop();
+        m_man->deactivate(this);
+        return;
+    }
     CController* monster = smart_cast<CController*>(m_object);
     monster->draw_fire_particles();
 
     monster->m_sound_tube_hit_left.play_at_pos(Actor(), Fvector().set(-1.f, 0.f, 1.f), sm_2D);
     monster->m_sound_tube_hit_right.play_at_pos(Actor(), Fvector().set(1.f, 0.f, 1.f), sm_2D);
 
-    m_object->Hit_Psy(Actor(), monster->m_tube_damage);
+    auto* victim=mutant_evolution::weapon_body(*Actor());
+    m_object->Hit_Psy(victim?victim:Actor(), monster->m_tube_damage);
 
     m_time_last_tube = Device.dwTimeGlobal;
     stop();
@@ -295,6 +319,13 @@ void CControllerPsyHit::death_glide_end()
 
 void CControllerPsyHit::update_frame()
 {
+    if (is_active() && mutant_evolution::mutant_psi_view_immune())
+    {
+        if (m_blocked)
+            stop();
+        m_man->deactivate(this);
+        return;
+    }
     // if (m_sound_state == eStart) {
     //	CController *monster = smart_cast<CController *>(m_object);
     //	if (!monster->m_sound_tube_start._feedback()) {

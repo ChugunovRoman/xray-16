@@ -2,6 +2,11 @@
 #include <tracy/Tracy.hpp>
 #include "step_manager.h"
 #include "entity_alive.h"
+#include "custommonster.h"
+#include "MutantEvolution.h"
+#include <atomic>
+#include <cmath>
+#include <cstring>
 #include "Include/xrRender/Kinematics.h"
 #include "Level.h"
 #include "GamePersistent.h"
@@ -30,6 +35,9 @@ void CStepManager::reload(LPCSTR section)
 {
     // Motion ids and blends belong to one skeleton instance.
     m_steps_map.clear();
+    m_previous_anim_phase = -1.f;
+    if (xr_strcmp(section, "gigant_normal") == 0)
+        m_step_sound.giant_step.create("material\\large\\large_step1", st_Effect, SOUND_TYPE_WORLD);
     m_step_info.disable = true;
     m_blend = nullptr;
     m_legs_count = pSettings->r_u8(section, "LegsCount");
@@ -119,6 +127,7 @@ void CStepManager::reload(LPCSTR section)
 void CStepManager::on_animation_start(MotionID motion_id, CBlend* blend)
 {
     m_blend = blend;
+    m_previous_anim_phase = -1.f;
     if (!m_blend)
         return;
 
@@ -183,9 +192,31 @@ void CStepManager::update(bool b_hud_view)
     // получить параметры шага
     SStepParam& step = m_step_info.params;
     u32 cur_time = Device.dwTimeGlobal;
+    // Controlled retimed gait: detect actual animation phase crossings,
+    // instead of recomputing a past wall-clock cycle from today's blend speed.
+    const auto* monster = smart_cast<CCustomMonster*>(m_object);
+    const bool player_flesh = monster && monster->cNameSect() == "flesh_normal" &&
+        mutant_evolution::possessed(*monster);
+    const bool phase_steps = player_flesh || (monster && step.cycles == 1 &&
+        (monster->cNameSect() == "burer_normal" || monster->cNameSect() == "gigant_normal") &&
+        mutant_evolution::possessed(*monster));
+    float phase = 0.f, previous_phase = 0.f;
+    bool wrapped = false;
+    bool phase_ready = false;
+    if (phase_steps)
+    {
+        const float duration = std::max(.001f, m_blend->timeTotal - SAMPLE_SPF - EPS);
+        phase = std::clamp(m_blend->timeCurrent / duration, 0.f, 1.f);
+        previous_phase = m_previous_anim_phase;
+        phase_ready = previous_phase >= 0.f && m_blend->speed > EPS_S;
+        wrapped = phase_ready && !m_blend->stop_at_end && phase < previous_phase;
+        m_previous_anim_phase = phase;
+    }
+    else
+        m_previous_anim_phase = -1.f;
 
     // время одного цикла анимации
-    float cycle_anim_time = get_blend_time() / step.cycles;
+    float cycle_anim_time = phase_steps ? 0.f : get_blend_time() / step.cycles;
 
     // пройти по всем ногам и проверить время
     SGameMtlPair* mtl_pair = 0;
@@ -194,13 +225,26 @@ void CStepManager::update(bool b_hud_view)
     for (u32 i = 0; i < m_legs_count; i++)
     {
         // если событие уже обработано для этой ноги, то skip
-        if (m_step_info.activity[i].handled && (m_step_info.activity[i].cycle == m_step_info.cur_cycle))
+        if (!phase_steps && m_step_info.activity[i].handled && (m_step_info.activity[i].cycle == m_step_info.cur_cycle))
             continue;
 
         // вычислить смещённое время шага в соответствии с параметрами анимации ходьбы
         u32 offset_time = m_time_anim_started +
             u32(1000 * (cycle_anim_time * (m_step_info.cur_cycle - 1) + cycle_anim_time * step.step[i].time));
-        if (offset_time <= cur_time)
+        const float phase_mark = step.step[i].time;
+        bool crossed = phase_ready && (wrapped ? (phase_mark > previous_phase || phase_mark <= phase) :
+            (phase_mark > previous_phase && phase_mark <= phase));
+        if (player_flesh && phase_ready)
+        {
+            // Flesh stock OMF motions contain 6-8 repeated gait cycles.
+            // Test the actual unwrapped animation interval, not elapsed time
+            // divided by today's speed. A delayed frame never replays old beats.
+            const float previous_cycle = previous_phase * step.cycles;
+            const float current_cycle = (phase + (wrapped ? 1.f : 0.f)) * step.cycles;
+            const float next_mark = std::floor(previous_cycle - phase_mark) + 1.f + phase_mark;
+            crossed = current_cycle > previous_cycle && next_mark <= current_cycle;
+        }
+        if (phase_steps ? crossed : offset_time <= cur_time)
         {
             if (worker)
             {
@@ -272,12 +316,12 @@ void CStepManager::update(bool b_hud_view)
         ucl_worker_event(ucl_event_step, float(worker_legs), b_hud_view ? 1.f : 0.f);
 
     // определить текущий цикл
-    if (m_step_info.cur_cycle < step.cycles)
+    if (!phase_steps && m_step_info.cur_cycle < step.cycles)
         m_step_info.cur_cycle = 1 + u8(float(cur_time - m_time_anim_started) / (1000.f * cycle_anim_time));
 
     // если анимация циклическая...
-    u32 time_anim_end = m_time_anim_started + u32(get_blend_time() * 1000); // время завершения работы анимации
-    if (!m_blend->stop_at_end && (time_anim_end < cur_time))
+    u32 time_anim_end = phase_steps ? cur_time : m_time_anim_started + u32(get_blend_time() * 1000); // время завершения работы анимации
+    if (!phase_steps && !m_blend->stop_at_end && (time_anim_end < cur_time))
     {
         m_time_anim_started = time_anim_end;
         m_step_info.cur_cycle = 1;
@@ -399,8 +443,46 @@ float CStepManager::get_blend_time() { return (m_blend->timeTotal / m_blend->spe
 void CStepManager::material_sound::play_next(
     SGameMtlPair* mtl_pair, CEntityAlive* object, float volume, bool b_hud_mode)
 {
+    auto* monster = smart_cast<CCustomMonster*>(object);
+    const bool player_giant = monster && monster->cNameSect() == "gigant_normal" &&
+        mutant_evolution::possessed(*monster) && giant_step._handle();
+    if (player_giant)
+    {
+        // Original large creature impact asset, not the generic material boot.
+        Fvector pos = object->Position();
+        pos.y += .25f;
+        if (b_hud_mode) pos.set(0.f, 0.f, 0.f);
+        float vol = (b_hud_mode ? volume * psHUDStepSoundVolume : volume);
+        float freq = Random.randF(.76f, .90f);
+        giant_step.play_no_feedback(object, b_hud_mode ? sm_2D : 0, 0, &pos, &vol, &freq);
+        mutant_evolution::psy_dog_hear_step(*object, vol);
+        return;
+    }
     if (mtl_pair->StepSounds.empty())
         return;
+
+    const bool player_flesh = monster && monster->cNameSect() == "flesh_normal" &&
+        mutant_evolution::possessed(*monster);
+    if (player_flesh)
+    {
+        // Only one possessed flesh can produce audio at a time. Scope the
+        // gate to its id and time; never mute footsteps of NPCs or other forms.
+        // Near-simultaneous quadruped contacts are one audible gait beat.
+        static std::atomic<u64> last_audible{0};
+        const u32 now = Device.dwTimeGlobal;
+        const u32 key = u32(object->ID()) + 1u;
+        const u64 stamp = (u64(key) << 32) | now;
+        u64 old = last_audible.load(std::memory_order_relaxed);
+        u32 gap = 0xffffffffu;
+        bool merge = false;
+        do
+        {
+            gap = u32(old >> 32) == key ? now - u32(old) : 0xffffffffu;
+            merge = gap < 90u;
+            if (merge) break;
+        } while (!last_audible.compare_exchange_weak(old, stamp, std::memory_order_relaxed));
+        if (merge) return;
+    }
 
     Fvector sound_pos = object->Position();
     sound_pos.y += 0.5;
@@ -418,10 +500,11 @@ void CStepManager::material_sound::play_next(
         m_last_step_sound_played = new_played;
     }
 
-    float vol = (b_hud_mode) ? volume * psHUDStepSoundVolume : volume;
+    float vol = mutant_evolution::cat_step_volume(*object,(b_hud_mode) ? volume * psHUDStepSoundVolume : volume)*mutant_evolution::bloodsucker_noise_factor(object)*mutant_evolution::polter_step_factor(object);
     if (b_hud_mode)
         sound_pos.set(0, 0, 0);
 
     mtl_pair->StepSounds[m_last_step_sound_played].play_no_feedback(
         object, b_hud_mode ? sm_2D : 0, 0, &sound_pos, &vol);
+    mutant_evolution::psy_dog_hear_step(*object,vol);
 }

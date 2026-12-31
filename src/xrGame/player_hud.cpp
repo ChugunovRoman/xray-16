@@ -1110,6 +1110,19 @@ void player_hud::load(const shared_str& player_hud_sect)
     {
         IRenderVisual* v = m_model->dcast_RenderVisual();
         GEnv.Render->model_Delete(v);
+        m_model=nullptr;
+    }
+    if (m_model_2)
+    {
+        IRenderVisual* v=m_model_2->dcast_RenderVisual();
+        GEnv.Render->model_Delete(v);
+        m_model_2=nullptr;
+    }
+    if (m_model_3)
+    {
+        IRenderVisual* v=m_model_3->dcast_RenderVisual();
+        GEnv.Render->model_Delete(v);
+        m_model_3=nullptr;
     }
 
     if (!pSettings->section_exist(m_sect_name))
@@ -1155,6 +1168,8 @@ void player_hud::load(const shared_str& player_hud_sect)
     }
 
     load_ancors();
+    if (this == g_player_hud[0])
+        gw_fists::reset_model();
 
     if (!b_reload)
     {
@@ -1199,6 +1214,7 @@ void player_hud::load(const shared_str& player_hud_sect)
 
 void player_hud::load_ancors()
 {
+    m_ancors.clear();
     const CInifile::Sect& _sect = pSettings->r_section(m_sect_name);
     for (const auto& [name, bone] : _sect.Data)
     {
@@ -1260,12 +1276,38 @@ void player_hud::render_item_ui() const
         m_attached_item->render_item_ui();
 }
 
+u32 player_hud::play_fists(pcstr clip, float speed, bool mix)
+{
+    if (!m_model)
+        return u32(-1);
+    const MotionID id = m_model->ID_Cycle_Safe(clip);
+    if (!id.valid())
+        return u32(-1);
+    const CMotionDef* md = nullptr;
+    const u32 duration = motion_length(id, md, speed, nullptr);
+    if (!mix)
+    {
+        set_bone_visible("l_clavicle", TRUE, TRUE);
+        set_bone_visible("r_clavicle", TRUE, TRUE);
+    }
+    const float blendRate = gw_fists::stride_clip() && xr_strcmp(clip, gw_fists::stride_clip()) == 0 ? 6.5f : 12.f;
+    for (u16 i = 0; i < m_model->partitions().count(); ++i)
+        m_model->LL_PlayCycle(i, id, mix, blendRate, blendRate, md->Dequantize(md->speed) * speed,
+            duration != 0, nullptr, nullptr);
+    m_model->dcast_PKinematics()->CalculateBones_Invalidate();
+    return duration;
+}
+
 void player_hud::render_hud(u32 context_id, IRenderable* root)
 {
     attachable_hud_item* item0 = m_attached_item;
 
     if (!item0)
+    {
+        if (this == g_player_hud[0] && m_model && gw_fists::visible())
+            GEnv.Render->add_Visual(context_id, root, m_model->dcast_RenderVisual(), m_transform);
         return;
+    }
 
     const bool b_r0 = item0 && item0->need_renderable();
 
@@ -1363,14 +1405,18 @@ void player_hud::update(const Fmatrix& cam_trans)
         Fvector ypr{};
         if (item0)
             ypr = item0->hands_attach_rot();
+        else if (this == g_player_hud[0] && gw_fists::visible())
+            ypr.y = 5.143f;
 
         ypr.mul(PI / 180.f);
-        m_attach_offset.setHPB(ypr.x, ypr.y, ypr.z);
 
         Fvector tmp{};
         if (item0)
             tmp = item0->hands_attach_pos();
+        else if (this == g_player_hud[0] && gw_fists::visible())
+            gw_fists::pose(trans, tmp);
 
+        m_attach_offset.setHPB(ypr.x, ypr.y, ypr.z);
         m_attach_offset.translate_over(tmp);
         m_transform.mul(trans, m_attach_offset);
         if (item0)
@@ -1388,6 +1434,22 @@ void player_hud::update(const Fmatrix& cam_trans)
 
         PERF_STAGE("actor_hud/hands_bones", actor_hud_hands);
         m_model->UpdateTracks();
+        if (!item0 && this == g_player_hud[0])
+        {
+            // Sync only the locomotion clip. Let the outgoing clip finish its own fade.
+            if (pcstr clip = gw_fists::stride_clip())
+            {
+                const MotionID id = m_model->ID_Cycle_Safe(clip);
+                const float phase = gw_fists::stride_phase();
+                for (u16 part = 0; part < m_model->partitions().count(); ++part)
+                    for (u32 b = 0; b < m_model->LL_PartBlendsCount(part); ++b)
+                    {
+                        CBlend* blend = m_model->LL_PartBlend(part, b);
+                        if (blend && blend->motionID == id)
+                            blend->timeCurrent = phase * blend->timeTotal;
+                    }
+            }
+        }
         m_model->dcast_PKinematics()->CalculateBones_Invalidate();
         m_model->dcast_PKinematics()->CalculateBones(TRUE);
         m_model_2->UpdateTracks();

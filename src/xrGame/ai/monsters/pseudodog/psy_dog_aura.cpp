@@ -2,6 +2,7 @@
 #include "psy_dog_aura.h"
 #include "psy_dog.h"
 #include "Actor.h"
+#include "MutantEvolution.h"
 #include "ActorEffector.h"
 #include "actor_memory.h"
 #include "visual_memory_manager.h"
@@ -43,6 +44,10 @@ bool CPPEffectorPsyDogAura::update()
             return FALSE;
         }
     }
+    // A former human-host aura may already be fading when its consciousness
+    // returns. Keep its destruction timer running, but render no effect.
+    if (mutant_evolution::mutant_psi_view_immune())
+        m_factor = 0.f;
     return TRUE;
 }
 
@@ -63,6 +68,13 @@ void CPsyDogAura::update_schedule()
 {
     if (!m_object->g_Alive() || !m_actor)
         return;
+
+    if (mutant_evolution::mutant_psi_view_immune())
+    {
+        on_death(); // fades/detaches the current aura; the effect itself is neutral above.
+        m_time_actor_saw_phantom = m_time_phantom_saw_actor = 0;
+        return;
+    }
 
     m_time_phantom_saw_actor = 0;
 

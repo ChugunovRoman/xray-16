@@ -30,6 +30,8 @@
 #include "GametaskManager.h"
 #include "ActorHelmet.h"
 #include "Inventory.h"
+#include "MutantEvolution.h"
+#include "entity_alive.h"
 
 CMapLocation::CMapLocation(pcstr type, u16 object_id)
     : m_objectID(object_id),
@@ -1049,6 +1051,14 @@ bool CRelationMapLocation::Update(const shared_str& current_level)
         if (pEntAlive)
             bAlive = !!pEntAlive->g_Alive();
     }
+    // Stock human GPS reads the hidden Actor's faction via the registry.
+    // In a controlled body the actual living NPC relation takes precedence.
+    // Keep offline/unrelated and ordinary-human map handling unchanged.
+    const auto* host=(g_actor && g_actor->ID()==m_pInvOwnerActorID &&
+        !mutant_evolution::controller_transition())?mutant_evolution::weapon_body(*g_actor):nullptr;
+    if(host)
+        if(auto* npc=smart_cast<CEntityAlive*>(Level().Objects.net_Find(m_objectID));npc && npc!=host && npc->g_Alive())
+            m_last_relation=npc->tfGetRelationType(host);
     shared_str sname;
 
     if (bAlive == false)
@@ -1081,6 +1091,16 @@ bool CRelationMapLocation::Update(const shared_str& current_level)
                 }
                 else
                 {
+                    if(host)
+                    {
+                        // Only already registered relation contacts, within the
+                        // ordinary minimap radius. The hidden Actor's vision
+                        // is unavailable, and a new collision query is unsafe
+                        // in the map manager's parallel update.
+                        vis_res=host->Position().distance_to_sqr(pObj->Position())<=50.f*50.f;
+                    }
+                    else
+                    {
                     CHelmet* helm = smart_cast<CHelmet*>(pAct->inventory().ItemFromSlot(HELMET_SLOT));
                     if (helm && helm->m_fShowNearestEnemiesDistance)
                     {
@@ -1091,6 +1111,7 @@ bool CRelationMapLocation::Update(const shared_str& current_level)
                     }
                     else
                         vis_res = Actor()->memory().visual().visible_now(pObj);
+                    }
                 }
             }
         }
@@ -1117,6 +1138,7 @@ bool CRelationMapLocation::Update(const shared_str& current_level)
             vis_res = false;
     }
 
+    if(host && host->ID()==m_objectID)vis_res=false;
     if (m_b_visible == false && vis_res == true)
         m_minimap_spot->ResetXformAnimation();
 

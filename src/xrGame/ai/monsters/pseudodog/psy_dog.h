@@ -47,6 +47,7 @@ public:
     bool must_hide() { return get_phantoms_count() < m_min_phantoms_count; }
     void SpawnPlayerPhantoms(const CEntityAlive* target = nullptr);
     void ClearPlayerPhantoms();
+    u32 PlayerRemaining() const;
 
 private:
     bool spawn_phantom();
@@ -61,6 +62,7 @@ private:
     u16 m_player_phantom_target = u16(-1);
     shared_str m_player_phantom_target_name;
     u32 m_player_phantom_until = 0;
+    Fvector m_player_phantom_origin{};
 
     CEntityAlive* PlayerPhantomTarget();
     bool PlayerPhantomsActive() const;
@@ -106,6 +108,7 @@ public:
 
     void destroy_from_parent();
     bool BelongsTo(const CCustomMonster& parent) const { return m_parent_id != u16(-1) && m_parent == &parent; }
+    bool PlayerHasTarget() const { return EnemyMan.get_enemy()!=nullptr; }
 
 private:
     void destroy_me();

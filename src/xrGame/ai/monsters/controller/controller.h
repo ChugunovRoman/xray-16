@@ -36,6 +36,7 @@ class CController : public CBaseMonster, public CControlledActor
     bool m_tube_at_once;
 
 public:
+    const SAttackEffector& evolution_control_effector() const { return m_control_effector; }
     float aura_radius;
     float aura_damage;
 

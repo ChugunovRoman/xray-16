@@ -10,6 +10,7 @@ public:
     virtual void Load(LPCSTR section);
     virtual void reinit();
     virtual void UpdateCL();
+    void Hit(SHit* pHDS) override;
     EMotionAnim player_animation(EAction action);
 
     virtual void CheckSpecParams(u32 spec_params);

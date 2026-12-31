@@ -108,9 +108,9 @@ public:
     shared_str m_s_value;
     CUIQuestionItem(CUIXml* xml_doc, LPCSTR path);
     void Init(LPCSTR val, LPCSTR text);
-    void Update() override;
 
     virtual void SendMessage(CUIWindow* pWnd, s16 msg, void* pData = NULL);
+    void Update() override;
     void OnTextClicked(CUIWindow* w, void*);
 
     pcstr GetDebugType() override { return "CUIQuestionItem"; }

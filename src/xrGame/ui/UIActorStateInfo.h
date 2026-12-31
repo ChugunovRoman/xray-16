@@ -43,10 +43,12 @@ private:
         stt_fire_wound,
         stt_shock,
         stt_power,
+        stt_strike,
         stt_count
     };
     ui_actor_state_item* m_state[stt_count]{};
     UIHint* m_hint_wnd{};
+    bool m_modern{};
 
 public:
     ui_actor_state_wnd() : CUIWindow(ui_actor_state_wnd::GetDebugType()) {}
@@ -86,6 +88,7 @@ public:
     void init_from_xml(CUIXml& xml, LPCSTR path, bool critical = true);
     void init_from_xml_plain(CUIXml& xml, LPCSTR path);
 
+    void set_readout(float value, bool percent, bool valid = true);
     bool set_text(float value); // 0..1
     bool set_progress(float value); // 0..1
     bool set_progress_shape(float value); // 0..1

@@ -1071,9 +1071,9 @@ void CAI_Stalker::net_Import(NET_Packet& P)
 
 void CAI_Stalker::update_object_handler()
 {
-    if (mutant_evolution::controlled_stalker(*this))
+    if (mutant_evolution::controlled_stalker(*this) || mutant_evolution::knocked_stalker(*this))
     {
-        // The HUD weapon belongs to the actor. The host's remaining inventory has no autonomous trigger.
+        // The HUD weapon belongs to the actor; a knocked stalker also cannot fire autonomously. The host's remaining inventory has no autonomous trigger.
         if (auto* weapon = smart_cast<CWeapon*>(inventory().ActiveItem()); weapon && weapon->H_Parent() == this)
             weapon->Action(kWPN_FIRE, CMD_STOP);
         return;
@@ -2784,7 +2784,7 @@ void CAI_Stalker::UpdateCL()
             NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerUpdateCLSightManager);
             try
             {
-                if (!mutant_evolution::controlled_stalker(*this))
+                if (!mutant_evolution::controlled_stalker(*this) && !mutant_evolution::knocked_stalker(*this))
                     sight().update();
             }
             catch (...)
@@ -3130,7 +3130,7 @@ void CAI_Stalker::shedule_Update(u32 DT)
         m_fTimeUpdateDelta = dt;
         Level().AIStats.Think.Begin();
         START_PROFILE("stalker/schedule_update/apply")
-        const bool controlled = mutant_evolution::controlled_stalker(*this);
+        const bool controlled = mutant_evolution::controlled_stalker(*this) || mutant_evolution::knocked_stalker(*this);
         if (!controlled && GetScriptControl())
         {
             ZoneScopedN("sh_stalker_ProcessScripts");

@@ -7,6 +7,8 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "GWAppearance.h"
+#include "xrScriptEngine/script_engine.hpp"
 #include "Common/object_broker.h"
 
 #include "UIInvUpgrade.h"
@@ -306,8 +308,15 @@ void UIUpgrade::OnClick()
 {
     if (m_state == STATE_ENABLED || m_state == STATE_FOCUSED || m_state == STATE_TOUCHED)
     {
+        luabind::functor<LPCSTR> quote;
+        xr_string cost;
+        if (gw::appearance::Upgrade() && GEnv.ScriptEngine->functor("inventory_upgrades.get_upgrade_cost", quote))
+        {
+            LPCSTR value = quote(get_upgrade()->section());
+            if (value && *value) { cost = "\\n"; cost += value; }
+        }
         m_parent_wnd->AskUsing(
-            make_string("%s %s", StringTable().translate("st_upgrade_install").c_str(), get_upgrade()->name()).c_str(),
+            make_string("%s %s%s", StringTable().translate("st_upgrade_install").c_str(), get_upgrade()->name(), cost.c_str()).c_str(),
             get_upgrade()->id_str());
     }
     m_parent_wnd->set_info_cur_upgrade(NULL);
@@ -362,7 +371,7 @@ void UIUpgrade::update_item(CInventoryItem* inv_item)
 
     inventory::upgrade::UpgradeStateResult res = get_upgrade()->can_install(*inv_item, false);
 
-    m_item->SetTextureColor(color_rgba(100, 100, 100, 255));
+    m_item->SetTextureColor(gw::appearance::Upgrade() ? color_rgba(171, 183, 197, 255) : color_rgba(100, 100, 100, 255));
     switch (res)
     {
     case inventory::upgrade::result_ok:

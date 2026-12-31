@@ -13,7 +13,7 @@
 #include "ai/monsters/monster_velocity_space.h"
 #include "restricted_object.h"
 #include "Actor.h"
-#include "ai/monsters/ai_monster_effector.h"
+#include "ai/monsters/mutant_psi_effectors.h"
 #include "ActorEffector.h"
 #include "ai/monsters/pseudodog/psy_dog_aura.h"
 #include "ai/monsters/pseudodog/psy_dog_state_manager.h"
@@ -121,14 +121,16 @@ bool CPsyDog::spawn_phantom()
 
 void CPsyDog::SpawnPlayerPhantoms(const CEntityAlive* target)
 {
+    if(PlayerPhantomsActive()) return; // One pack, one cooldown, no parallel summoning.
     ClearPlayerPhantoms();
-    if (target && target->g_Alive() && !target->getDestroy())
+    Center(m_player_phantom_origin);
+    if (target && target->g_Alive() && !target->getDestroy() && is_relation_enemy(target))
     {
         m_player_phantom_target = target->ID();
         m_player_phantom_target_name = target->cName();
     }
-    m_player_phantom_until = Device.dwTimeGlobal + 5500;
-    for (u8 i = 0; i < std::min<u8>(m_max_phantoms_count, 2); ++i)
+    m_player_phantom_until = Device.dwTimeGlobal + u32(mutant_evolution::psy_dog_pack_duration(*this));
+    for (u8 i = 0; i < std::min<u8>(m_max_phantoms_count,u8(mutant_evolution::psy_dog_pack_count(*this))); ++i)
         spawn_phantom();
 }
 
@@ -140,6 +142,8 @@ void CPsyDog::ClearPlayerPhantoms()
     delete_all_phantoms();
 }
 
+u32 CPsyDog::PlayerRemaining() const
+{return PlayerPhantomsActive()?m_player_phantom_until-Device.dwTimeGlobal:0;}
 bool CPsyDog::PlayerPhantomsActive() const
 {
     return g_Alive() && m_player_phantom_until && s32(m_player_phantom_until - Device.dwTimeGlobal) > 0;
@@ -150,15 +154,16 @@ CEntityAlive* CPsyDog::PlayerPhantomTarget()
     if (!PlayerPhantomsActive())
         return nullptr;
     auto* target = smart_cast<CEntityAlive*>(Level().Objects.net_Find(m_player_phantom_target));
-    if (target && !target->getDestroy() && target->g_Alive() && target->cName() == m_player_phantom_target_name)
+    if (target && !target->getDestroy() && target->g_Alive() && target->cName() == m_player_phantom_target_name && is_relation_enemy(target))
         return target;
 
     // A summon remains useful without a melee hit. Acquire a visible enemy when one approaches.
     xr_vector<IGameObject*> nearby;
     Fvector origin;
-    Center(origin);
-    Level().ObjectSpace.GetNearest(nearby, origin, 18.f, this);
-    float closest = 18.f;
+    origin=m_player_phantom_origin;
+    const float radius=mutant_evolution::psy_dog_search_radius(*this);
+    Level().ObjectSpace.GetNearest(nearby, origin, radius, this);
+    float closest = radius;
     target = nullptr;
     for (auto* object : nearby)
     {
@@ -365,12 +370,13 @@ void CPsyDogPhantom::Think()
 
     CParticlesPlayer::StartParticles(m_particles_appear, Fvector().set(0.0f, 0.1f, 0.0f), ID());
 
-    if (EnemyMan.get_enemy() != Actor())
+    if (!Actor() || mutant_evolution::mutant_psi_view_immune() ||
+        (EnemyMan.get_enemy() != Actor() && !mutant_evolution::human_host_psi_target(EnemyMan.get_enemy())))
         return;
 
-    Actor()->Cameras().AddCamEffector(xr_new<CMonsterEffectorHit>(m_appear_effector.ce_time, m_appear_effector.ce_amplitude,
+    Actor()->Cameras().AddCamEffector(xr_new<CMonsterPsiCamEffector>(m_appear_effector.ce_time, m_appear_effector.ce_amplitude,
         m_appear_effector.ce_period_number, m_appear_effector.ce_power));
-    Actor()->Cameras().AddPPEffector(xr_new<CMonsterEffector>(
+    Actor()->Cameras().AddPPEffector(xr_new<CMonsterPsiPPEffector>(
         m_appear_effector.ppi, m_appear_effector.time, m_appear_effector.time_attack, m_appear_effector.time_release));
 }
 
@@ -381,7 +387,11 @@ void CPsyDogPhantom::Hit(SHit* pHDS)
     if (is_wait_to_destroy_object())
         return;
     if ((pHDS->who == EnemyMan.get_enemy()) && (pHDS->who != 0))
+    {
+        if(auto* destroyer=smart_cast<const CEntityAlive*>(pHDS->who))
+            mutant_evolution::psy_dog_phantom_destroyed(*this,*destroyer);
         destroy_me();
+    }
 }
 
 void CPsyDogPhantom::net_Destroy()

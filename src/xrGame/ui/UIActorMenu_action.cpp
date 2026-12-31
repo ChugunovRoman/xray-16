@@ -20,6 +20,7 @@
 #include "UICellItem.h"
 #include "UICharacterInfo.h"
 #include "UIItemInfo.h"
+#include "xrUICore/ScrollView/UIScrollView.h"
 #include "UIDragDropListEx.h"
 #include "UIInventoryUpgradeWnd.h"
 #include "xrUICore/Buttons/UI3tButton.h"
@@ -413,6 +414,16 @@ bool CUIActorMenu::OnItemFocusedUpdate(CUICellItem* itm)
 
 bool CUIActorMenu::OnMouseAction(float x, float y, EUIMessages mouse_action)
 {
+    if ((mouse_action == WINDOW_MOUSE_WHEEL_UP || mouse_action == WINDOW_MOUSE_WHEEL_DOWN) &&
+        m_ItemInfo && m_ItemInfo->CurrentItem() && m_ItemInfo->UIDesc)
+    {
+        auto desc = m_ItemInfo->UIDesc;
+        if (desc->GetPadSize().y > desc->GetHeight() + 1.f)
+        {
+            desc->SetScrollPos(desc->GetCurrentScrollPos() + (mouse_action == WINDOW_MOUSE_WHEEL_UP ? -45 : 45));
+            return true;
+        }
+    }
     inherited::OnMouseAction(x, y, mouse_action);
     return true; // no click`s
 }

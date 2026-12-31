@@ -188,7 +188,15 @@ float CActorCondition::GetZoneMaxPower(ALife::EHitType hit_type) const
 void CActorCondition::UpdateCondition()
 {
     if (mutant_evolution::anchor(object()))
+    {
+        // This is a parked human proxy, not the current mutant. Never carry
+        // its stock psy-health postprocess into the mutant view. A real human
+        // host and ordinary human gameplay retain their existing handling.
+        if (mutant_evolution::mutant_psi_view_immune() &&
+            object().Cameras().GetPPEffector((EEffectorPPType)effPsyHealth))
+            RemoveEffector(m_object, effPsyHealth);
         return;
+    }
     if (psActorFlags.test(AF_GODMODE_RT))
     {
         UpdateSatiety();

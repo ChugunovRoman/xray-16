@@ -2098,6 +2098,12 @@ void CUIActorMenu::UpdateOutfit()
     // npc_equipment.md: the outfit and the belt of the partner in the equipment mode
     CInventoryOwner* equip_owner = EquipOwner();
     const u32 maxCount = equip_owner->inventory().BeltMaxWidth();
+    if (auto count = smart_cast<CUIStatic*>(FindChild("belt_count")))
+    {
+        string32 text;
+        xr_sprintf(text, "%u / %u", equip_owner->inventory().BeltWidth(), maxCount);
+        count->SetText(text);
+    }
     const Ivector2 maxCap = m_pLists[eInventoryBeltList]->CalculateCapacity(maxCount);
     m_pLists[eInventoryBeltList]->SetMaxCellsCapacity(maxCap);
 

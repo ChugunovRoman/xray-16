@@ -2,6 +2,7 @@
 #include "alife_space.h"
 #include "Hit.h"
 #include "PHDestroyable.h"
+#include "MutantEvolution.h"
 #include "PhysicsShellHolder.h"
 #include "xrMessages.h"
 #include "object_factory.h"
@@ -165,6 +166,7 @@ void CPHDestroyable::Destroy(u16 source_id /*=u16(-1)*/, LPCSTR section /*="ph_s
     };
     ///////////////////////////////////////////////////////////////////////////
     m_flags.set(fl_destroyed, true);
+    mutant_evolution::polter_confirm_surface_destroyed(*obj,m_fatal_hit);
 }
 
 void CPHDestroyable::QueueDeferredDestroy(u16 source_id, LPCSTR section)

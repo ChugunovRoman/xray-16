@@ -682,6 +682,9 @@ void CInventory::Activate(u16 slot, bool bForce)
     {
         if (tmp_item)
         {
+            // The empty melee slot has a virtual HUD. Finish lowering before the knife attaches.
+            if (slot == KNIFE_SLOT && actor && !bForce && gw_fists::defer_knife(*actor))
+                return;
             m_iNextActiveSlot = slot;
         }
         else

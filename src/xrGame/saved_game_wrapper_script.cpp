@@ -248,8 +248,15 @@ luabind::object saved_game_dossier_info(lua_State* L, pcstr name)
 }
 } // namespace
 
+namespace gw_save
+{
+void recover_all();
+bool commit_sidecar(pcstr stem);
+}
+
 void CSavedGameWrapper::script_register(lua_State* luaState)
 {
+    gw_save::recover_all();
     using namespace luabind;
 
     module(luaState)
@@ -333,6 +340,7 @@ void CSavedGameWrapper::script_register(lua_State* luaState)
     // on_save_objects_skipped
     module(luaState, "alife_save")
     [
+        def("commit_sidecar", &gw_save::commit_sidecar),
         // skipped_objects(): { [id] = section } of the last loaded save; {} when nothing was skipped or there is no
         // ALife. Means something only during that load: after it the ids are free for new objects
         def("skipped_objects", +[](lua_State* L) -> luabind::object

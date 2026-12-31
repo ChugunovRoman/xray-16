@@ -220,6 +220,7 @@ CUIMapWnd::~CUIMapWnd()
     g_live_map_wnds.erase(std::remove(g_live_map_wnds.begin(), g_live_map_wnds.end(), this), g_live_map_wnds.end());
     if (g_live_map_wnds.empty())
         CUIWindow::SetDestroyHook(nullptr);
+    ClearRuntimeSpots();
     ClearExternalSpots();
     delete_data(m_ActionPlanner);
     for (auto& globalMap : m_GlobalMaps)
@@ -375,6 +376,182 @@ void CUIMapWnd::ClearExternalSpots()
     m_hasPendingExternalClick = false;
 }
 
+void CUIMapWnd::BeginRuntimePoints()
+{
+    if (++m_runtimeSpotEpoch == 0)
+    {
+        m_runtimeSpotEpoch = 1;
+        for (auto& entry : m_evolutionRuntimeSpots)
+            entry.second.epoch = 0;
+    }
+}
+
+void CUIMapWnd::RemoveRuntimePoint(u32 id)
+{
+    auto it = m_evolutionRuntimeSpots.find(id);
+    if (it == m_evolutionRuntimeSpots.end())
+        return;
+    auto& spot = it->second.spot;
+    if (m_map_location_hint && m_map_location_hint->GetOwner() == spot.icon)
+        HideCurHint();
+    if (spot.level_map && spot.icon && spot.level_map->IsChild(spot.icon))
+        spot.level_map->DetachChild(spot.icon);
+    xr_delete(spot.icon);
+    m_evolutionRuntimeSpots.erase(it);
+}
+
+void CUIMapWnd::ClearRuntimeSpots()
+{
+    while (!m_evolutionRuntimeSpots.empty())
+        RemoveRuntimePoint(m_evolutionRuntimeSpots.begin()->first);
+}
+
+void CUIMapWnd::EndRuntimePoints()
+{
+    for (auto it = m_evolutionRuntimeSpots.begin(); it != m_evolutionRuntimeSpots.end();)
+    {
+        if (!it->second.player && it->second.epoch != m_runtimeSpotEpoch)
+        {
+            const u32 id = it->first;
+            ++it;
+            RemoveRuntimePoint(id);
+        }
+        else
+            ++it;
+    }
+    // Keep the uniquely identifiable player above squad dots even after a new group is registered.
+    for (auto& entry : m_evolutionRuntimeSpots)
+    {
+        if (!entry.second.player)
+            continue;
+        auto& spot = entry.second.spot;
+        if (spot.level_map && spot.icon)
+        {
+            auto& children = spot.level_map->GetChildWndList();
+            const auto found = std::find(children.begin(), children.end(), spot.icon);
+            if (found != children.end() && children.back() != spot.icon)
+            {
+                auto* icon = *found;
+                children.erase(found);
+                children.push_back(icon);
+            }
+        }
+        break;
+    }
+}
+
+bool CUIMapWnd::SetRuntimePoint(u32 id, pcstr level_name, const Fvector& position, pcstr texture, u32 color, pcstr hint, bool player)
+{
+    if (!UsingExternalDataSource() || !level_name || !level_name[0] || !texture || !texture[0] || !_valid(position))
+        return false;
+    auto it = m_evolutionRuntimeSpots.find(id);
+    // Resolve the map only on creation or an actual level change, never for a moving same-level squad.
+    if (it != m_evolutionRuntimeSpots.end() && it->second.spot.desc.level_name != level_name)
+    {
+        RemoveRuntimePoint(id);
+        it = m_evolutionRuntimeSpots.end();
+    }
+    if (it == m_evolutionRuntimeSpots.end())
+    {
+        EPdaMapLayer layer = EPdaMapLayer::Surface;
+        auto* levelMap = smart_cast<CUILevelMap*>(FindLevelMap(level_name, &layer));
+        if (!levelMap)
+            return false;
+        auto* icon = xr_new<CUIStatic>("evolution_runtime_map_spot");
+        icon->InitTextureEx(texture, "hud" DELIMITER "default");
+        const float size = player ? 28.0f : 13.0f;
+        icon->SetWndSize(Fvector2().set(size * UI().get_current_kx(), size));
+        icon->SetStretchTexture(true);
+        icon->SetTextureColor(color);
+        icon->Show(false);
+        icon->Enable(false);
+        levelMap->AttachChild(icon);
+        SRuntimeMapSpot entry;
+        entry.epoch = m_runtimeSpotEpoch;
+        entry.player = player;
+        entry.spot.desc.logical_id = id;
+        entry.spot.desc.level_name = level_name;
+        entry.spot.desc.icon_texture = texture;
+        entry.spot.desc.icon_color = color;
+        entry.spot.layer = layer;
+        entry.spot.level_map = levelMap;
+        entry.spot.icon = icon;
+        it = m_evolutionRuntimeSpots.emplace(id, std::move(entry)).first;
+    }
+    auto& entry = it->second;
+    auto& spot = entry.spot;
+    entry.epoch = m_runtimeSpotEpoch;
+    spot.desc.position = position;
+    spot.desc.hint_text = hint ? hint : "";
+    if (spot.desc.icon_texture != texture)
+    {
+        spot.desc.icon_texture = texture;
+        spot.icon->InitTextureEx(texture, "hud" DELIMITER "default");
+    }
+    if (spot.desc.icon_color != color)
+    {
+        spot.desc.icon_color = color;
+        spot.icon->SetTextureColor(color);
+    }
+    return true;
+}
+
+Fvector CUIMapWnd::RuntimePointPosition(u32 id) const
+{
+    const auto it = m_evolutionRuntimeSpots.find(id);
+    return it == m_evolutionRuntimeSpots.end() ? Fvector().set(0.f, 0.f, 0.f) : it->second.spot.desc.position;
+}
+
+pcstr CUIMapWnd::RuntimePointLevel(u32 id) const
+{
+    const auto it = m_evolutionRuntimeSpots.find(id);
+    return it == m_evolutionRuntimeSpots.end() ? "" : it->second.spot.desc.level_name.c_str();
+}
+
+pcstr CUIMapWnd::RuntimePointIcon(u32 id) const
+{
+    const auto it = m_evolutionRuntimeSpots.find(id);
+    return it == m_evolutionRuntimeSpots.end() ? "" : it->second.spot.desc.icon_texture.c_str();
+}
+
+void CUIMapWnd::UpdateRuntimeSpots()
+{
+    if (!UsingExternalDataSource() || m_evolutionRuntimeSpots.empty())
+        return;
+    const auto activeRect = ActiveMapRect();
+    xr_map<CUILevelMap*, bool> mapVisible;
+    for (auto& entry : m_evolutionRuntimeSpots)
+    {
+        auto& spot = entry.second.spot;
+        if (!spot.icon || !spot.level_map)
+            continue;
+        auto visible = mapVisible.find(spot.level_map);
+        if (visible == mapVisible.end())
+        {
+            Frect mapRect;
+            spot.level_map->GetAbsoluteRect(mapRect);
+            const bool shown = IsShown() && spot.layer == m_activeLayer && spot.level_map->IsShown() &&
+                activeRect.intersected(mapRect);
+            visible = mapVisible.emplace(spot.level_map, shown).first;
+        }
+        const bool shown = visible->second;
+        if (spot.visible != shown)
+        {
+            spot.visible = shown;
+            spot.icon->Show(shown);
+        }
+        if (!shown)
+            continue;
+        Fvector2 localPos = spot.level_map->ConvertRealToLocal(Fvector2().set(spot.desc.position.x, spot.desc.position.z), false);
+        const Fvector2 size = spot.icon->GetWndSize();
+        localPos.x -= size.x * .5f;
+        localPos.y -= size.y * .5f;
+        const Fvector2 previous = spot.icon->GetWndPos();
+        if (std::abs(localPos.x - previous.x) > .05f || std::abs(localPos.y - previous.y) > .05f)
+            spot.icon->SetWndPos(localPos);
+    }
+}
+
 void CUIMapWnd::SyncLeaderOverlay(SExternalMapSpot& spot)
 {
     const bool wantLeader = (spot.desc.flags & eMapPointHasLeader) != 0;
@@ -499,6 +676,7 @@ void CUIMapWnd::UpdateExternalSpots()
             spot.leader_icon->SetWndPos(leaderPos);
         }
     }
+    UpdateRuntimeSpots();
 }
 
 bool CUIMapWnd::HandleExternalSpotMouse(float x, float y, EUIMessages mouse_action)
@@ -516,6 +694,19 @@ bool CUIMapWnd::HandleExternalSpotMouse(float x, float y, EUIMessages mouse_acti
 
         hoveredSpot = &spot;
         break;
+    }
+
+    if (!hoveredSpot && mouse_action == WINDOW_MOUSE_MOVE)
+    {
+        // Player marker is the largest/highest-priority runtime hover.
+        for (auto it = m_evolutionRuntimeSpots.rbegin(); it != m_evolutionRuntimeSpots.rend(); ++it)
+        {
+            if (ExternalSpotHitTest(it->second.spot, cursorPos))
+            {
+                hoveredSpot = &it->second.spot;
+                break;
+            }
+        }
     }
 
     if (mouse_action == WINDOW_MOUSE_MOVE)
@@ -557,6 +748,7 @@ void CUIMapWnd::SetExternalDataSource(IMapDataSource* source)
     if (m_externalDataSource == source)
         return;
 
+    ClearRuntimeSpots();
     ClearExternalSpots();
     for (auto& maps : m_GameMaps)
     {
@@ -581,9 +773,10 @@ void CUIMapWnd::SetExternalDataSource(IMapDataSource* source)
 
 void CUIMapWnd::ClearExternalDataSource()
 {
-    if (!m_externalDataSource && m_externalSpots.empty())
+    if (!m_externalDataSource && m_externalSpots.empty() && m_evolutionRuntimeSpots.empty())
         return;
 
+    ClearRuntimeSpots();
     ClearExternalSpots();
     m_externalDataSource = nullptr;
     m_externalDataRevision = 0;

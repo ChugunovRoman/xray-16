@@ -6,6 +6,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "GWAppearance.h"
 #include "UIThemeBridge.h"
 #include "xrUICore/UITheme.h"
 #include "UISecondTaskWnd.h"
@@ -56,6 +57,14 @@ void UITaskListWnd::init_from_xml(CUIXml& xml, LPCSTR path)
     AttachChild(m_list);
     CUIXmlInit::InitScrollView(xml, "task_list", 0, m_list);
     UITheme::Bind(*m_list, "pda_tasks", "second_task_wnd", "task_list");
+    if (gw::appearance::ClassicPda("ui.pda_map") && !gw::appearance::ClassicPda("ui.pda_tasks"))
+    {
+        const float available = 523.f; // inner height of the classic map in both layouts
+        const float excess = _max(0.f, GetHeight() - available);
+        SetHeight(GetHeight() - excess);
+        m_background->SetHeight(m_background->GetHeight() - excess);
+        m_list->SetHeight(m_list->GetHeight() - excess);
+    }
     m_orig_h = GetHeight();
 
     m_list->SetWindowName("---second_task_list");
@@ -233,7 +242,7 @@ bool UITaskListWndItem::init_task(CGameTask* task, UITaskListWnd* parent, CUIScr
     SetMessageTarget(parent);
 
     CUIXml xml;
-    xml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, PDA_TASK_XML);
+    xml.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, gw::appearance::ClassicPda("ui.pda_tasks") ? "classic_pda_tasks.xml" : PDA_TASK_XML);
 
     CUIXmlInit::InitWindow(xml, "second_task_wnd:task_item", 0, this);
 

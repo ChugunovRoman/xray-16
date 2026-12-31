@@ -70,6 +70,9 @@ void CActor::IR_OnKeyboardPress(int cmd)
     else if (pInput->iGetAsyncKeyState(SDL_SCANCODE_AC_HOME)) // old DIK_HOME
         inventory().Action((u16)kWPN_NV_CHANGE, CMD_START);
 
+    if (IsGameTypeSingle() && g_Alive() && !m_holder && gw_fists::press(*this, cmd))
+        return;
+
     bool quickSlot = false;
     switch (cmd)
     {
@@ -284,6 +287,7 @@ void CActor::IR_OnMouseWheel(float x, float y)
 
 void CActor::IR_OnKeyboardRelease(int cmd)
 {
+    gw_fists::release(*this, cmd);
     if (command_mode::anchor(*this))
         return;
     if (GamePersistent().GetHudTuner().is_active())
@@ -749,6 +753,9 @@ void CActor::ActorUse()
     if (character_physics_support()->movement()->PHCapture())
         character_physics_support()->movement()->PHReleaseObject();
 
+    if (IsCombatTalkBlocked(m_pPersonWeLookingAt))
+        return;
+
     if (m_pUsableObject && NULL == m_pObjectWeLookingAt->cast_inventory_item())
     {
         m_pUsableObject->use(this);
@@ -829,7 +836,9 @@ void CActor::ActorUse()
 
 BOOL CActor::HUDview() const
 {
-    return (!mutant_evolution::anchor(*this) || mutant_evolution::host_hud(*this)) && IsFocused() && (cam_active == eacFirstEye) &&
+    const bool first_person=mutant_evolution::anchor(*this) ?
+        mutant_evolution::host_hud(*this) : cam_active==eacFirstEye;
+    return first_person && IsFocused() &&
         ((!m_holder) || (m_holder && m_holder->allowWeapon() && m_holder->HUDView()));
 }
 

@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "stalker_combat_planner.h"
 #include "xrCore/Profiling/StalkerUpdateProfile.hpp"
 #include "stalker_animation_manager.h"
 #include "ai/stalker/ai_stalker.h"
@@ -232,6 +233,29 @@ void CStalkerAnimationManager::update_impl()
         UCL_PROFILE_SCOPE(Game, ScriptGlobal);
         if (play_script())
             return;
+
+        float speed = 1.f;
+        if (pcstr name = npc_fists::motion(object(), speed))
+        {
+            const MotionID id = m_skeleton_animated->ID_Cycle_Safe(name);
+            if (id)
+            {
+                play_global_impl(id, false);
+                // The global pair only exposes the first partition. Keep arms and legs in sync.
+                if (speed != 1.f)
+                    for (u16 part = 0; part < MAX_PARTS; ++part)
+                    {
+                        const u32 count = m_skeleton_animated->LL_PartBlendsCount(part);
+                        for (u32 j = 0; j < count; ++j)
+                        {
+                            CBlend* blend = m_skeleton_animated->LL_PartBlend(part, j);
+                            if (blend && blend->motionID == id)
+                                blend->speed = speed;
+                        }
+                    }
+                return;
+            }
+        }
 
         if (play_global())
             return;

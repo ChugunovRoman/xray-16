@@ -4,6 +4,7 @@
 #include "HudItem.h"
 #include "physic_item.h"
 #include "Actor.h"
+#include "MutantEvolution.h"
 #include "ActorEffector.h"
 #include "Missile.h"
 #include "xrMessages.h"
@@ -278,6 +279,22 @@ void CHudItem::OnH_A_Independent()
 void CHudItem::on_b_hud_detach() { m_sounds.StopAllSounds(); }
 void CHudItem::on_a_hud_attach()
 {
+    // An NPC's previous world weapon animation is not a valid initial HUD
+    // pose for the newly selected hands model. An actual controlled human's
+    // idle item must start its own normal HUD idle after attaching.
+    // Other states (show, aim transition, reload, fire) replay the existing
+    // motion below exactly as usual; ordinary players are unaffected.
+    if (auto* actor=smart_cast<CActor*>(object().H_Parent());
+        actor && mutant_evolution::weapon_body(*actor) &&
+        actor->inventory().ActiveItem()==&item() && GetState()==eIdle)
+    {
+#ifndef MASTER_GOLD
+        Msg("[EvolutionControllerHUD] initialize_idle item=%u previous_motion=%s",
+            u32(item().object_id()),m_current_motion_def?"yes":"none");
+#endif
+        PlayAnimIdle();
+        return;
+    }
     if (m_current_motion_def)
     {
         PlayHUDMotion_noCB(m_current_motion, FALSE);

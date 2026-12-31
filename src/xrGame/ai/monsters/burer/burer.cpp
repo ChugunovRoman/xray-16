@@ -1,5 +1,6 @@
 #include "StdAfx.h"
 #include "burer.h"
+#include "MutantEvolution.h"
 #include "xrPhysics/PhysicsShell.h"
 #include "CharacterPhysicsSupport.h"
 #include "Actor.h"
@@ -467,7 +468,7 @@ void CBurer::Hit(SHit* pHDS)
         ps->UpdateParent(pos, Fvector().set(0.f, 0.f, 0.f));
         GamePersistent().ps_needtoplay.push_back(ps);
     }
-    else if (!m_shield_active)
+    else if (!m_shield_active || (mutant_evolution::possessed(*this) && pHDS->hit_type != ALife::eHitTypeFireWound))
     {
         inherited::Hit(pHDS);
     }

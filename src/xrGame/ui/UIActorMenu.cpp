@@ -230,9 +230,11 @@ void CUIActorMenu::Draw()
     }
 
     inherited::Draw();
-    if (m_ItemInfo)
+    const bool confirming = (m_message_box_yes_no && m_message_box_yes_no->IsShown()) ||
+        (m_message_box_ok && m_message_box_ok->IsShown());
+    if (m_ItemInfo && !confirming)
         m_ItemInfo->Draw();
-    if (m_hint_wnd)
+    if (m_hint_wnd && !confirming)
         m_hint_wnd->Draw();
     if (m_message_static)
         m_message_static->Draw();
@@ -272,6 +274,107 @@ void CUIActorMenu::SetInvGridSize(CUIDragDropListEx* dragdrop_inv)
 
 void CUIActorMenu::Update()
 {
+    // Death scripts can remove gear while the search window is already open.
+    // Validate the cached cells by identity before any icon or hint reads the item.
+    if (m_currMenuMode == mmDeadBodySearch && !m_pEquipOwner && m_pPartnerInvOwner)
+    {
+        if (!EnsureTradePartnerValid())
+        {
+            HideDialog();
+            return;
+        }
+        const auto& inv = m_pPartnerInvOwner->inventory();
+        if (m_partner_equipment_frame != inv.ModifyFrame() || inv.ModifyFrame() == Device.dwFrame)
+        {
+            m_partner_equipment_frame = inv.ModifyFrame();
+            auto* bag = m_pLists[eSearchLootBagList];
+            auto missing = [&inv](CUICellItem* cell)
+            {
+                return std::find(inv.m_all.begin(), inv.m_all.end(), static_cast<PIItem>(cell->m_pData)) == inv.m_all.end();
+            };
+            for (u32 i = 0; i < bag->ItemsCount(); ++i)
+            {
+                auto* root = bag->GetItemIdx(i);
+                bool stale = missing(root);
+                for (u16 j = 0; !stale && j < root->ChildsCount(); ++j)
+                    stale = missing(root->Child(j));
+                if (!stale)
+                    continue;
+                bag->DestroyDragItem();
+                InfoCurItem(nullptr);
+                ReloadBagLists();
+                if (!IsShown())
+                    return;
+                break;
+            }
+        }
+    }
+
+    // One active actor menu. Reflow only on a live profile change.
+    static int gridProfile = g_inv_inv_cell_size;
+    if (gridProfile != g_inv_inv_cell_size && m_currMenuMode != mmUndefined)
+    {
+        for (auto list : m_pLists)
+            if (list)
+                list->DestroyDragItem();
+        if (!CUIDragDropListEx::m_drag_item)
+        {
+            gridProfile = g_inv_inv_cell_size;
+            m_UIPropertiesBox->Hide();
+            const u16 currentId = m_currentIItemNetId;
+            SetCurrentItem(nullptr);
+            auto reflow = [this, currentId](CUIDragDropListEx* list)
+            {
+                if (!list)
+                    return;
+                // Keep complete stacks and item identities in their original lists.
+                // ClearAll(false) alone would detach the individual stack members.
+                const int scroll = list->ScrollPos();
+                auto* selected = list->GetSelectedItem();
+                void* selectedData = nullptr;
+                for (u32 i = 0; selected && i < list->ItemsCount(); ++i)
+                    if (list->GetItemIdx(i) == selected)
+                        selectedData = selected->m_pData;
+                xr_vector<CUICellItem*> roots;
+                roots.reserve(list->ItemsCount());
+                while (list->ItemsCount())
+                    roots.push_back(list->RemoveItem(list->GetItemIdx(0), true));
+                list->ClearAll(false);
+                SetInvGridSize(list);
+                for (auto root : roots)
+                    list->SetItem(root);
+                list->ReinitScroll();
+                list->RestoreGridView(selectedData, scroll);
+                if (currentId != u16(-1))
+                {
+                    for (u32 i = 0; i < list->ItemsCount(); ++i)
+                    {
+                        auto* cell = list->GetItemIdx(i);
+                        if (cell->m_pData && static_cast<PIItem>(cell->m_pData)->object_id() == currentId)
+                        {
+                            SetCurrentItem(cell);
+                            break;
+                        }
+                    }
+                }
+            };
+            if (m_currMenuMode == mmTrade)
+            {
+                reflow(m_pLists[eTradePartnerList]);
+                reflow(m_pLists[eTradePartnerBagList]);
+                reflow(m_pLists[eTradeActorList]);
+                reflow(m_pLists[eTradeActorBagList]);
+            }
+            else if (m_currMenuMode == mmDeadBodySearch)
+            {
+                reflow(m_pLists[eSearchLootBagList]);
+                reflow(m_pLists[eSearchLootActorBagList]);
+                reflow(m_pLists[eInventoryBagList]);
+            }
+            else
+                reflow(m_pLists[eInventoryBagList]);
+        }
+    }
     { // all mode
         m_last_time = Device.dwTimeGlobal;
         if (m_pActorInvOwner && m_ActorStateInfo)
@@ -1362,7 +1465,31 @@ void CUIActorMenu::CallMessageBoxYesNo(LPCSTR text)
         OnMesBoxYes(this, nullptr);
         return;
     }
+    InfoCurItem(nullptr);
     m_message_box_yes_no->SetText(text);
+    auto message = smart_cast<CUIStatic*>(m_message_box_yes_no->FindChild("service_message"));
+    auto yes = m_message_box_yes_no->FindChild("button_yes");
+    auto no = m_message_box_yes_no->FindChild("button_no");
+    if (message && yes && no)
+    {
+        auto caption = smart_cast<CUIStatic*>(m_message_box_yes_no->FindChild("service_title"));
+        if (caption)
+        {
+            auto item = CurrentIItem();
+            if (item) caption->SetText(item->NameItem());
+            else caption->SetTextST("gw_reflex_confirm");
+            caption->AdjustHeightToText();
+            message->SetWndPos({message->GetWndPos().x, caption->GetHeight() + 16.f});
+        }
+        message->AdjustHeightToText();
+        const float buttonY = message->GetWndPos().y + message->GetHeight() + 12.f;
+        yes->SetWndPos({yes->GetWndPos().x, buttonY});
+        no->SetWndPos({no->GetWndPos().x, buttonY});
+        const float height = buttonY + yes->GetHeight() + 11.f;
+        message->GetParent()->SetHeight(height);
+        m_message_box_yes_no->SetHeight(height);
+        m_message_box_yes_no->SetWndPos({m_message_box_yes_no->GetWndPos().x, (768.f - height) * .5f});
+    }
     m_message_box_yes_no->func_on_ok = CUIWndCallback::void_function(this, &CUIActorMenu::OnMesBoxYes);
     m_message_box_yes_no->func_on_no = CUIWndCallback::void_function(this, &CUIActorMenu::OnMesBoxNo);
     m_message_box_yes_no->ShowDialog(false);

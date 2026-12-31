@@ -5,7 +5,7 @@
 #include "Actor.h"
 #include "ActorEffector.h"
 #include "ActorCondition.h"
-#include "ai/monsters/ai_monster_effector.h"
+#include "ai/monsters/mutant_psi_effectors.h"
 #include "Include/xrRender/KinematicsAnimated.h"
 #include "Level.h"
 #include "sound_player.h"
@@ -291,7 +291,7 @@ bool CController::net_Spawn(CSE_Abstract* DC)
 void CController::UpdateControlled()
 {
     // если есть враг, проверить может ли быть враг взят под контроль
-    if (EnemyMan.get_enemy())
+    if (EnemyMan.get_enemy() && !mutant_evolution::monster_psi_target_immune(EnemyMan.get_enemy()))
     {
         CControlledEntityBase* entity =
             smart_cast<CControlledEntityBase*>(const_cast<CEntityAlive*>(EnemyMan.get_enemy()));
@@ -347,6 +347,8 @@ void CController::InitThink()
 
 void CController::play_control_sound_start()
 {
+    if (!EnemyMan.get_enemy() || mutant_evolution::monster_psi_target_immune(EnemyMan.get_enemy()))
+        return;
     Fvector pos = EnemyMan.get_enemy()->Position();
     pos.y += 1.5f;
 
@@ -357,6 +359,8 @@ void CController::play_control_sound_start()
 
 void CController::play_control_sound_hit()
 {
+    if (!EnemyMan.get_enemy() || mutant_evolution::monster_psi_target_immune(EnemyMan.get_enemy()))
+        return;
     Fvector pos = EnemyMan.get_enemy()->Position();
     pos.y += 1.5f;
 
@@ -396,16 +400,19 @@ void CController::reinit()
 
 void CController::control_hit()
 {
-    Hit_Psy(const_cast<CEntityAlive*>(EnemyMan.get_enemy()), 30.f);
+    auto* enemy = const_cast<CEntityAlive*>(EnemyMan.get_enemy());
+    if (!enemy || mutant_evolution::monster_psi_target_immune(enemy))
+        return;
+    Hit_Psy(enemy, 30.f);
 
-    // start postprocess
-    CActor* pA = const_cast<CActor*>(smart_cast<const CActor*>(EnemyMan.get_enemy()));
-    if (!pA)
+    // The camera is hosted by the invisible Actor when driving a real human.
+    // Do not route third-party attacks into the player's camera.
+    if (!Actor() || (enemy != Actor() && !mutant_evolution::human_host_psi_target(enemy)))
         return;
 
-    Actor()->Cameras().AddCamEffector(xr_new<CMonsterEffectorHit>(m_control_effector.ce_time,
+    Actor()->Cameras().AddCamEffector(xr_new<CMonsterPsiCamEffector>(m_control_effector.ce_time,
         m_control_effector.ce_amplitude, m_control_effector.ce_period_number, m_control_effector.ce_power));
-    Actor()->Cameras().AddPPEffector(xr_new<CMonsterEffector>(m_control_effector.ppi, m_control_effector.time,
+    Actor()->Cameras().AddPPEffector(xr_new<CMonsterPsiPPEffector>(m_control_effector.ppi, m_control_effector.time,
         m_control_effector.time_attack, m_control_effector.time_release));
 
     play_control_sound_hit();
@@ -524,7 +531,7 @@ void CController::OnFreedFromControl(const CEntity* entity)
 
 void CController::draw_fire_particles()
 {
-    if (!EnemyMan.get_enemy())
+    if (!EnemyMan.get_enemy() || mutant_evolution::monster_psi_target_immune(EnemyMan.get_enemy()))
         return;
     CEntityAlive* enemy = const_cast<CEntityAlive*>(EnemyMan.get_enemy());
     if (!EnemyMan.see_enemy_now())
@@ -578,7 +585,7 @@ bool CController::can_psy_fire()
         return false;
     }
 
-    if (!EnemyMan.get_enemy())
+    if (!EnemyMan.get_enemy() || mutant_evolution::monster_psi_target_immune(EnemyMan.get_enemy()))
     {
         return false;
     }
