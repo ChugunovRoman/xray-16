@@ -314,10 +314,21 @@ jobs:
       if: ${{ matrix.platform.name == 'Ubuntu' && matrix.platform.cxx == 'clang++' }}
       run: sudo apt-get install -qq -y libc++-dev
 
+    # Homebrew's auto-update can take tens of minutes on a fresh runner and in the past left the
+    # job hanging in this step for hours; the updates are off, every formula is installed
+    # separately (already installed ones are skipped) and the whole step has its own timeout.
     - name: Install macOS packages
       if: ${{ startsWith(matrix.platform.name, 'macOS') }}
+      timeout-minutes: 25
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: 1
+        HOMEBREW_NO_INSTALL_CLEANUP: 1
+        HOMEBREW_NO_ANALYTICS: 1
+        HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
       run: |
-          brew install ccache cmake sdl2 lzo libogg libvorbis theora openal-soft jpeg-turbo
+          for f in ccache cmake sdl2 lzo libogg libvorbis theora openal-soft jpeg-turbo; do
+            brew list --versions "$f" >/dev/null 2>&1 || brew install --force-bottle --overwrite "$f"
+          done
 
     - name: Install Fedora packages
       if: ${{ matrix.platform.name == 'Fedora' }}
@@ -488,10 +499,41 @@ jobs:
           engine-*.zip
           symbols-*.zip
 
-  # macOS is a separate job only to cap its concurrency: the account runs at most 5 macOS jobs at once, and the
+    # The extra macOS editions (Debug/Mixed/ReleaseMasterGold) run in cmake_macos_extra only after the
+    # Release builds of both architectures succeed, and the release job does not wait for them: the
+    # release is published with the Release engines only, and every finished extra job attaches its
+    # archives to that already published release (the step is a no-op for every other job).
+    - name: Attach artifacts to the published release
+      if: >-
+        startsWith(github.ref, 'refs/tags/') && startsWith(matrix.platform.name, 'macOS') &&
+        matrix.configuration != 'Release'
+      timeout-minutes: 45
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GH_REPO: ${{ github.repository }}
+        TAG: ${{ github.ref_name }}
+      run: |
+        shopt -s nullglob
+        files=(engine-*.zip symbols-*.zip build/artifacts/openxray*.*)
+        if [ ${#files[@]} -eq 0 ]; then
+          echo "::warning::no artifacts to attach to the release"
+          exit 0
+        fi
+        for i in $(seq 1 40); do
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber "${files[@]}"
+            echo "attached ${#files[@]} file(s) to $TAG"
+            exit 0
+          fi
+          echo "release $TAG is not published yet ($i/40), waiting..."
+          sleep 60
+        done
+        echo "::warning::release $TAG was not published in time, the artifacts stay in the run only"
+
+  # macOS is a separate job only to cap its concurrency: the account runs at most 5 macOS jobs at once, and
   # 2 platforms x 4 configurations = 8 jobs of one matrix used to overrun it (jobs were dropped with "not acquired by
-  # Runner of type hosted", failing the release). strategy.max-parallel applies to a whole matrix, so it can't limit
-  # macOS inside the cmake matrix without slowing Linux down too. 4 keeps the job under the limit with a spare slot.
+  # Runner of type hosted", failing the release). The hosted macOS runners are scarce: the arm64 ones wait in the
+  # queue for tens of minutes and the queued jobs get cancelled, so on push only the Release editions run here.
   # Steps, env, defaults and configurations are the cmake ones via YAML aliases (Actions has no `<<:` merge keys).
   cmake_macos:
     name: ${{ matrix.platform.name }} ${{ matrix.configuration }} ${{ matrix.platform.arch }} (${{ matrix.platform.cc || 'unknown compiler' }})
@@ -501,17 +543,46 @@ jobs:
 
     env: *cmake_env
 
+    timeout-minutes: 90
+
     strategy:
       fail-fast: false
-      max-parallel: 4
       matrix:
-        platform:
+        platform: &cmake_macos_platforms
         # Pin the deployment target so newer runner images don't pass an unsupported
         # system version (e.g. 25.4.0) down to AppleClang/LuaJIT architecture detection.
         - { name: macOS,          os: macos-latest,    arch: arm64,  cc: clang, threads: 3, flags: "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCPACK_GENERATOR=ZIP" }
         - { name: macOS Intel,    os: macos-15-intel,  arch: x86_64, cc: clang, flags: "-DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCPACK_GENERATOR=ZIP" }
 
-        configuration: *cmake_configurations
+        configuration: [Release]
+
+    steps: *cmake_steps
+
+  # Debug/Mixed/ReleaseMasterGold for macOS: start only after the Release builds of both architectures
+  # succeed, and never on pull requests. The release job does not wait for them (its gating treats every
+  # macOS job as optional): the release goes out with the Release engines, and each job that finishes
+  # later attaches its archives to that already published release (last step of cmake_steps).
+  cmake_macos_extra:
+    name: ${{ matrix.platform.name }} ${{ matrix.configuration }} ${{ matrix.platform.arch }} (${{ matrix.platform.cc || 'unknown compiler' }})
+    if: github.event_name != 'pull_request'
+    needs: [cmake_macos]
+    runs-on: ${{ matrix.platform.os }}
+
+    defaults: *cmake_defaults
+
+    env: *cmake_env
+
+    permissions:
+      contents: write
+
+    timeout-minutes: 90
+
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        platform: *cmake_macos_platforms
+        configuration: [Debug, Mixed, ReleaseMasterGold]
 
     steps: *cmake_steps
 
